@@ -22,7 +22,10 @@ env:
 jobs:
   suite:
     name: Build and run every invariant
-    runs-on: ubuntu-latest
+    # Pinned, not `ubuntu-latest`. On 2026-12-23 `latest` moved to 26.04 ("resolute"), apt.llvm.org
+    # has no LLVM 18 archive for it, and CI went red at "Install LLVM 18" before a single test ran.
+    # 24.04 is the image every green run before that used, and the one apt.llvm.org serves.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 

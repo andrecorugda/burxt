@@ -43,7 +43,9 @@ jobs:
       matrix:
         include:
           - name: linux-x86_64
-            runs-on: ubuntu-latest
+            # Pinned to match linux-arm64. `ubuntu-latest` became 26.04 in December 2026, which
+            # would raise the published glibc floor (2.39, from 24.04) for every Linux user.
+            runs-on: ubuntu-24.04
           # arm64 Linux is FREE on public repositories (GA August 2025) and it is the architecture
           # the cloud argument actually rests on — Graviton, Ampere, Raspberry Pi.
           - name: linux-arm64
