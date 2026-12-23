@@ -92,18 +92,21 @@ language that demands a wrapper around five lines discourages the checking those
 ## A step closer
 {: #a-step-closer}
 
-The compiler is written in Rust and emits native code through LLVM 18. You need both to build it; you
-need **neither** to run what it produces.
+**You need neither Rust nor LLVM.** A release is one binary with LLVM inside it. Clone the
+repository for its install script, and the script picks the tarball for your machine:
 
 ```sh
-sudo apt install llvm-18-dev libpolly-18-dev libzstd-dev clang-18   # Debian/Ubuntu
-export LLVM_SYS_181_PREFIX=/usr/lib/llvm-18
-
 git clone https://github.com/andrecorugda/burxt && cd burxt
-cargo install --path .        # puts `burxt` on your PATH
+V={{ site.burxt_version }}
+sh scripts/install.sh \
+  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
 ```
 
-No LLVM to hand? [Open the repository in a Codespace](https://codespaces.new/andrecorugda/burxt?quickstart=1)
+`burxt build` links with your system's C compiler (`cc`), so have one installed. Building the
+compiler itself from source is the only step that needs Rust and LLVM 18; the
+[install page]({{ site.baseurl }}/install/) covers both.
+
+Nothing to install at all? [Open the repository in a Codespace](https://codespaces.new/andrecorugda/burxt?quickstart=1)
 — it builds itself on first start, extension included.
 
 ## In code
@@ -222,18 +225,18 @@ there is nothing that needs one — no collector, no reflection, no boxing.
 ## What it costs
 {: #what-it-costs}
 
-**Building the compiler needs LLVM 18**, which is the largest single thing you have to install. Running
-what it produces needs nothing.
+**Linking needs a C compiler**, because `burxt build` calls `cc`. Running what it produces needs
+nothing.
 
 **You write types at boundaries.** `let name: String`, and every parameter and return. Inside a body
 `let x = 0;` infers.
 
-**Burxt 1.0.0 is released**, and what that means here is narrow and checkable: you can write a
+**Burxt {{ site.burxt_version }} is released**, and what that means here is narrow and checkable: you can write a
 program, test it, debug it with a real debugger, depend on other people's code with a lockfile that
 pins commits, and ship it to a machine with neither Rust nor LLVM installed. The standard library is
-**22 modules**.
+**31 modules**.
 
-What is still missing is named rather than implied: no concurrency, no sockets, no `wasm` host yet.
+What is still missing is named rather than implied: no threads, and no DNS.
 [Every gap, with its reason]({{ site.baseurl }}/limitations.html).
 
 **The editor extension has one trap**, and it cost a full afternoon: it runs whichever `burxt` binary

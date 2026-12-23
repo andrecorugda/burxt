@@ -45,6 +45,14 @@
   --refuse: #c8102e;
   --refuse-wash: #fff5f6;
 
+  /* ---- ember -------------------------------------------------------------------------------- */
+  /* The mascot's own orange. `--ember` is for FILLS and EDGES only (3.7:1 is not text). Anything
+   * a reader reads in that hue uses `--ember-ink`, 6.0:1 on white and 5.5:1 on the wash. */
+  --ember: #e8512a;
+  --ember-ink: #b4380f;
+  --ember-wash: #fff4ec;
+  --ember-glow: #ffd8b8;
+
   /* ---- type --------------------------------------------------------------------------------- */
   --mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
@@ -1147,3 +1155,303 @@ footer a { color: var(--accent); }
   .code, pre { break-inside: avoid; border-color: #999; }
   a { color: var(--ink); }
 }
+
+
+/* ==== the landing page ========================================================================
+ *
+ * Built in the order a visitor asks: what is this, why would I care, show me, what can I build,
+ * how do I start. Full-width bands alternate paper and wash so each question reads as its own
+ * room. The ember is the guide: a speech bubble beside each step says the one sentence it is for.
+ *
+ * `.ember` shows the mascot WITHOUT the b by cropping the still: the artwork is 174x222 and the
+ * flame sits in its right half, so a box half as wide with the image pinned right is the flame.
+ * One file, no second asset to keep in step with the GIF. */
+
+.home-hero { padding-bottom: 3.5rem; }
+.home-hero .eyebrow {
+  margin: 2.25rem 0 0;
+  font: 600 13px/1.2 var(--sans);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ember-ink);
+}
+.home-hero .headline {
+  margin: .9rem auto 0;
+  max-width: 44rem;
+  font-size: clamp(34px, 1.4rem + 3.4vw, 58px);
+  line-height: 1.04;
+  letter-spacing: -0.035em;
+  font-weight: 700;
+  color: var(--ink);
+}
+.home-hero .headline span {
+  background: linear-gradient(92deg, var(--ember-ink), #d9481f 55%, #b4380f);
+  -webkit-background-clip: text; background-clip: text;
+  color: transparent;
+}
+.home-hero p.lede { max-width: 38rem; font-size: clamp(17px, 1rem + .35vw, 19px); color: var(--ink); }
+.home-hero .hero-note { margin: 1.5rem auto 0; max-width: 40rem; font-size: 14px; color: var(--ink-2); }
+
+.home .band {
+  /* Full bleed out of the 60rem column the layout gives a wide page. */
+  margin-inline: calc(50% - 50vw);
+  padding: clamp(3.5rem, 7vw, 6rem) var(--gap);
+}
+.home .band:nth-of-type(odd) { background: var(--wash); }
+.home .band-in { max-width: 64rem; margin: 0 auto; }
+.home .band h2 { margin: .35rem 0 1rem; font-size: clamp(26px, 1.2rem + 1.6vw, 38px); letter-spacing: -0.03em; }
+.home .band h2:first-child { margin-top: 0; }
+.home .kicker {
+  margin: 0;
+  font: 600 13px/1.2 var(--sans);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ember-ink);
+}
+.home .intro, .home .after { max-width: 44rem; font-size: 17px; line-height: 1.6; }
+.home .after { margin-top: 2rem; }
+.home .fine { font-size: 13px; color: var(--ink-2); margin-top: .9rem; }
+
+.home .split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: clamp(2rem, 5vw, 4rem); align-items: center; }
+.home .split .words p { font-size: 17px; line-height: 1.6; }
+@media (max-width: 860px) { .home .split { grid-template-columns: 1fr; } }
+
+/* -- the ember, speaking --------------------------------------------------------------------- */
+.ember {
+  --h: 112px;
+  flex: none;
+  display: inline-block;
+  width: calc(var(--h) * .34);
+  height: var(--h);
+  background: url("burxt-ember-still.png") calc(var(--h) * -.405) center / auto 100% no-repeat;
+  /* The still is drawn on opaque white; multiply makes that white vanish on any light surface. */
+  mix-blend-mode: multiply;
+  animation: ember-bob 3.2s var(--ease) infinite;
+  transform-origin: 50% 100%;
+}
+.ember.big { --h: 170px; }
+.ember-says.small .ember { --h: 80px; }
+@keyframes ember-bob {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  50%      { transform: translateY(-5px) rotate(-2deg); }
+}
+@media (prefers-reduced-motion: reduce) { .ember { animation: none; } }
+
+.ember-says { display: flex; align-items: flex-end; gap: 1rem; margin: 0 0 2rem; }
+.ember-says .bubble {
+  position: relative;
+  margin: 0 0 1.4rem;
+  max-width: 36rem;
+  padding: 1rem 1.25rem;
+  border-radius: 18px;
+  background: var(--paper);
+  border: 1px solid var(--ember-glow);
+  box-shadow: 0 10px 30px -12px rgba(180, 56, 15, .28);
+  font-size: 17px;
+  line-height: 1.5;
+  color: var(--ink);
+}
+.home .band:nth-of-type(even) .ember-says .bubble { background: var(--ember-wash); }
+.ember-says .bubble::before {          /* the tail, pointing at the ember */
+  content: "";
+  position: absolute; left: -9px; bottom: 16px;
+  width: 16px; height: 16px;
+  background: inherit;
+  border-left: 1px solid var(--ember-glow);
+  border-bottom: 1px solid var(--ember-glow);
+  transform: rotate(45deg);
+}
+.ember-says.small { margin: 1.75rem 0 0; }
+.ember-says.small .bubble { font-size: 15px; margin-bottom: .6rem; }
+.ember-says.tall { flex-direction: column; align-items: center; text-align: center; }
+.ember-says.tall .bubble { margin: 0; order: -1; }
+.ember-says.tall .bubble::before { left: calc(50% - 8px); bottom: -9px; transform: rotate(-45deg); }
+
+/* -- terminal output, shared by the demos and the family cards ------------------------------- */
+.home pre.term {
+  margin: 0;
+  padding: .9rem 1rem;
+  min-height: 4.6rem;
+  border-radius: 10px;
+  background: #1d1d1f;
+  color: #f5f5f7;
+  font: 13px/1.55 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 0;
+}
+
+/* -- 1. the switch demo ---------------------------------------------------------------------- */
+.demo {
+  margin-top: 1.75rem;
+  padding: clamp(1rem, 2.5vw, 1.5rem);
+  border-radius: 20px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  box-shadow: 0 24px 60px -30px rgba(29, 29, 31, .25);
+}
+.demo .switch {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: var(--pill);
+  background: var(--wash);
+  border: 1px solid var(--hair);
+  margin-bottom: 1.25rem;
+  flex-wrap: wrap;
+}
+.demo .switch button {
+  appearance: none; border: 0; cursor: pointer;
+  min-height: 40px;
+  padding: .5rem 1.1rem;
+  border-radius: var(--pill);
+  background: transparent;
+  color: var(--ink-2);
+  font: 500 15px/1.2 var(--sans);
+  transition: background var(--quick), color var(--quick), box-shadow var(--quick);
+}
+.demo .switch button[aria-selected="true"] { background: var(--paper); color: var(--ink); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+.demo.is-deleted .switch button[aria-selected="true"] { background: var(--refuse); color: #fff; }
+/* The two test runs side by side, and the review under them at full width: its output is in
+ * fixed columns, and a third of the box would wrap them into nonsense. */
+.demo .panes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.demo .pane.hot { grid-column: 1 / -1; }
+@media (max-width: 700px) { .demo .panes { grid-template-columns: 1fr; } }
+.demo .pane { margin: 0; display: flex; flex-direction: column; gap: .6rem; }
+.demo .pane figcaption {
+  text-align: left; margin: 0;
+  font: 600 14px/1.2 var(--mono);
+  color: var(--ink);
+}
+.demo .pane figcaption span { font-weight: 400; color: var(--ink-2); }
+.demo .pane pre.term { flex: 1; width: 100%; max-width: none; align-self: stretch; transition: box-shadow var(--calm); }
+.demo .verdict {
+  margin: 0;
+  padding-left: 1.6rem;
+  position: relative;
+  font-size: 15px; font-weight: 500;
+  color: var(--ink);
+}
+.demo .verdict::before {
+  content: "✓"; position: absolute; left: 0; top: -1px;
+  width: 1.2rem; height: 1.2rem; border-radius: 50%;
+  display: grid; place-items: center;
+  font-size: 12px; color: #fff; background: #0f6f3c;
+}
+/* With the rule in place, Python and Burxt both refuse: that is correct, so green. Once deleted,
+ * the two test runs go quietly green and THAT is the alarm, so they turn grey and review turns red. */
+.demo.is-deleted .pane:not(.hot) .verdict::before { content: "!"; background: #8a8a8e; }
+.demo.is-deleted .pane.hot pre.term { box-shadow: 0 0 0 3px var(--refuse), 0 12px 30px -10px rgba(200, 16, 46, .5); }
+.demo.is-deleted .pane.hot .verdict { color: var(--refuse); }
+.demo.is-deleted .pane.hot .verdict::before { content: "✕"; background: var(--refuse); }
+
+/* -- 2. try the three calls ------------------------------------------------------------------ */
+.tryit {
+  padding: clamp(1rem, 2.5vw, 1.4rem);
+  border-radius: 20px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  box-shadow: 0 24px 60px -30px rgba(29, 29, 31, .25);
+  min-width: 0;
+}
+.tryit .calls { display: flex; flex-direction: column; gap: .5rem; margin: 1rem 0; }
+.tryit .calls button {
+  appearance: none; cursor: pointer; text-align: left;
+  min-height: 44px;
+  padding: .55rem .9rem;
+  border-radius: 10px;
+  border: 1px solid var(--hair-2);
+  background: var(--wash-2);
+  color: var(--ink);
+  font: 14px/1.3 var(--mono);
+  transition: border-color var(--quick), background var(--quick), transform var(--quick);
+}
+.tryit .calls button:hover { border-color: var(--ember); background: var(--ember-wash); }
+.tryit .calls button:active { transform: scale(.99); }
+.tryit .calls button[aria-pressed="true"] { border-color: var(--ember); background: var(--ember-wash); box-shadow: inset 3px 0 0 var(--ember); }
+.tryit .calls button[data-bad][aria-pressed="true"] { border-color: var(--refuse); background: var(--refuse-wash); box-shadow: inset 3px 0 0 var(--refuse); }
+.tryit pre.result { min-height: 3.4rem; }
+.tryit.is-bad pre.result { color: #ffb3bd; }
+.tryit .note { margin: .6rem 0 0; font-size: 15px; font-weight: 500; color: var(--ink); }
+.tryit.is-bad .note { color: var(--refuse); }
+
+/* -- 3. what you can build ------------------------------------------------------------------- */
+.home .cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin-top: 2rem; }
+@media (max-width: 1000px) { .home .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px)  { .home .cards { grid-template-columns: 1fr; } }
+.home .card {
+  display: flex; flex-direction: column; gap: .5rem;
+  padding: 1.4rem;
+  border-radius: 16px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  color: var(--ink);
+  text-decoration: none;
+  transition: transform var(--calm), box-shadow var(--calm), border-color var(--calm);
+}
+.home .card:hover { transform: translateY(-3px); border-color: var(--ember-glow); box-shadow: 0 18px 40px -22px rgba(180, 56, 15, .45); text-decoration: none; }
+.home .card .glyph {
+  width: 44px; height: 44px; border-radius: 12px;
+  display: grid; place-items: center;
+  background: var(--ember-wash);
+  margin-bottom: .4rem;
+}
+.home .card .glyph svg { width: 24px; height: 24px; margin: 0; fill: none; stroke: var(--ember-ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.home .card strong { font-size: 17px; }
+.home .card span:not(.glyph) { font-size: 15px; line-height: 1.5; color: var(--ink); flex: 1; }
+.home .card em { font-style: normal; font-size: 14px; font-weight: 500; color: var(--accent); }
+
+/* -- the markdown middle -------------------------------------------------------------------- */
+.home-wrap { padding: 1rem 0 3rem; }
+.home-wrap h2 { font-size: clamp(24px, 1.2rem + 1.1vw, 32px); letter-spacing: -0.028em; }
+
+/* -- 4. the family --------------------------------------------------------------------------- */
+.home .trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.25rem; margin-top: 2rem; }
+@media (max-width: 900px) { .home .trio { grid-template-columns: 1fr; } }
+.home .kin {
+  display: flex; flex-direction: column; gap: .75rem;
+  padding: 1.6rem;
+  border-radius: 18px;
+  background: var(--paper);
+  border: 1px solid var(--hair);
+  border-top: 4px solid var(--ember);
+}
+.home .kin-mark { width: auto; height: 56px; margin: 0; align-self: flex-start; }
+.home .kin-word { width: auto; height: 34px; margin: 11px 0; align-self: flex-start; }
+.home .kin h3 { margin: 0; font-size: 21px; }
+.home .kin h3 span { display: block; margin-top: .2rem; font-size: 14px; font-weight: 500; color: var(--ember-ink); letter-spacing: 0; }
+.home .kin .what { margin: 0; font-size: 16px; font-weight: 500; }
+.home .kin pre.term { min-height: 0; font-size: 12.5px; }
+.home .kin dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: .35rem .8rem; font-size: 15px; line-height: 1.45; }
+.home .kin dt { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.home .kin dd { margin: 0; color: var(--ink); }
+.home .kin > a:last-child { margin-top: auto; padding-top: .5rem; font-weight: 500; }
+
+/* -- 5. where it stands ---------------------------------------------------------------------- */
+.home .facts { margin: 1rem 0 0; padding: 0; list-style: none; display: grid; gap: .8rem; }
+.home .facts li { position: relative; padding-left: 1.6rem; font-size: 16px; line-height: 1.55; }
+.home .facts li::before {
+  content: ""; position: absolute; left: 0; top: .45em;
+  width: .7rem; height: .7rem; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffb27a, var(--ember));
+}
+
+/* -- 6. start -------------------------------------------------------------------------------- */
+.home .start { text-align: center; }
+.home .start .band-in { max-width: 58rem; }
+.home .steps {
+  list-style: none; margin: 2rem 0 0; padding: 0;
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; text-align: left;
+}
+@media (max-width: 800px) { .home .steps { grid-template-columns: 1fr; } }
+.home .steps li { display: flex; gap: .9rem; padding: 1.25rem; border-radius: 16px; background: var(--paper); border: 1px solid var(--hair); }
+.home .steps li > span {
+  flex: none; width: 34px; height: 34px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: var(--ember-ink); color: #fff; font-weight: 700;
+}
+.home .steps strong { display: block; font-size: 17px; }
+.home .steps p { margin: .3rem 0 .5rem; font-size: 15px; line-height: 1.5; }
+.home .steps a { font-size: 14px; font-weight: 500; }
+.home .start .cta { margin-top: 2.25rem; display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
+
+.tryit > .code:first-child, .tryit > pre:first-child { margin-top: 0; }

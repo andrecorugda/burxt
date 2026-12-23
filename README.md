@@ -5,10 +5,12 @@
   <img src="assets/burxt-lockup-light.png" alt="Burxt" width="320">
 </picture>
 
-**A contract-first imperative language.**
+**You write the rule. The compiler holds the code to it.**
 
-A signature says what a function promises, what it touches, and what it will not do —
-and the compiler enforces every word. Compiled, native, exact decimals, no garbage collector.
+Burxt is a compiled language for business software that AI agents write and people approve.
+Rules like *"never take more than is owed"* live in the function's signature, where you can see
+them, and the program stops rather than break one. Delete a rule, and `burxt review` says so,
+even when every test is green. Native binaries, exact decimals, no garbage collector.
 
 *Strict enough that an agent cannot make a costly mistake.
 Plain enough that you can see that it didn't.*

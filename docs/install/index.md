@@ -13,9 +13,11 @@ reason is below.
 
 ## One line, on any of the four
 
-It works out which tarball you need from `uname`, which is exactly how the tarball was named:
+Run it from a clone of the repository, which is where the script lives. It works out which tarball
+you need from `uname`, which is exactly how the tarball was named:
 
 ```sh
+git clone https://github.com/andrecorugda/burxt && cd burxt
 V={{ site.burxt_version }}
 sh scripts/install.sh \
   https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
