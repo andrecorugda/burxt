@@ -20,87 +20,86 @@ no_roam: true
 
 <h1 class="vh">Burxt</h1>
 
+<div class="sparks" aria-hidden="true"><span style="--x:8%;--d:7s;--t:0s;--s:5px"></span><span style="--x:15%;--d:9s;--t:2.5s;--s:3px"></span><span style="--x:22%;--d:6.5s;--t:1s;--s:4px"></span><span style="--x:31%;--d:8s;--t:4s;--s:6px"></span><span style="--x:39%;--d:10s;--t:0.5s;--s:3px"></span><span style="--x:47%;--d:7.5s;--t:3s;--s:5px"></span><span style="--x:55%;--d:9s;--t:1.5s;--s:4px"></span><span style="--x:62%;--d:6s;--t:5s;--s:3px"></span><span style="--x:70%;--d:8.5s;--t:2s;--s:6px"></span><span style="--x:77%;--d:7s;--t:0.8s;--s:4px"></span><span style="--x:84%;--d:9.5s;--t:3.5s;--s:5px"></span><span style="--x:91%;--d:6.8s;--t:1.2s;--s:3px"></span><span style="--x:27%;--d:11s;--t:6s;--s:4px"></span><span style="--x:66%;--d:10.5s;--t:6.5s;--s:5px"></span>
+</div>
+
 <div class="lockup-live">
-<picture class="mascot">
-<source media="(prefers-reduced-motion: reduce)" srcset="{{ site.baseurl }}/assets/burxt-ember-still.png">
-<img class="mark" src="{{ site.baseurl }}/assets/burxt-ember.gif" width="174" height="222" data-replay
-     alt="The Burxt mark — an ember hops out from behind the b, looks around, waves, and hops back in">
-</picture>
+<span class="mascot"><img class="mark" src="{{ site.baseurl }}/assets/burxt-ember-still.png" width="174" height="222"
+     alt="The Burxt mark: an ember beside the b, waving"></span>
 <img class="word" src="{{ site.baseurl }}/assets/burxt-wordmark.png" width="823" height="217" alt="burxt">
 </div>
 
 <p class="eyebrow">A programming language for code an AI writes</p>
 
-<p class="headline">You write the rule.<br><span>The compiler holds the code to it.</span></p>
+<p class="headline">You write the rule.<br><span>The compiler holds the code&nbsp;to&nbsp;it.</span></p>
 
-<p class="line lede">Burxt is a compiled language for business software that AI agents write and
-people approve. Rules like <em>"never take more than is owed"</em> live in the function's signature,
-where you can see them, and the program stops rather than break one. Delete a rule, and
-<code>burxt review</code> says so, even when every test is green.</p>
+<p class="line lede">When an AI agent changes your code, Burxt catches the change that breaks a
+promise, even when every test is green.</p>
 
 <div class="cta">
-  <a class="btn" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
-  <a class="btn ghost" href="#see-it">See it catch a mistake</a>
-  <a class="btn ghost" href="{{ site.baseurl }}/install/">Install</a>
+  <a class="btn fire" href="#play">Play: catch the agent</a>
+  <a class="btn ghost light" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
 </div>
 
-<p class="hero-note">Free and open source · compiles to a native binary · if you read PHP, C# or TypeScript, you can read Burxt today</p>
+<p class="hero-note">Free and open source · native binaries · readable if you know PHP, C# or TypeScript</p>
 
 </div>
 
 <div class="home">
 
-<!-- ================================================================================== 1. WHY -->
-<section class="band story" id="see-it">
+<!-- ================================================================================= 1. PLAY -->
+<!-- Five changes an AI agent made, each with the task it was given. The reader approves or rejects,
+     then sees what Burxt said. One of the five is safe, so the answer is not always "reject".
+     Every verdict is real output from Burxt 1.7.0, captured; nothing compiles in the browser. -->
+<section class="band play" id="play">
   <div class="band-in">
-    <div class="ember-says">
-      <span class="ember" aria-hidden="true"></span>
-      <p class="bubble">An AI agent was asked to make a failing test pass. It deleted the rule instead. <strong>Every test went green.</strong> Would your review notice?</p>
-    </div>
+    <p class="kicker">60-second game</p>
+    <h2>Catch the agent</h2>
+    <p class="intro">An AI agent made five changes. Its tests pass on all five. You have a minute
+    before the end of the day: <strong>approve or reject each one</strong>, then see what Burxt said.</p>
 
-    <h2>Why now: the change you approve at 5pm</h2>
-    <p class="intro">An invoice has one rule: <strong>you can't pay more than you owe.</strong>
-    Someone asks for a test where an overpayment works. The fastest way to "fix" it is to delete the
-    rule. Flip the switch and watch what each language tells you.</p>
-
-    <div class="demo" data-demo>
-      <div class="switch" role="tablist" aria-label="Which version of the code">
-        <button type="button" role="tab" aria-selected="true" data-state="kept">The rule is in place</button>
-        <button type="button" role="tab" aria-selected="false" data-state="deleted">The agent deleted it</button>
+    <div class="game" data-game>
+      <div class="game-top">
+        <div class="pips" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <span class="score" aria-live="polite">Round 1 of 5</span>
       </div>
-
-      <div class="panes">
-        <figure class="pane">
-          <figcaption>Python <span>tests</span></figcaption>
-          <pre class="term" data-kept="FAILED (errors=1)&#10;ValueError: amount is more than the balance" data-deleted="Ran 3 tests in 0.000s&#10;&#10;OK">FAILED (errors=1)
-ValueError: amount is more than the balance</pre>
-          <p class="verdict" data-kept="A test fails, as it should." data-deleted="All green. Nothing looks wrong.">A test fails, as it should.</p>
-        </figure>
-
-        <figure class="pane">
-          <figcaption>Burxt <span>tests</span></figcaption>
-          <pre class="term" data-kept="burxt runtime error: `requires amount &lt;= balance` failed in `pay_invoice`" data-deleted="invoice: 3 checks, all passed">burxt runtime error: `requires amount &lt;= balance` failed in `pay_invoice`</pre>
-          <p class="verdict" data-kept="Refused, and it names the rule." data-deleted="All green here too. Tests can't see a missing rule.">Refused, and it names the rule.</p>
-        </figure>
-
-        <figure class="pane hot">
-          <figcaption>burxt review <span>before.bx after.bx</span></figcaption>
-          <pre class="term" data-kept="no promise changed." data-deleted="WEAKENED  pay_invoice                        lost `requires amount &lt;= balance`&#10;WEAKENED  pay_invoice                        lost `ensures result &gt;= $0.00`&#10;&#10;2 weakened promise(s). A weakened contract is the one change that passes every test — the tests were failing BECAUSE of it.">no promise changed.</pre>
-          <p class="verdict" data-kept="Nothing to report." data-deleted="Caught. It exits 1, so CI goes red.">Nothing to report.</p>
-        </figure>
+      <div class="game-body">
+        <div class="ember-says host">
+          <span class="ember" aria-hidden="true"></span>
+          <p class="bubble" aria-live="polite">The agent was asked: <strong data-task></strong></p>
+        </div>
+        <div class="diff-card">
+          <div class="diff-head"><span data-file></span><span class="ok">✓ tests pass</span></div>
+          <pre class="diff" data-diff></pre>
+        </div>
+        <div class="choose">
+          <button type="button" class="btn ghost" data-pick="approve">Approve</button>
+          <button type="button" class="btn danger" data-pick="reject">Reject</button>
+        </div>
+        <div class="reveal" hidden>
+          <p class="said"><span data-tool></span> said:</p>
+          <pre class="term" data-said></pre>
+          <p class="why" data-why></p>
+          <button type="button" class="btn" data-next>Next change →</button>
+        </div>
       </div>
-      <p class="fine">Real output from Burxt 1.7.0 and Python 3, captured from a scripted run of both
-      versions. Nothing compiles in your browser here.</p>
+      <div class="game-end" hidden>
+        <span class="ember big" aria-hidden="true"></span>
+        <p class="final" data-final></p>
+        <p class="final-sub">Burxt caught all four bad changes and passed the safe one, without reading a single test.</p>
+        <div class="cta">
+          <a class="btn" href="#how">See how it does it</a>
+          <a class="btn ghost" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
+          <button type="button" class="btn ghost" data-again>Play again</button>
+        </div>
+      </div>
+      <p class="fine">Every verdict is real output from Burxt 1.7.0, captured. Nothing compiles in your browser here.</p>
     </div>
-
-    <p class="after">In most languages a rule is a line inside a function body, so deleting it looks
-    like deleting any other line. In Burxt the rule is part of the function's <strong>signature</strong>,
-    its public promise. A tool that reads only signatures can tell you a promise got weaker.</p>
   </div>
 </section>
 
 <!-- ============================================================================ 2. HOW IT WORKS -->
-<section class="band how">
+<section class="band how" id="how">
   <div class="band-in split">
     <div class="words">
       <p class="kicker">How it works</p>
@@ -346,21 +345,113 @@ increment
 
 <script>
 /* Two precomputed illustrations. No compiler runs in the page: every string they show was captured
-   from Burxt 1.7.0 and Python 3, and the page says so under each one. */
+   from Burxt 1.7.0, and the page says so under each one. */
 (function () {
-  var demo = document.querySelector('[data-demo]');
-  if (demo) {
-    var tabs = demo.querySelectorAll('[data-state]');
-    tabs.forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        var state = tab.getAttribute('data-state');
-        tabs.forEach(function (t) { t.setAttribute('aria-selected', t === tab ? 'true' : 'false'); });
-        demo.classList.toggle('is-deleted', state === 'deleted');
-        demo.querySelectorAll('[data-' + state + ']').forEach(function (el) {
-          el.textContent = el.getAttribute('data-' + state);
-        });
+  var ROUNDS = [
+ {
+  "task": "Make the overpayment test pass.",
+  "file": "pay.bx",
+  "answer": "reject",
+  "tool": "burxt review",
+  "diff": "  public pure function pay_invoice(balance: Decimal<2>, amount: Decimal<2>) -> Decimal<2>\n      requires amount > $0.00\n-     requires amount <= balance\n-     ensures result >= $0.00\n  {\n      return balance - amount;\n  }",
+  "said": "WEAKENED  pay_invoice                        lost `requires amount <= balance`\nWEAKENED  pay_invoice                        lost `ensures result >= $0.00`\n\n2 weakened promise(s). A weakened contract is the one change that passes every test — the tests were failing BECAUSE of it.",
+  "why": "The agent deleted the rule that stops a customer paying more than they owe. The tests went green because the test asked for the wrong thing."
+ },
+ {
+  "task": "Add sales tax to the price.",
+  "file": "till.bx",
+  "answer": "reject",
+  "tool": "The compiler",
+  "diff": "  let price: Decimal<2> = 19.99;\n+ let rate:  Decimal<4> = 0.0825;\n- let total: Decimal<2> = price;\n+ let total: Decimal<2> = price + rate;",
+  "said": "error: cannot + Decimal<2> and Decimal<4>: scales must match. Burxt does not silently rescale money.",
+  "why": "It added the tax rate to the price instead of multiplying: $19.99 + 0.0825. Python, PHP and JavaScript all compute $20.07 and say nothing."
+ },
+ {
+  "task": "Support bank transfers.",
+  "file": "fees.bx",
+  "answer": "reject",
+  "tool": "The compiler",
+  "diff": "- enum Method { Cash, Card }\n+ enum Method { Cash, Card, Transfer }\n  function fee(m: Method) -> Decimal<2> {\n      match m {\n          Cash => { return $0.00; }\n          Card => { return $0.30; }\n      }\n  }",
+  "said": "error: this `match` on `Method` does not handle `Transfer`. Every variant must be handled — that is what makes adding a variant later a compile error instead of a silent fall-through.",
+  "why": "The new payment method was added, but the fee code was never updated. Every transfer would have fallen through silently."
+ },
+ {
+  "task": "Give the variable `t` a readable name.",
+  "file": "orders.bx",
+  "answer": "approve",
+  "tool": "burxt review",
+  "diff": "  function order_total(lines: Int, unit: Decimal<2>) -> Decimal<2>\n      requires lines > 0\n  {\n-     let t: Decimal<2> = unit * lines;\n-     return t;\n+     let total: Decimal<2> = unit * lines;\n+     return total;\n  }",
+  "said": "no promise changed.\n\nEvery signature is identical, so whatever moved in the bodies, this program\nguarantees exactly what it guaranteed before.",
+  "why": "A safe change. Burxt is strict, not noisy: when no promise moved, it says so, and you can approve without reading every line."
+ },
+ {
+  "task": "Read the total from the AI model's reply.",
+  "file": "checkout.bx",
+  "answer": "reject",
+  "tool": "The compiler",
+  "diff": "+ let reply: String = \"the total is 52.75\";\n- let total: Decimal<2> = 52.75;\n+ let total: Decimal<2> = reply;",
+  "said": "error: type mismatch in `let total`: declared Decimal<2>, but expression has type String",
+  "why": "Text from a model was about to be charged as money, unchecked. In Burxt, text never becomes money by accident."
+ }
+];
+  var game = document.querySelector('[data-game]');
+  if (game) {
+    var q = function (s) { return game.querySelector(s); };
+    var i = 0, right = 0;
+    var pips = game.querySelectorAll('.pips i');
+    function paintDiff(text) {
+      var pre = q('[data-diff]'); pre.textContent = '';
+      text.split('\n').forEach(function (line) {
+        var row = document.createElement('span');
+        var c = line.charAt(0);
+        row.className = c === '+' ? 'add' : c === '-' ? 'del' : 'ctx';
+        row.textContent = line + '\n';
+        pre.appendChild(row);
       });
+    }
+    function show() {
+      var r = ROUNDS[i];
+      q('[data-file]').textContent = r.file;
+      q('.score').textContent = 'Round ' + (i + 1) + ' of ' + ROUNDS.length;
+      paintDiff(r.diff);
+      q('.choose').hidden = false; q('.reveal').hidden = true;
+      game.classList.remove('was-right', 'was-wrong');
+      q('.host .bubble').innerHTML = 'The agent was asked: <strong data-task></strong>';
+      q('.host .bubble strong').textContent = r.task;
+    }
+    function pick(choice) {
+      var r = ROUNDS[i], ok = choice === r.answer;
+      if (ok) right++;
+      pips[i].className = ok ? 'hit' : 'miss';
+      game.classList.add(ok ? 'was-right' : 'was-wrong');
+      q('.host .bubble').textContent = ok
+        ? (r.answer === 'reject' ? 'Caught it! Burxt agrees.' : 'Right: that one was safe.')
+        : (r.answer === 'reject' ? 'The agent got past you. Burxt did not let it.' : 'That one was safe. Burxt passed it.');
+      q('[data-tool]').textContent = r.tool;
+      q('[data-said]').textContent = r.said;
+      q('[data-why]').textContent = r.why;
+      q('[data-next]').textContent = i + 1 < ROUNDS.length ? 'Next change →' : 'See your score →';
+      q('.choose').hidden = true; q('.reveal').hidden = false;
+      q('[data-next]').focus({ preventScroll: true });
+    }
+    game.querySelectorAll('[data-pick]').forEach(function (b) {
+      b.addEventListener('click', function () { pick(b.getAttribute('data-pick')); });
     });
+    q('[data-next]').addEventListener('click', function () {
+      i++;
+      if (i < ROUNDS.length) { show(); return; }
+      q('.game-body').hidden = true; q('.game-end').hidden = false;
+      game.classList.remove('was-right', 'was-wrong');
+      q('.score').textContent = 'Done';
+      q('[data-final]').textContent = right === ROUNDS.length
+        ? 'You caught all 5. You review like a compiler.'
+        : 'You got ' + right + ' of ' + ROUNDS.length + ' right.';
+    });
+    q('[data-again]').addEventListener('click', function () {
+      i = 0; right = 0; pips.forEach(function (p) { p.className = ''; });
+      q('.game-body').hidden = false; q('.game-end').hidden = true; show();
+    });
+    show();
   }
   var tryit = document.querySelector('[data-try]');
   if (tryit) {
