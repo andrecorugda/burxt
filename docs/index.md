@@ -309,12 +309,12 @@ increment
       <p class="kicker">Where it stands</p>
       <h2>Ready for real programs, honest about the gaps</h2>
       <ul class="facts">
-        <li><strong>Version 1.7.0.</strong> The compiler is written in Burxt and compiles itself to a byte-identical copy.</li>
+        <li><strong>Version 1.8.0.</strong> The compiler is written in Burxt and compiles itself to a byte-identical copy.</li>
         <li><strong>Small, native binaries.</strong> About 16 KB, linking nothing but libc. No runtime, no VM, no garbage collector.</li>
         <li><strong>Checked when it runs, not proved.</strong> A broken rule stops the program at that line. Burxt does not prove code correct ahead of time.</li>
         <li><strong>Not there yet:</strong> threads and DNS. <a href="{{ site.baseurl }}/limitations.html">Every gap is named, with its reason →</a></li>
       </ul>
-      <p class="fine">Latest: <a href="https://github.com/andrecorugda/burxt/releases/tag/v1.7.0">1.7.0 release notes</a> ·
+      <p class="fine">Latest: <a href="https://github.com/andrecorugda/burxt/releases/tag/v1.8.0">1.8.0 release notes</a> ·
       <a href="{{ site.baseurl }}/comparison.html">How it compares</a> ·
       <a href="{{ site.baseurl }}/compatibility.html">What it promises between versions</a></p>
     </div>

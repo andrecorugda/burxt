@@ -78,9 +78,24 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.7.0
+## Status — 1.8.0
 
-**Released.** 1.7 adds `print_exact` — a String to standard output with **nothing** appended, which
+**Released.** 1.8 lets a Burxt program **serve HTTPS itself**, with no proxy in front of it.
+`std/tls.bx` gains its server half, still by binding OpenSSL rather than writing a handshake:
+`tls_server_context` loads the `fullchain.pem` and `privkey.pem` certbot writes, `tls_accept` wraps an
+accepted socket, `tls_serve_one` is `http_serve_one` over TLS, and `tls_server_reload` picks up a
+renewed certificate without a restart. A scanner speaking garbage to port 443 gets `None`, not a
+crash; a client that connects and never speaks is cut off by the socket timeout (`net_set_timeouts`,
+new in `std/net.bx`); and a visitor who hangs up mid-answer no longer kills the worker, because
+OpenSSL writes with `write()` and SIGPIPE is now ignored once a server exists. Link with
+`-lssl -lcrypto`.
+
+It also fixes two places where memory was released while still in use: `argument` and `c_bytes_at`
+copy into program memory, and the compiler did not know it, so a value returned through them could
+be freed under the caller. And `burxt check -` (source on stdin, as an editor or a playground sends
+it) now resolves `use` lines the way a file in the current directory would.
+
+1.7 added `print_exact` — a String to standard output with **nothing** appended, which
 is what a program needs to speak a protocol down its own stdout. LSP framing is `Content-Length: N`,
 a blank line, then exactly N bytes; `print` and `print_error` always append a newline, and the routes
 that look like they replace them reach a different stream that reorders against `print` and truncates
