@@ -1,0 +1,97 @@
+// `http_serve` keeps serving after a client resets its connection and after one that never speaks.
+//
+// **Two ways one visitor used to stop a server for everyone.** The loop stopped at the first
+// response it could not write, so a client that connected and reset (a closed tab, a cancelled
+// preconnect) ended it. And a client that connected and sent nothing blocked `net_read` forever, so
+// a server answering one connection at a time answered none after it. A library's gallery server
+// froze the moment Chrome opened a spare connection; that report is why this exists.
+//
+// The parent is the client and the child serves with `http_serve_on`. The child leaves when it is
+// asked for `/stop`, NOT by a timeout on the listener: an accepted socket inherits the listener's
+// SO_RCVTIMEO on Linux, so a listener timeout would cut the silent client off by itself and this
+// fixture would pass with the idle timeout removed — which is exactly what its first version did.
+// Each step's line is printed only by the parent, so the output cannot interleave.
+use "../../lib/http.bx";
+use "../../lib/os.bx";
+
+class Pages { name: String }
+implement Handler for Pages {
+    function (self) handle(request: HttpRequest) -> HttpResponse allocates {
+        if request.path == "/stop" { exit(0); }
+        return http_text(self.name + " at " + request.path + "\n");
+    }
+}
+
+// Connect, then close with SO_LINGER set to zero seconds, which sends a reset rather than a FIN.
+function reset_a_connection(port: Int) -> Bool allocates touches network, input {
+    match net_connect_ipv4(127, 0, 0, 1, port) {
+        None => { return false; }
+        Some(fd) => {
+            let mutable level: Int = 1;          // SOL_SOCKET on Linux
+            let mutable name: Int = 13;          // SO_LINGER on Linux
+            if net_uses_bsd_sockaddr() {
+                level = 65535;
+                name = 128;
+            }
+            // struct linger { int l_onoff; int l_linger; }: on, zero seconds.
+            let where: CPointer = malloc(8);
+            let linger: [Int] = [1, 0, 0, 0, 0, 0, 0, 0];
+            let wrote: Int = c_bytes_to(where, linger);
+            let set: Int = setsockopt(fd, level, name, where, 8);
+            let gone: Int = free(where);
+            let shut: Bool = net_close(fd);
+            return set == 0;
+        }
+    }
+}
+
+function ask(port: Int, path: String) -> String allocates touches network, input {
+    match http_get(127, 0, 0, 1, port, "localhost", path) {
+        Error(why) => { return "FAILED: " + why; }
+        Ok(r) => { return to_string(r.status) + " " + string_trim(r.body); }
+    }
+}
+
+function talk() -> Int allocates touches network, commands, input, clock {
+    let pages: Pages = Pages { name: "galactic" };
+    match net_listen_any_port(16) {
+        None => { print("could not listen"); return 1; }
+        Some(server) => {
+            match net_port_of(server) {
+                None => { print("no port"); return 1; }
+                Some(port) => {
+                    // If either half wedges, the process dies rather than holding the suite open.
+                    let own: Int = alarm(25);
+                    if os_fork() == 0 {
+                        // An alarm does not survive fork, so the server sets its own: a server
+                        // wedged behind a silent client must die, not hold the suite's pipe open.
+                        let mine: Int = alarm(25);
+                        let served: Int = http_serve_on(server, pages, 65536);
+                        let shut: Bool = net_close(server);
+                        return 0;
+                    }
+                    let waited: Bool = os_sleep(50);
+                    print("before anything: " + ask(port, "/first"));
+
+                    print("a reset was sent: " + to_string(reset_a_connection(port)));
+                    let settled: Bool = os_sleep(200);
+                    print("after a reset: " + ask(port, "/second"));
+
+                    match net_connect_ipv4(127, 0, 0, 1, port) {
+                        None => { print("could not open the silent connection"); }
+                        Some(silent) => {
+                            // This one waits behind the silent client, for at most its timeout.
+                            print("after a silent client: " + ask(port, "/third"));
+                            let shut: Bool = net_close(silent);
+                        }
+                    }
+                    let stopping: String = ask(port, "/stop");
+                    let reaped: Int = os_wait_for_child();
+                    let done: Bool = net_close(server);
+                    return 0;
+                }
+            }
+        }
+    }
+}
+let r: Int = talk();

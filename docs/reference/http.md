@@ -65,7 +65,9 @@ use "lib/http.bx";
 | [`http_read_request`](#http-read-request) | function | Read one request off an accepted connection. |
 | [`http_send_response`](#http-send-response) | function | — |
 | [`http_serve_one`](#http-serve-one) | function | Serve one connection: read, hand to the handler, answer, close. Answers whether a response was written, so a caller's lo |
-| [`http_serve`](#http-serve) | function | Listen, then serve until something stops answering. `None` when the port could not be taken — which is the one failure a |
+| [`http_answer`](#http-answer) | function | Answer one accepted connection and close it. Whether a response was written. |
+| [`http_serve`](#http-serve) | function | Listen, then serve until the listening socket itself fails. `None` when the port could not be taken — which is the one f |
+| [`http_serve_on`](#http-serve-on) | function | `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers |
 | [`http_send_request`](#http-send-request) | function | One request to a server at a known address, and the response. |
 | [`http_get`](#http-get) | function | The common case. |
 | [`http_post`](#http-post) | function | A POST with a body and a content type. |
@@ -331,6 +333,17 @@ Serve one connection: read, hand to the handler, answer, close. Answers whether 
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L396)
 
+### `http_answer`
+{: #http-answer}
+
+```burxt
+function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
+```
+
+Answer one accepted connection and close it. Whether a response was written.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L414)
+
 ### `http_serve`
 {: #http-serve}
 
@@ -338,11 +351,24 @@ Serve one connection: read, hand to the handler, answer, close. Answers whether 
 function http_serve(port: Int, handler: dynamic Handler, limit: Int) -> Option<Int>
 ```
 
-Listen, then serve until something stops answering. `None` when the port could not be taken — which is the one failure a caller can act on, by choosing another.
+Listen, then serve until the listening socket itself fails. `None` when the port could not be taken — which is the one failure a caller can act on, by choosing another.
+
+**A visitor who hangs up is not the server failing.** This loop used to stop at the first response that could not be written, so one client resetting its connection — a closed tab, a cancelled preconnect — ended the server for everyone after it. Only `net_accept` failing stops it now; a connection that could not be answered is counted out and the next one is served.
 
 **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how many workers and how they are supervised is an application's decision, not a protocol's. This serves one connection at a time and says so; `http_serve_one` is what a forking loop calls.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L423)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L442)
+
+### `http_serve_on`
+{: #http-serve-on}
+
+```burxt
+function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
+```
+
+`http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers. Serves until `net_accept` fails (a timeout set on the listener with `net_set_timeouts` is such a failure, which is how a caller bounds it) and answers how many connections got a response. The listener stays open: it is the caller's.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L458)
 
 ### `http_send_request`
 {: #http-send-request}
@@ -357,7 +383,7 @@ One request to a server at a known address, and the response.
 
 `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by it — so the name travels even when the address does not come from it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L455)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L487)
 
 ### `http_get`
 {: #http-get}
@@ -368,7 +394,7 @@ function http_get(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path:
 
 The common case.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L505)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L537)
 
 ### `http_post`
 {: #http-post}
@@ -379,7 +405,7 @@ function http_post(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path
 
 A POST with a body and a content type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L512)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L544)
 
 
 {% endraw %}

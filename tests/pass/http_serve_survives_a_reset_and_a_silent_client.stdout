@@ -1,0 +1,4 @@
+before anything: 200 galactic at /first
+a reset was sent: true
+after a reset: 200 galactic at /second
+after a silent client: 200 galactic at /third

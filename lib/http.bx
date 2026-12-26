@@ -397,25 +397,44 @@ function http_serve_one(server: Int, handler: dynamic Handler, limit: Int) -> Bo
         allocates touches network, input {
     match net_accept(server) {
         None => { return false; }
-        Some(fd) => {
-            let mutable answered: Bool = false;
-            match http_read_request(fd, limit) {
-                Error(why) => {
-                    answered = http_send_response(fd, http_response(400,
-                            "text/plain; charset=utf-8", why + "\n"));
-                }
-                Ok(request) => {
-                    answered = http_send_response(fd, handler.handle(request));
-                }
-            }
-            let shut: Bool = net_close(fd);
-            return answered;
-        }
+        Some(fd) => { return http_answer(fd, handler, limit); }
     }
 }
 
-// Listen, then serve until something stops answering. `None` when the port could not be taken —
-// which is the one failure a caller can act on, by choosing another.
+// How long one connection may sit silent, in seconds, before it is answered 400 and closed.
+//
+// **Without it one idle connection stopped a server.** A browser opens spare connections ahead of
+// need and may never send a byte on one; `net_read` then blocks forever, and a server that handles
+// one connection at a time handles none after it. Reported by a library's gallery server, which
+// froze the moment Chrome connected. Ten seconds is long for a request that is on its way and short
+// for a visitor waiting behind a silent peer.
+const HTTP_IDLE_SECONDS: Int = 10;
+
+// Answer one accepted connection and close it. Whether a response was written.
+function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
+        allocates touches network, input {
+    let bounded: Bool = net_set_timeouts(fd, HTTP_IDLE_SECONDS);
+    let mutable answered: Bool = false;
+    match http_read_request(fd, limit) {
+        Error(why) => {
+            answered = http_send_response(fd, http_response(400,
+                    "text/plain; charset=utf-8", why + "\n"));
+        }
+        Ok(request) => {
+            answered = http_send_response(fd, handler.handle(request));
+        }
+    }
+    let shut: Bool = net_close(fd);
+    return answered;
+}
+
+// Listen, then serve until the listening socket itself fails. `None` when the port could not be
+// taken — which is the one failure a caller can act on, by choosing another.
+//
+// **A visitor who hangs up is not the server failing.** This loop used to stop at the first
+// response that could not be written, so one client resetting its connection — a closed tab, a
+// cancelled preconnect — ended the server for everyone after it. Only `net_accept` failing stops
+// it now; a connection that could not be answered is counted out and the next one is served.
 //
 // **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how
 // many workers and how they are supervised is an application's decision, not a protocol's. This
@@ -425,19 +444,32 @@ function http_serve(port: Int, handler: dynamic Handler, limit: Int) -> Option<I
     match net_listen(port, 16) {
         None => { return Option.None; }
         Some(server) => {
-            let mutable served: Int = 0;
-            let mutable running: Bool = true;
-            while running {
-                if http_serve_one(server, handler, limit) {
-                    served += 1;
-                } else {
-                    running = false;
-                }
-            }
+            let served: Int = http_serve_on(server, handler, limit);
             let shut: Bool = net_close(server);
             return Option.Some(served);
         }
     }
+}
+
+// `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one
+// shared by forked workers. Serves until `net_accept` fails (a timeout set on the listener with
+// `net_set_timeouts` is such a failure, which is how a caller bounds it) and answers how many
+// connections got a response. The listener stays open: it is the caller's.
+function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
+        allocates touches network, input {
+    let mutable served: Int = 0;
+    let mutable running: Bool = true;
+    while running {
+        match net_accept(server) {
+            None => { running = false; }
+            Some(fd) => {
+                if http_answer(fd, handler, limit) {
+                    served += 1;
+                }
+            }
+        }
+    }
+    return served;
 }
 
 // ---- asking ------------------------------------------------------------------------------------

@@ -3900,10 +3900,24 @@
  },
  {
   "kind": "function",
+  "name": "http_answer",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-answer",
+  "where": "function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool"
+ },
+ {
+  "kind": "function",
   "name": "http_serve",
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-serve",
   "where": "function http_serve(port: Int, handler: dynamic Handler, limit: Int) -> Option<Int>"
+ },
+ {
+  "kind": "function",
+  "name": "http_serve_on",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-serve-on",
+  "where": "function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int"
  },
  {
   "kind": "function",
