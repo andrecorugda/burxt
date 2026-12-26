@@ -5711,6 +5711,77 @@ fn the_release_tarball_works_without_rust_or_llvm() {
 /// Stage-0 hand-wrote that scan instead of calling libc's, which meant LLVM could not prove it
 /// terminated and so never hoisted it out of a loop — and stage-0 ran no IR pipeline to hoist
 /// with. The check still happens; it is computed once per loop rather than once per byte.
+/// **`std/json.bx` escapes and parses in linear memory**, on the input that made it quadratic.
+///
+/// `json_escape` and the parser's string reader used to append with `out = out + …` at every escape,
+/// copying everything built so far, and Burxt's arena keeps every copy until the region ends. A
+/// megabyte of program output in short lines took a comet worker to 13.7 GB before the kernel killed
+/// it (2026-12-26). Correct output never revealed it, since the answer was right, only the cost
+/// was not. So this test measures the cost: 64 KiB of newlines, the densest escapes there are,
+/// rendered and parsed back. Linear code peaks at tens of MB; the old code needed gigabytes.
+#[test]
+fn json_escaping_and_parsing_stay_linear() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let gnu_time = Command::new("/usr/bin/time")
+        .args(["-f", "%M", "true"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !gnu_time {
+        eprintln!("json_escaping_and_parsing_stay_linear: no GNU time here; measured on Linux CI");
+        return;
+    }
+    let scratch = scratch_dir("json-linear");
+    fs::create_dir_all(&scratch).unwrap();
+    let program = scratch.join("probe.bx");
+    fs::write(
+        &program,
+        format!(
+            "use \"{lib}/json.bx\";\nuse \"{lib}/string.bx\";\n\
+             let text: String = string_repeat(\"\\n\", 65536);\n\
+             let rendered: String = json_render(Json.Text(text));\n\
+             match json_parse(rendered) {{\n\
+             \x20   Error(why) => {{ print(\"parse failed: \" + why); }}\n\
+             \x20   Ok(back) => {{ print(to_string(option_or(json_as_text(back), \"\") == text)); }}\n\
+             }}\n",
+            lib = root.join("lib").display()
+        ),
+    )
+    .unwrap();
+    let binary = scratch.join("probe");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(&program)
+        .arg("-o")
+        .arg(&binary)
+        .current_dir(&scratch)
+        .output()
+        .expect("build the probe");
+    assert!(built.status.success(), "the probe did not build:\n{}",
+        String::from_utf8_lossy(&built.stderr));
+    // Bounded: the quadratic version does not fail, it runs for many minutes while its memory
+    // climbs (measured: still running at ten). Linear code finishes in well under a second.
+    // `timeout` INSIDE `time`, killing the probe itself: the other way round stops `time` and leaves
+    // the probe running and holding the pipe, so `.output()` waited forever — the first version of
+    // this test hung exactly there.
+    let measured = Command::new("/usr/bin/time")
+        .args(["-f", "%M", "timeout", "-s", "KILL", "30"])
+        .arg(&binary)
+        .output()
+        .expect("run the probe");
+    assert!(!matches!(measured.status.code(), Some(124) | Some(137)),
+        "rendering and parsing 64 KiB of newlines took over 30 s — an append in std/json.bx has \
+         gone quadratic again (out = out + … copies everything so far)");
+    let said = String::from_utf8_lossy(&measured.stdout);
+    let reported = String::from_utf8_lossy(&measured.stderr);
+    let kb: u64 = reported.lines().last().unwrap_or("0").trim().parse().unwrap_or(0);
+    assert!(said.trim() == "true",
+        "64 KiB of newlines did not survive render and parse: {:?} {}", said, reported);
+    assert!(kb > 0 && kb < 256 * 1024,
+        "rendering and parsing 64 KiB of newlines peaked at {} MB, over 256 MB — an append in \
+         std/json.bx has gone quadratic again (out = out + … copies everything so far)", kb / 1024);
+}
+
 #[test]
 fn the_compiler_compiles_itself_without_going_quadratic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

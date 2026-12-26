@@ -110,8 +110,17 @@ pure function json_hex_nibble(n: Int) -> String {
 // Built in RUNS rather than a byte at a time: `out = out + one_byte` copies the whole String on
 // every byte, which this project has paid for three times — the lexer was quadratic for eleven
 // versions on exactly this shape. Everything from `copied` to here is appended in one slice.
+//
+// **Runs were not enough, and that cost a public service a worker at 13.7 GB.** The runs went into
+// `out = out + run + escape`, which still copies everything built so far at EVERY escape — and a
+// newline is an escape. A megabyte of program output in 60-byte lines is 17,000 newlines, each
+// copying about half a megabyte that the arena keeps until the region ends: roughly 9 GB to escape
+// 1 MB (measured on comet, 2026-12-26). The pieces now go through `lib/string.bx`'s chunk idiom —
+// small ones gathered into `chunk` and flushed at `STRING_CHUNK`, large runs pushed as they are —
+// and are joined once, so the cost is linear in the output plus a `log` of the piece count.
 pure function json_escape(text: String) -> String {
-    let mutable out: String = "";
+    let mutable chunks: [String] = [];
+    let mutable chunk: String = "";
     let mutable copied: Int = 0;
     let mutable i: Int = 0;
     let n: Int = len(text);
@@ -145,12 +154,33 @@ pure function json_escape(text: String) -> String {
             escape = "\\u00" + json_hex_nibble(divide_floor(b, 16)) + json_hex_nibble(remainder(b, 16));
         }
         if len(escape) > 0 {
-            out = out + substring(text, copied, i - copied) + escape;
+            let run: String = substring(text, copied, i - copied);
+            if len(run) >= STRING_CHUNK {
+                if len(chunk) > 0 {
+                    push(chunks, chunk);
+                    chunk = "";
+                }
+                push(chunks, run);
+            } else {
+                chunk += run;
+            }
+            chunk += escape;
+            if len(chunk) >= STRING_CHUNK {
+                push(chunks, chunk);
+                chunk = "";
+            }
             copied = i + 1;
         }
         i += 1;
     }
-    return out + substring(text, copied, n - copied);
+    if len(chunks) == 0 {
+        return chunk + substring(text, copied, n - copied);
+    }
+    if len(chunk) > 0 {
+        push(chunks, chunk);
+    }
+    push(chunks, substring(text, copied, n - copied));
+    return string_join_chunks(chunks);
 }
 
 // One JSON value as text, with no whitespace. Recursive, because the shape is.
@@ -164,26 +194,27 @@ pure function json_render(value: Json) -> String {
         // Raw: the digits are already the answer, and quoting them would change the type on the wire.
         Number(digits) => { return digits; }
         Text(s) => { return "\"" + json_escape(s) + "\""; }
+        // Each element rendered once and the list joined once (`string_join` is linear): folding
+        // with `out = out + item` copied everything so far per element, quadratic in the length of
+        // a list — a page of events, a long array of numbers.
         List(items) => {
-            let mutable out: String = "[";
+            let mutable parts: [String] = [];
             let mutable i: Int = 0;
             while i < len(items) {
-                if i > 0 { out = out + ","; }
-                out = out + json_render(items[i]);
+                push(parts, json_render(items[i]));
                 i += 1;
             }
-            return out + "]";
+            return "[" + string_join(parts, ",") + "]";
         }
         Object(fields) => {
-            let mutable out: String = "\{";
+            let mutable parts: [String] = [];
             let mutable i: Int = 0;
             while i < len(fields) {
-                if i > 0 { out = out + ","; }
                 let f: Field = fields[i];
-                out = out + "\"" + json_escape(f.name) + "\":" + json_render(f.value);
+                push(parts, "\"" + json_escape(f.name) + "\":" + json_render(f.value));
                 i += 1;
             }
-            return out + "\}";
+            return "\{" + string_join(parts, ",") + "\}";
         }
     }
 }
@@ -499,19 +530,44 @@ function (mutable self: Reader) read_four_hex() -> Result<Int, String> {
 }
 
 // A quoted string, with the escapes undone.
+// **Linear, for the reason `json_escape` is**: every escape used to copy the whole decoded string
+// so far (`out = out + …`), so a megabyte of newline-dense text cost gigabytes to READ as well as to
+// write. Decoded pieces are gathered in `out` and moved to `pieces` past `STRING_CHUNK`; large
+// unescaped runs go to `pieces` directly; one `string_join_chunks` at the closing quote.
 function (mutable self: Reader) parse_text() -> Result<String, String> {
     self.at += 1;                                    // the opening quote
+    let mutable pieces: [String] = [];
     let mutable out: String = "";
     let mutable copied: Int = self.at;
     while self.at < len(self.text) {
         let b: Int = byte_at(self.text, self.at);
         if b == 34 {                                 // the closing quote
-            let answer: String = out + substring(self.text, copied, self.at - copied);
+            let rest: String = substring(self.text, copied, self.at - copied);
             self.at += 1;
-            return Result.Ok(answer);
+            if len(pieces) == 0 {
+                return Result.Ok(out + rest);
+            }
+            if len(out) > 0 {
+                push(pieces, out);
+            }
+            push(pieces, rest);
+            return Result.Ok(string_join_chunks(pieces));
         }
         if b == 92 {                                 // a backslash
-            out = out + substring(self.text, copied, self.at - copied);
+            let run: String = substring(self.text, copied, self.at - copied);
+            if len(run) >= STRING_CHUNK {
+                if len(out) > 0 {
+                    push(pieces, out);
+                    out = "";
+                }
+                push(pieces, run);
+            } else {
+                out = out + run;
+            }
+            if len(out) >= STRING_CHUNK {
+                push(pieces, out);
+                out = "";
+            }
             self.at += 1;
             let e: Int = self.peek();
             if e == 34 { out = out + "\""; }

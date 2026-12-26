@@ -61,7 +61,7 @@ And going out, **money crosses as a quoted string**: `json_money($19.99)` render
 | [`parse_number`](#parse-number) | method on `Reader` | A number, kept as the digits it was written with. Only the SHAPE is checked here — that it is a number at all — because  |
 | [`parse_unicode_escape`](#parse-unicode-escape) | method on `Reader` | One `\uXXXX`, with `self.at` sitting on the `u`. Answers the character and leaves `self.at` just past the escape. B9. |
 | [`read_four_hex`](#read-four-hex) | method on `Reader` | The four hex digits of a `\uXXXX`, with `self.at` on the `u`. Leaves `self.at` past the digits. |
-| [`parse_text`](#parse-text) | method on `Reader` | A quoted string, with the escapes undone. |
+| [`parse_text`](#parse-text) | method on `Reader` | A quoted string, with the escapes undone. **Linear, for the reason `json_escape` is**: every escape used to copy the who |
 | [`parse_list`](#parse-list) | method on `Reader` | — |
 | [`parse_object`](#parse-object) | method on `Reader` | — |
 
@@ -101,7 +101,7 @@ class Reader { text: String, at: Int }
 
 Where the parser is. A class with `mutable self` methods, because Burxt has no writable parameters — the same constraint that made `lib/map.bx` method-based, and the same outcome: the cursor being a value you can name reads better than threading an index through twelve returns.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L320)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L351)
 
 ## Functions
 {: #functions}
@@ -204,7 +204,9 @@ A String with every escape JSON requires, and nothing else.
 
 Built in RUNS rather than a byte at a time: `out = out + one_byte` copies the whole String on every byte, which this project has paid for three times — the lexer was quadratic for eleven versions on exactly this shape. Everything from `copied` to here is appended in one slice.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L113)
+**Runs were not enough, and that cost a public service a worker at 13.7 GB.** The runs went into `out = out + run + escape`, which still copies everything built so far at EVERY escape — and a newline is an escape. A megabyte of program output in 60-byte lines is 17,000 newlines, each copying about half a megabyte that the arena keeps until the region ends: roughly 9 GB to escape 1 MB (measured on comet, 2026-12-26). The pieces now go through `lib/string.bx`'s chunk idiom — small ones gathered into `chunk` and flushed at `STRING_CHUNK`, large runs pushed as they are — and are joined once, so the cost is linear in the output plus a `log` of the piece count.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L121)
 
 ### `json_render`
 {: #json-render}
@@ -215,7 +217,7 @@ pure function json_render(value: Json) -> String
 
 One JSON value as text, with no whitespace. Recursive, because the shape is.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L157)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L187)
 
 ### `json_at`
 {: #json-at}
@@ -226,7 +228,7 @@ pure function json_at(value: Json, name: String) -> Option<Json>
 
 A member by name, or None. Linear, like every other lookup in this repository at this scale — an MCP request has single-digit field counts, and a map would allocate to save nothing.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L195)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L226)
 
 ### `json_as_text`
 {: #json-as-text}
@@ -235,7 +237,7 @@ A member by name, or None. Linear, like every other lookup in this repository at
 pure function json_as_text(value: Json) -> Option<String>
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L216)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L247)
 
 ### `json_digits`
 {: #json-digits}
@@ -248,7 +250,7 @@ The digits of a number, whether it arrived as a JSON number or as a quoted strin
 
 Both, on purpose: an exact producer sends money as a string (see the header) and a careless one sends it as a number, and a server that reads only one of the two rejects half its callers for a difference that carries no information.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L232)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L263)
 
 ### `json_as_int`
 {: #json-as-int}
@@ -257,7 +259,7 @@ Both, on purpose: an exact producer sends money as a string (see the header) and
 pure function json_as_int(value: Json) -> Option<Int>
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L243)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L274)
 
 ### `json_as_truth`
 {: #json-as-truth}
@@ -266,7 +268,7 @@ pure function json_as_int(value: Json) -> Option<Int>
 pure function json_as_truth(value: Json) -> Option<Bool>
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L251)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L282)
 
 ### `json_as_money`
 {: #json-as-money}
@@ -281,7 +283,7 @@ Money, at two places, or None when the digits are not exactly that.
 
 The reconstruction is a count of pennies times a penny, which is exact by construction and needs no rounding contract, because that is literally what a scaled decimal already is.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L271)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L302)
 
 ### `is_json_digit`
 {: #is-json-digit}
@@ -290,7 +292,7 @@ The reconstruction is a count of pennies times a penny, which is exact by constr
 pure function is_json_digit(b: Int) -> Bool
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L423)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L454)
 
 ### `json_parse`
 {: #json-parse}
@@ -301,7 +303,7 @@ function json_parse(text: String) -> Result<Json, String>
 
 One JSON document. Trailing whitespace is allowed; trailing anything else is not, because a second document where one was expected means the caller framed its input wrong and saying so beats parsing half of it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L634)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L690)
 
 ## Methods
 {: #methods}
@@ -315,7 +317,7 @@ function (mutable self: Reader) skip_space() -> Int
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L322)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L353)
 
 ### `peek`
 {: #peek}
@@ -324,7 +326,7 @@ Takes `mutable self`, so it changes the value it is called on.
 pure function (self: Reader) peek() -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L329)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L360)
 
 ### `parse_value`
 {: #parse-value}
@@ -337,7 +339,7 @@ Parse one value at the cursor. Recursive through `parse_list` and `parse_object`
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L337)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L368)
 
 ### `word`
 {: #word}
@@ -350,7 +352,7 @@ Consume `word` if it is at the cursor. Answers whether it was.
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L365)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L396)
 
 ### `parse_number`
 {: #parse-number}
@@ -363,7 +365,7 @@ A number, kept as the digits it was written with. Only the SHAPE is checked here
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L384)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L415)
 
 ### `parse_unicode_escape`
 {: #parse-unicode-escape}
@@ -380,7 +382,7 @@ A lone surrogate, high or low, is an error rather than U+FFFD. Substituting a re
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L441)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L472)
 
 ### `read_four_hex`
 {: #read-four-hex}
@@ -393,7 +395,7 @@ The four hex digits of a `\uXXXX`, with `self.at` on the `u`. Leaves `self.at` p
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L479)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L510)
 
 ### `parse_text`
 {: #parse-text}
@@ -402,11 +404,11 @@ Takes `mutable self`, so it changes the value it is called on.
 function (mutable self: Reader) parse_text() -> Result<String, String>
 ```
 
-A quoted string, with the escapes undone.
+A quoted string, with the escapes undone. **Linear, for the reason `json_escape` is**: every escape used to copy the whole decoded string so far (`out = out + …`), so a megabyte of newline-dense text cost gigabytes to READ as well as to write. Decoded pieces are gathered in `out` and moved to `pieces` past `STRING_CHUNK`; large unescaped runs go to `pieces` directly; one `string_join_chunks` at the closing quote.
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L502)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L537)
 
 ### `parse_list`
 {: #parse-list}
@@ -417,7 +419,7 @@ function (mutable self: Reader) parse_list() -> Result<Json, String>
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L554)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L610)
 
 ### `parse_object`
 {: #parse-object}
@@ -428,7 +430,7 @@ function (mutable self: Reader) parse_object() -> Result<Json, String>
 
 Takes `mutable self`, so it changes the value it is called on.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L585)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/json.bx#L641)
 
 
 {% endraw %}
