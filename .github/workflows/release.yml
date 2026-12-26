@@ -51,7 +51,11 @@ jobs:
           - name: linux-arm64
             runs-on: ubuntu-24.04-arm
           - name: darwin-arm64
-            runs-on: macos-14
+            # `macos-15`, NOT `macos-14`. The 1.8.0 run's darwin-arm64 job was cancelled in the
+            # same second it started, with zero steps and the annotation "The configuration
+            # 'macos-14-arm64-us-default' is not supported": the image had been retired. Unlike
+            # `macos-13` below it did not queue forever — it cancelled, which skips `publish`.
+            runs-on: macos-15
           # `macos-15-intel`, NOT `macos-13`. The Intel image was retired on 4 December 2025 and
           # the label now matches no runner at all — a job asking for it is queued forever rather
           # than failing. Across four dispatches this one sat with `runner_name: ""` and an empty
