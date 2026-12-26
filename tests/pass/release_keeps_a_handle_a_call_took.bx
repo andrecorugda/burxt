@@ -1,0 +1,62 @@
+// A loop body that keeps a handle a CALL took must not be released at its closing brace.
+//
+// `handle_of` COPIES the value into the region — that copy is what the table points at — but
+// stage-0's allocation inference never heard it build: it was the one copying builtin besides
+// `argument` that did not ask `has_region`. So `make` was classed as building nothing, per-block
+// release believed `kept = v` stored nothing built here, the `print` in the other branch made the
+// body allocate, and the body was released with the copy inside it. Before the fix both lines
+// printed `false`: `handle_value(kept)` read whatever was allocated next. Stage-1 was right.
+//
+// Found by sweeping every builtin that copies into program memory, after
+// `release_keeps_a_value_a_call_copied_in.bx`. One loop per spelling, because in a shared body one
+// tainting store keeps the whole block and the other hole would pass unseen.
+class Model { hits: Int }
+
+function make(n: Int) -> Handle<Model> {
+    return handle_of(Model { hits: n * 7 });
+}
+
+function make_bound(n: Int) -> Handle<Model> {
+    let s: Handle<Model> = handle_of(Model { hits: n * 7 });
+    return s;
+}
+
+let mutable kept: Handle<Model> = handle_of(Model { hits: 0 });
+let mutable i: Int = 0;
+while i < 1 {
+    let v: Handle<Model> = make(6);
+    if i == 0 {
+        kept = v;
+    } else {
+        print("never " + to_string(i));
+    }
+    i += 1;
+}
+let mutable junk: [Int] = [];
+let mutable j: Int = 0;
+while j < 64 {
+    let p: Int = push(junk, 112);
+    j += 1;
+}
+let got: Model = handle_value(kept);
+print(got.hits == 42);
+
+let mutable bound: Handle<Model> = handle_of(Model { hits: 0 });
+let mutable k: Int = 0;
+while k < 1 {
+    let w: Handle<Model> = make_bound(6);
+    if k == 0 {
+        bound = w;
+    } else {
+        print("never " + to_string(k));
+    }
+    k += 1;
+}
+let mutable more: [Int] = [];
+let mutable m: Int = 0;
+while m < 64 {
+    let q: Int = push(more, 112);
+    m += 1;
+}
+let also: Model = handle_value(bound);
+print(also.hits == 42);

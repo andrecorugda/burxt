@@ -1,0 +1,25 @@
+// `c_bytes_at` builds a fresh `[Int]`, so a function that returns it builds its answer in the
+// caller's region — whether the answer is returned directly or through a name first.
+//
+// Stage-1 refused the second spelling with "cannot return [Int], because its storage lives in a
+// region": `c_bytes_at` was missing from its list of builtins that build, so the allocation
+// inference never credited `bytes_bound`, and the rule that only lets an allocating function
+// return region storage fired on a correct program. Stage-0 accepted it. The same omission as
+// `argument`'s (`release_keeps_a_value_a_call_copied_in.bx`), found by sweeping every builtin that
+// copies; here it showed as a false refusal rather than a free.
+external function strdup(s: String) -> CPointer;
+
+function bytes_direct(p: CPointer) -> [Int] {
+    return c_bytes_at(p, 5);
+}
+
+function bytes_bound(p: CPointer) -> [Int] {
+    let b: [Int] = c_bytes_at(p, 5);
+    return b;
+}
+
+let p: CPointer = strdup("burxt");
+let one: [Int] = bytes_direct(p);
+let two: [Int] = bytes_bound(p);
+print("{len(one)} {one[0]} {one[4]}");
+print("{len(two)} {two[0]} {two[4]}");

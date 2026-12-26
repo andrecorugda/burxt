@@ -1,0 +1,15 @@
+// A function may hand back an array it built, straight from the `return`, with no `let` first.
+//
+// Stage-0 refused this — "cannot return [Int], because its storage lives in a region" — while
+// accepting the same body with `let made: [Int] = [11, 22, 33]; return made;`. Its `return` arm was
+// meant to credit a function that returns built storage, but that credit sat inside the escape rule,
+// gated on a region being OPEN, while the credit itself only counts when none is: the two exclude
+// each other, so it never fired, and only a `let` (which asks on its own) got the function
+// credited. Stage-1 credits on every return and accepted it. The same dead credit let
+// `return argument(0)` be classed as building nothing (`release_keeps_a_value_a_call_copied_in.bx`).
+function made() -> [Int] {
+    return [11, 22, 33];
+}
+
+let xs: [Int] = made();
+print("{len(xs)} {xs[0]} {xs[2]}");

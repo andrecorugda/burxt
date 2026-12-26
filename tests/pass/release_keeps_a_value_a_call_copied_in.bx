@@ -1,0 +1,54 @@
+// A loop body that keeps a String a CALL handed it must not be released at its closing brace.
+//
+// Neither function below builds anything the allocation inference could see — no `+`, no
+// `to_string` — but `argument(n)` COPIES the C string into the region, so both answers are region
+// storage all the same. The inference classed both as building nothing, so per-block release
+// believed `kept = name` stored nothing built here; the `print` in the other branch made the body
+// allocate, so the body was released, and the kept String pointed at bytes the next allocation
+// reused. Before the fix the two comparisons printed `false`.
+//
+// Two spellings because they were two holes: `return argument(0)` was missed by stage-0 alone (its
+// return-statement credit could never fire), and `let s = argument(0); return s;` by both
+// compilers (`argument` was the one copying builtin that did not ask `has_region`).
+//
+// Found as comet's `--data /tmp/x` reaching `store_open` with its tail overwritten.
+function program_name() -> String touches input {
+    return argument(0);
+}
+
+function program_name_bound() -> String touches input {
+    let s: String = argument(0);
+    return s;
+}
+
+// One loop per spelling: in a shared body, one tainting store keeps the whole block, and the other
+// hole would pass unseen.
+let mutable kept: String = "";
+let mutable i: Int = 0;
+while i < 1 {
+    let name: String = program_name();
+    if i == 0 {
+        kept = name;
+    } else {
+        print("never " + to_string(i));
+    }
+    i += 1;
+}
+let after: String = "built after the first loop, " + to_string(i) + ", long enough to cover a path";
+print(kept == argument(0));
+
+let mutable bound: String = "";
+let mutable j: Int = 0;
+while j < 1 {
+    let other: String = program_name_bound();
+    if j == 0 {
+        bound = other;
+    } else {
+        print("never " + to_string(j));
+    }
+    j += 1;
+}
+let later: String = "built after the second loop, " + to_string(j) + ", long enough to cover a path";
+print(bound == argument(0));
+print(after);
+print(later);

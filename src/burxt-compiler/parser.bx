@@ -1031,10 +1031,25 @@ function (mutable self: Unit) builtin_type(src: String, name: Token, at: Int, ar
     if called == "handle_of" || called == "handle_value" {
         return self.handle_builtin_type(src, called, at, first);
     }
+    // `argument` COPIES the C string into the region (`emit.bx`, where it is lowered), so it builds
+    // as surely as `substring` does — and it was missing here in both compilers, while
+    // `expr_allocates` already said so. That made it the one builtin the allocation inference could
+    // not see: `has_region` below is how a probe round learns a function allocates, so
+    // `function arg(i: Int) -> String { let s: String = argument(i); return s; }` was classed as
+    // building nothing, per-block release believed it, and a loop body that kept `arg(i + 1)` beside
+    // any other allocation was released with the kept String pointing into it.
+    // `tests/pass/release_keeps_a_value_a_call_copied_in.bx`.
     let mutable builds: Bool = span_equal(src, name.start, name.length, "substring")
             || span_equal(src, name.start, name.length, "read_file")
             || span_equal(src, name.start, name.length, "c_string_at")
-            || span_equal(src, name.start, name.length, "byte_as_string");
+            || span_equal(src, name.start, name.length, "byte_as_string")
+            || span_equal(src, name.start, name.length, "argument")
+            // `c_bytes_at` copies C's bytes into a fresh `[Int]`, and was missing for the same
+            // reason. Here the omission showed as a FALSE REFUSAL rather than a free: with the
+            // function uncredited, `let b: [Int] = c_bytes_at(p, 5); return b;` hit "cannot return
+            // [Int], because its storage lives in a region", which stage-0 accepts. Found by the
+            // same sweep.
+            || span_equal(src, name.start, name.length, "c_bytes_at");
     if span_equal(src, name.start, name.length, "to_string") && first.kind != 41 {
         builds = true;
     }

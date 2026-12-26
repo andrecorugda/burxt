@@ -4493,6 +4493,12 @@ impl TypeChecker {
             }
             TypedExprKind::ToString(_) => Some("`to_string(...)` builds a String".to_string()),
             TypedExprKind::ReadFile(_) => Some("`read_file(...)` builds a String".to_string()),
+            TypedExprKind::Arg(_) => {
+                Some("`argument(...)` copies the command line into a String".to_string())
+            }
+            TypedExprKind::Hold { .. } => {
+                Some("`handle_of(...)` copies the value into the region".to_string())
+            }
             TypedExprKind::CStringAt(_) => {
                 Some("`c_string_at(...)` copies C's bytes into a String".to_string())
             }
@@ -6971,6 +6977,27 @@ impl TypeChecker {
                 // relay is usually written with no region in sight, and its call sites are
                 // what the escape rules below then get right.
                 self.record_relay(&typed);
+                // **The probe credits a function that RETURNS built storage, on every return.**
+                //
+                // This used to be asked only inside the escape rule below, which is gated on
+                // `current_region.is_some()`, while `has_region` credits only when
+                // `current_region.is_none()`. The two conditions exclude each other, so this
+                // way of being `allocates` never fired, and the inference rested entirely on
+                // each builtin that builds asking `has_region` at its own site. `argument(n)`
+                // did not, so `function arg(i: Int) -> String { return argument(i); }` was
+                // classed as building nothing and per-block release freed what it returned
+                // (`tests/pass/release_keeps_a_value_a_call_copied_in.bx`; the `argument` site
+                // now asks too). Asking here as well means a builtin that forgets to ask is
+                // still caught whenever its answer is returned directly.
+                //
+                // Stage-1 asks here, before its gate, and was right on that shape throughout
+                // (`check.bx`, the `return` arm). Ungated by type, as stage-1 is, and as the
+                // call-site credit at `alloc_fns.contains(name) && !self.has_region()` already
+                // is: a function that calls an allocating function is credited whatever it
+                // answers.
+                if self.probing && self.expr_allocates(&typed) {
+                    let _ = self.has_region();
+                }
                 // Escape checking, the expression-level half. Which region the value
                 // was built in decides everything:
                 //
@@ -7005,28 +7032,11 @@ impl TypeChecker {
                     && self.may_be_region_storage(&typed.ty)
                     && self.current_region.is_some()
                 {
-                    // Probing: this is the SECOND way a function turns out to allocate, and
-                    // missing it made the inference silently incomplete rather than wrong.
-                    //
-                    // `has_region` catches the first way — something inside the body wanted a
-                    // region. But a function can allocate purely by RETURNING built data it
-                    // never bound. `lib/map.bx`'s `map_new` is exactly that:
-                    //
-                    //     function map_new<K: Equatable, V>() -> Map<K, V> {
-                    //         return Map { entries: [], slots: [], live: 0 };
-                    //     }
-                    //
-                    // Two slice literals inside a struct literal, straight into the `return`.
-                    // No `let`, so nothing ever asked `has_region`, so the probe credited
-                    // nothing and the function stayed refused forever. `catalogue()` in the POS
-                    // only worked because it happens to bind `let mutable shelf: [Item] = []`
-                    // first — which is luck, not a rule.
-                    //
-                    // Asking `has_region` here classes it, and classes it in the one place that
-                    // knows how: it credits the owner only when no local region is open, which
-                    // is the same condition this rule is testing.
+                    // Probing: a probe refuses nothing. The crediting this branch used to do
+                    // for `map_new`-shaped bodies (built data returned without a `let`) is
+                    // above the gate now, because inside it a local region is open by
+                    // definition and `has_region` credits nothing there.
                     if self.probing {
-                        let _ = self.has_region();
                         return Ok(TypedStmtKind::Return(typed));
                     }
                     return Err(format!(
@@ -7641,6 +7651,20 @@ impl TypeChecker {
                     // inside a region was accepted and `len(kept)` printed 22 and then 1 after
                     // the next region reused the bytes. The `Arg` arm of `expr_allocates` is the
                     // fix; this is the sentence that misled everyone who read it first.
+                    //
+                    // **B33 fixed the escape rule and left the inference, and that was a second
+                    // use-after-free.** The probe learns that a function allocates from exactly one
+                    // signal — something in its body asked `has_region` — and every builtin that
+                    // copies into the region asks it (`substring`, `to_string`, `read_file`,
+                    // `byte_as_string`, `c_string_at`, `c_bytes_at`) except this one. So
+                    //
+                    //     function arg(i: Int) -> String touches input { let s: String = argument(i); return s; }
+                    //
+                    // was inferred to build nothing, per-block release believed it, and a loop body
+                    // doing `data = arg(i + 1)` beside any other allocation was released with `data`
+                    // pointing into it (`tests/pass/release_keeps_a_value_a_call_copied_in.bx`).
+                    // Asked, not tested: outside a probe `has_region` is always true.
+                    let _ = self.has_region();
                     return Ok(TypedExpr {
                         ty: Type::String,
                         kind: TypedExprKind::Arg(Box::new(index)),
@@ -8076,6 +8100,16 @@ impl TypeChecker {
                             class
                         ));
                     }
+                    // `handle_of` COPIES the value into the region (codegen's `Hold` arm), so it
+                    // builds, and the allocation inference has to hear it — the same omission as
+                    // `argument`'s, found by sweeping every builtin that copies. Without it
+                    // `function make(n: Int) -> Handle<Model> { return handle_of(Model { .. }); }`
+                    // was classed as building nothing, and a loop body that kept `make(6)` beside
+                    // any other allocation was released with the handle's copy inside it:
+                    // `handle_value(kept).hits` read the next allocation's bytes. Stage-1 asks
+                    // here already (`handle_builtin_type`) and was right.
+                    // `tests/pass/release_keeps_a_handle_a_call_took.bx`.
+                    let _ = self.has_region();
                     let of = class.clone();
                     return Ok(TypedExpr {
                         ty: Type::Handle(Box::new(Type::Named(of.clone()))),
