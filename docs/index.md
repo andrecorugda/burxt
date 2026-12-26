@@ -241,8 +241,8 @@ function line_total(unit: Decimal<2> [> $0.00], quantity: Int [> 0, <= 100000]) 
 
 ```json
 {"name":"line_total","inputSchema":{"type":"object","properties":{
-  "unit":     {"type":"string","description":"Decimal<2>","exclusiveMinimum":"0.00"},
-  "quantity": {"type":"integer","description":"Int","exclusiveMinimum":"0","maximum":"100000"}},
+  "unit":     {"type":"string","description":"Decimal<2>","exclusiveMinimum":0.00},
+  "quantity": {"type":"integer","description":"Int","exclusiveMinimum":0,"maximum":100000}},
   "required":["unit","quantity"]}}
 ```
 

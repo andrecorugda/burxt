@@ -159,7 +159,9 @@ fn tool_of(f: &FnDef, skipped: &mut usize) -> Option<String> {
         // `Decimal<2>` says more about what is wanted than any sentence would — it says the scale.
         entry.push_str(&format!(",\"description\":{}", quote(&format!("{}", p.ty))));
         for b in &bounds {
-            entry.push_str(&format!(",{}:{}", quote(b.key), quote(&b.value)));
+            // A bound is a JSON NUMBER, written with the source's own digits: JSON Schema requires
+            // it, and a client drops a tool whose schema says `"minimum":"1"`. See schema.bx.
+            entry.push_str(&format!(",{}:{}", quote(b.key), b.value));
         }
         entry.push('}');
         properties.push(format!("{}:{}", quote(&p.name), entry));

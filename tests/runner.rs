@@ -8237,8 +8237,8 @@ fn the_site_quotes_the_tools_honestly() {
     let page12 = fs::read_to_string(root.join("docs/guide/12-tools-and-agents.md"))
         .expect("guide page 12");
     for claim in [
-        "\"exclusiveMinimum\":\"0.00\"",
-        "\"maximum\":\"100000\"",
+        "\"exclusiveMinimum\":0.00",
+        "\"maximum\":100000",
         "\"type\":\"integer\"",
         "\"description\":\"Decimal<2>\"",
     ] {
@@ -13878,9 +13878,10 @@ fn the_mcp_schema_follows_the_contracts() {
     // Every bound arrived, and as EXACT DIGITS. `0.00` never went through a float — a `DecimalLit` is
     // already an unscaled integer and a scale, so rendering it inserts a point.
     for needle in [
-        "\"exclusiveMinimum\":\"0.00\"",
-        "\"exclusiveMinimum\":\"0\"",
-        "\"maximum\":\"100000\"",
+        "\"exclusiveMinimum\":0.00",
+        // The comma is load-bearing: unquoted, `"exclusiveMinimum":0` is a prefix of the `0.00` above.
+        "\"exclusiveMinimum\":0,",
+        "\"maximum\":100000",
         "\"unit\"",
         "\"quantity\"",
     ] {
@@ -13903,7 +13904,7 @@ fn the_mcp_schema_follows_the_contracts() {
         "changing two preconditions did not change the schema, so the schema is not derived from them"
     );
     assert!(
-        tightened.contains("\"minimum\":\"1.00\"") && tightened.contains("\"maximum\":\"50\""),
+        tightened.contains("\"minimum\":1.00") && tightened.contains("\"maximum\":50"),
         "the tightened bounds did not reach the schema:\n{}",
         tightened
     );
@@ -14054,6 +14055,96 @@ fn the_mcp_server_answers_a_real_exchange() {
     expect(8, "\"text\":\"2.00\"");
 
     let _ = fs::remove_dir_all(&scratch);
+}
+
+/// The MCP server answers **while its input is still open**, the way every real client talks to it.
+///
+/// `the_mcp_server_answers_a_real_exchange` writes every request and then closes stdin, and that
+/// shape hid three defects at once, all found on 2026-12-26 by pointing a real MCP client at the
+/// example: `print` is buffered when stdout is a pipe, so the answer to `initialize` sat unsent
+/// until EOF and the client, which waits for it, waited forever; the server answered the
+/// `notifications/initialized` notification, which JSON-RPC forbids; and the schema's bounds were
+/// quoted strings, which JSON Schema forbids, so the client dropped the tool. This test does what a
+/// client does: one message, wait for its answer, then the next.
+#[test]
+fn the_mcp_server_answers_while_its_input_is_open() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("mcp-open");
+    fs::create_dir_all(&scratch).unwrap();
+    let server = scratch.join("server");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("examples/mcp/server.bx"))
+        .arg("-o")
+        .arg(&server)
+        .current_dir(&scratch)
+        .output()
+        .expect("build the server");
+    assert!(built.status.success(), "the MCP server did not build:\n{}",
+        String::from_utf8_lossy(&built.stderr));
+
+    let mut child = Command::new(&server)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("start the server");
+    let mut input = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            match line {
+                Ok(l) => { if tx.send(l).is_err() { break; } }
+                Err(_) => break,
+            }
+        }
+    });
+    let mut say = |message: &str| {
+        input.write_all(message.as_bytes()).unwrap();
+        input.write_all(b"\n").unwrap();
+        input.flush().unwrap();
+    };
+    let wait = |what: &str| -> String {
+        rx.recv_timeout(Duration::from_secs(10)).unwrap_or_else(|_| {
+            panic!("no answer to {} within 10 s while stdin stayed open — is the answer \
+                    buffered until EOF? A real MCP client waits for it forever.", what)
+        })
+    };
+
+    say(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#);
+    let hello = wait("`initialize`");
+    assert!(hello.contains("\"id\":1") && hello.contains("protocolVersion"), "{}", hello);
+
+    // A notification, then a request: the next line must answer the REQUEST, because a notification
+    // gets no answer at all.
+    say(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+    say(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#);
+    let listed = wait("`tools/list`");
+    assert!(listed.contains("\"id\":2"),
+        "the line after a notification was not the answer to `tools/list`, so the server answered \
+         the notification, which JSON-RPC forbids:\n{}", listed);
+    for quoted in ["\"minimum\":\"", "\"maximum\":\"", "Minimum\":\"", "Maximum\":\""] {
+        assert!(!listed.contains(quoted),
+            "a schema bound is a quoted string (`{}`); JSON Schema requires a number and a real \
+             client drops the tool:\n{}", quoted, listed);
+    }
+    assert!(listed.contains("\"maximum\":100000"), "{}", listed);
+
+    say(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"line_total","arguments":{"unit":"19.99","quantity":3}}}"#);
+    let called = wait("`tools/call`");
+    assert!(called.contains("\"id\":3") && called.contains("59.97"), "{}", called);
+
+    // Close stdin, which is how a client says goodbye, then reap. Dropping `say` alone is not
+    // enough: it only BORROWS `input`, and a server still waiting on an open stdin plus a test
+    // waiting on the server is a deadlock — this test's first version hung exactly there.
+    drop(say);
+    drop(input);
+    let _ = child.wait();
 }
 
 /// The store, through a real file — spec/N9-VECTORS-EXACTLY.md row 4.

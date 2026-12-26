@@ -231,7 +231,7 @@ function (self: Unit) schema_literal_digits(node: Int) -> String {
 // ---- bounds ----------------------------------------------------------------------------
 
 // The JSON Schema fragment a clause contributes about the parameter named
-// `(name_start, name_length)`, ready to append — `,"exclusiveMinimum":"0.00"` — or the empty
+// `(name_start, name_length)`, ready to append — `,"exclusiveMinimum":0.00` — or the empty
 // String when this clause says nothing about that parameter that JSON Schema can hold.
 //
 // Returning the FRAGMENT rather than a key and a value is how one function answers both
@@ -294,11 +294,15 @@ function (self: Unit) schema_bound(src: String, name_start: Int, name_length: In
     if len(key) == 0 {
         return "";
     }
-    // The VALUE is quoted even for an Int, and that is `schema.rs`'s choice repeated rather
-    // than a slip: a bound on money must be a string for the same reason the money itself is
-    // one, and one rule for both beats a schema whose `minimum` changes type with the
-    // parameter's.
-    return "," + schema_quote(key) + ":" + schema_quote(value);
+    // **The VALUE is a JSON number, written with the source's own digits.** It used to be
+    // quoted, on the reasoning that a bound on money must be a string because money is one.
+    // That reasoning is about the VALUE a client sends, not the schema: JSON Schema requires
+    // `minimum` to be a number, and a real MCP client (measured 2026-12-26) dropped the tool
+    // outright — "schema/properties/unit/minimum must be number". Written unquoted, `0.01` is
+    // still exactly `0.01` in the text; an Int bound is now enforced by the client too, and a
+    // Decimal's bound is valid and ignored by validators (numeric keywords do not apply to a
+    // string-typed field), so nothing is rounded. The function enforces both regardless.
+    return "," + schema_quote(key) + ":" + value;
 }
 
 // What a Burxt type is on the wire.

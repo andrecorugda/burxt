@@ -78,21 +78,24 @@ function tool_text(body: String) -> Json {
 // checks that the generated form still matches — so a contract changing without this changing is a
 // failing test rather than a lie told to a client.
 
-function schema_number(description: String, minimum: String, maximum: String) -> Json {
+// A bound is a JSON number written with exact digits (`Json.Number`), never a quoted string: JSON
+// Schema requires a number there, and a real MCP client drops a tool whose schema says otherwise.
+function schema_number(wire: String, description: String, minimum: String, maximum: String)
+        -> Json {
     let mutable f: [Field] = [];
-    let a: Int = push(f, json_field("type", json_text("string")));
+    let a: Int = push(f, json_field("type", json_text(wire)));
     let b: Int = push(f, json_field("description", json_text(description)));
     if len(minimum) > 0 {
-        let c: Int = push(f, json_field("minimum", json_text(minimum)));
+        let c: Int = push(f, json_field("minimum", Json.Number(minimum)));
     }
     if len(maximum) > 0 {
-        let d: Int = push(f, json_field("maximum", json_text(maximum)));
+        let d: Int = push(f, json_field("maximum", Json.Number(maximum)));
     }
     return json_object(f);
 }
 
 function tool_entry(name: String, description: String, properties: [Field],
-                   required: [Json]) -> Json {
+        required: [Json]) -> Json {
     let mutable schema: [Field] = [];
     let a: Int = push(schema, json_field("type", json_text("object")));
     let b: Int = push(schema, json_field("properties", json_object(properties)));
@@ -109,24 +112,24 @@ function manifest() -> Json {
 
     let mutable p1: [Field] = [];
     let a1: Int = push(p1, json_field("unit",
-                       schema_number("the unit price, exact, as digits", "0.01", "")));
-    let a2: Int = push(p1, json_field("quantity", schema_number("how many", "1", "100000")));
+            schema_number("string", "the unit price, exact, as digits", "0.01", "")));
+    let a2: Int = push(p1, json_field("quantity", schema_number("integer", "how many", "1", "100000")));
     let mutable r1: [Json] = [];
     let a3: Int = push(r1, json_text("unit"));
     let a4: Int = push(r1, json_text("quantity"));
     let t1: Int = push(tools, tool_entry("line_total",
-                       "unit price times quantity, exactly", p1, r1));
+            "unit price times quantity, exactly", p1, r1));
 
     let mutable p2: [Field] = [];
     let b1: Int = push(p2, json_field("subtotal",
-                       schema_number("the amount to tax, as digits", "0.00", "")));
+            schema_number("string", "the amount to tax, as digits", "0.00", "")));
     let b2: Int = push(p2, json_field("rate",
-                       schema_number("the rate, 0.0825 for 8.25%", "0.0000", "1.0000")));
+            schema_number("string", "the rate, 0.0825 for 8.25%", "0.0000", "1.0000")));
     let mutable r2: [Json] = [];
     let b3: Int = push(r2, json_text("subtotal"));
     let b4: Int = push(r2, json_text("rate"));
     let t2: Int = push(tools, tool_entry("tax_on",
-                       "tax on a subtotal, rounded half to even", p2, r2));
+            "tax on a subtotal, rounded half to even", p2, r2));
 
     let mutable fields: [Field] = [];
     let c: Int = push(fields, json_field("tools", json_list(tools)));
@@ -251,7 +254,14 @@ function call_tax_on(arguments: Json) -> Result<Json, String> {
 function handle(request: Json) -> String {
     let id: Json = option_or(json_at(request, "id"), json_null());
     let method: String = option_or(json_as_text(option_or(json_at(request, "method"),
-                             json_null())), "");
+            json_null())), "");
+    // **A notification gets no answer at all**, not even an error: JSON-RPC 2.0 §4.1. A message
+    // with no `id` is one, and every MCP client sends `notifications/initialized` right after the
+    // handshake. This server used to reply to it with "no method named", which a strict client
+    // reads as a response to a request it never made.
+    if option_is_none(json_at(request, "id")) && method != "" {
+        return "";
+    }
     if method == "initialize" {
         return rpc_result(id, initialize_result());
     }
@@ -261,7 +271,7 @@ function handle(request: Json) -> String {
     if method == "tools/call" {
         let params: Json = option_or(json_at(request, "params"), json_null());
         let name: String = option_or(json_as_text(option_or(json_at(params, "name"),
-                                 json_null())), "");
+                json_null())), "");
         let arguments: Json = option_or(json_at(params, "arguments"), json_null());
         if name == "line_total" {
             match call_line_total(arguments) {
@@ -298,9 +308,20 @@ while running {
                     match json_parse(line) {
                         Error(why) => {
                             print(rpc_error(json_null(), 0 - 32700, "parse error: " + why));
+                            let pushed: Bool = os_flush();
                         }
                         Ok(message) => {
-                            print(handle(message));
+                            let answer: String = handle(message);
+                            if len(answer) > 0 {
+                                print(answer);
+                                // **Flush, or no client ever hears it.** `print` is buffered when
+                                // stdout is a pipe, which for an MCP server it always is; without
+                                // this the answer to `initialize` sat in the buffer until stdin
+                                // closed, and a real client waits on that answer before it sends
+                                // anything else. A test that piped every request and then closed
+                                // stdin passed for as long as this was missing.
+                                let pushed: Bool = os_flush();
+                            }
                         }
                     }
                 }

@@ -157,8 +157,8 @@ and the schema comes back derived from those clauses — `[> $0.00]` became `exc
 
 ```json
 {"name":"line_total","inputSchema":{"type":"object","properties":{
-  "unit":     {"type":"string","description":"Decimal<2>","exclusiveMinimum":"0.00"},
-  "quantity": {"type":"integer","description":"Int","exclusiveMinimum":"0","maximum":"100000"}},
+  "unit":     {"type":"string","description":"Decimal<2>","exclusiveMinimum":0.00},
+  "quantity": {"type":"integer","description":"Int","exclusiveMinimum":0,"maximum":100000}},
   "required":["unit","quantity"]}}
 ```
 
