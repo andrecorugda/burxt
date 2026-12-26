@@ -80,7 +80,7 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 
 ## Status — 1.8.1
 
-**Released.** 1.8.1 fixes three things a public service found in its first day.
+**Released.** 1.8.1 fixes four things a public service and the release build found in its first day.
 
 - **`std/json.bx` used quadratic memory** on text with many characters to escape. Every newline
   copied everything built so far, so a megabyte of program output cost about 9 GB. One visitor's
@@ -88,8 +88,10 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
   and a test measures the cost.
 - **`http_serve` survives a visitor who resets and one who never speaks.** A silent connection used
   to block the one-connection-at-a-time server forever. Each connection now gets a 10 s timeout,
-  and only a broken listener stops the loop: on macOS a client that resets before it is accepted
-  makes `accept` fail, and that used to stop the server. `http_serve_on` runs the same loop on a socket the
+  and only a broken listener stops the loop.
+- **On macOS, a client that reset could kill the server.** `net_write` suppressed SIGPIPE with
+  Linux's flag, which Darwin does not honour. A program that accepts a connection now ignores
+  SIGPIPE, as a TLS server already did. `http_serve_on` runs the same loop on a socket the
   caller already listens on.
 - **Burxt's MCP server works with a real client.** The example server held its answers until stdin
   closed, replied to a notification, and `burxt mcp-schema` wrote numeric bounds as strings, which

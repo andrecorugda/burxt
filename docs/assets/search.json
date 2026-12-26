@@ -3690,6 +3690,13 @@
  },
  {
   "kind": "function",
+  "name": "net_never_signal_on_write",
+  "text": "lib/net.bx",
+  "url": "/reference/net.html#net-never-signal-on-write",
+  "where": "function net_never_signal_on_write(fd: Int) -> Bool touches network"
+ },
+ {
+  "kind": "function",
   "name": "net_connect_ipv4",
   "text": "lib/net.bx",
   "url": "/reference/net.html#net-connect-ipv4",

@@ -36,6 +36,7 @@ One thing was genuinely missing, and it was one builtin: **`bind()` wants sixtee
 | [`write_sockaddr_in`](#write-sockaddr-in) | function | `struct sockaddr_in`, the sixteen bytes every one of these calls is really about. |
 | [`net_listen`](#net-listen) | function | A socket bound to `port` on every interface, listening, ready for `net_accept`. |
 | [`net_accept`](#net-accept) | function | Waits for a connection and answers the socket that talks to it. **Blocks until one arrives.** |
+| [`net_never_signal_on_write`](#net-never-signal-on-write) | function | Makes a write to a peer that has gone answer an error instead of killing the process, on macOS, for a CLIENT: `net_conne |
 | [`net_connect_ipv4`](#net-connect-ipv4) | function | Connects to an IPv4 address given as four octets. **No hostname**, and the name says so. |
 | [`net_read`](#net-read) | function | Reads up to `limit` bytes. Answers `None` on error and `Some("")` when the peer hung up. |
 | [`net_write`](#net-write) | function | Writes every byte of `text`, or answers `None`. |
@@ -132,7 +133,20 @@ Waits for a connection and answers the socket that talks to it. **Blocks until o
 
 The peer's address is discarded — `accept` will fill a struct with it if given one, and there is nothing in this module that reads a `sockaddr` back into an address yet. `None` is a real failure (the listening socket was closed, or a signal interrupted the wait), not "nobody came".
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L230)
+**A program that accepts a connection ignores SIGPIPE from then on**, process-wide, as `tls_server_context` already did. `net_write`'s `MSG_NOSIGNAL` is Linux's flag (0x4000 means something else to Darwin), so on a Mac a write to a client that had reset raised SIGPIPE and killed the server. A per-socket `SO_NOSIGPIPE` was tried first and measured short: macOS refuses to set an option on a socket whose peer has ALREADY reset, which is exactly the socket that needs it — it held when the reset came after `accept` and the server died when it came before. It went unseen because GitHub's runner starts shells with SIGPIPE ignored and children inherit that; a program launched by `burxt run` gets the default back, and the 1.8.1 release suite hung there on both Macs (2026-12-26). A server's peers come and go; a signal that kills it for that is never what the program wants.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L241)
+
+### `net_never_signal_on_write`
+{: #net-never-signal-on-write}
+
+```burxt
+function net_never_signal_on_write(fd: Int) -> Bool touches network
+```
+
+Makes a write to a peer that has gone answer an error instead of killing the process, on macOS, for a CLIENT: `net_connect_ipv4` sets it on the socket it has just connected, which no peer can have reset yet. (A server is covered by `net_accept` ignoring SIGPIPE; see there for why a socket option was not enough on that side.) Darwin's switch is `SO_NOSIGPIPE`; on Linux this does nothing, because `MSG_NOSIGNAL` already does the job.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L260)
 
 ### `net_connect_ipv4`
 {: #net-connect-ipv4}
@@ -145,7 +159,7 @@ Connects to an IPv4 address given as four octets. **No hostname**, and the name 
 
 `net_connect_ipv4(93, 184, 216, 34, 80)` is `93.184.216.34:80`. Resolving a name needs `getaddrinfo`, which answers a chain of structs and hands back a pointer buried in one of them; reading a pointer out of C's memory is a door that is still shut, and a function called `net_connect` that only worked for addresses would be a promise this cannot keep.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L244)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L278)
 
 ### `net_read`
 {: #net-read}
@@ -160,7 +174,7 @@ Reads up to `limit` bytes. Answers `None` on error and `Some("")` when the peer 
 
 **One `recv` is not a message.** TCP is a stream: a 4 KB request can arrive as three reads, and a caller that treats one `net_read` as the whole request works perfectly on localhost and fails against a real client. Reading until a terminator is the caller's job, and it is a real job.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L281)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L316)
 
 ### `net_write`
 {: #net-write}
@@ -173,9 +187,9 @@ Writes every byte of `text`, or answers `None`.
 
 **Loops, because `send` is allowed to write less than it was given** and routinely does on a slow peer. A single `send` whose result nobody checks is the oldest bug in network code and it only shows up under load, which is the worst time to find it.
 
-`MSG_NOSIGNAL` (0x4000) is passed for a reason worth naming: writing to a socket the peer has closed raises SIGPIPE, whose default action **kills the process**. A server that dies because a browser closed a tab is not a server, and Burxt has no signal handlers to install instead. With this flag the call answers EPIPE like any other error and the program stays alive.
+`MSG_NOSIGNAL` (0x4000) is passed for a reason worth naming: writing to a socket the peer has closed raises SIGPIPE, whose default action **kills the process**. A server that dies because a browser closed a tab is not a server, and Burxt has no signal handlers to install instead. With this flag the call answers EPIPE like any other error and the program stays alive. The flag is Linux's. On macOS a server is kept alive by `net_accept` ignoring SIGPIPE, and a client by the `SO_NOSIGPIPE` that `net_connect_ipv4` sets; see each for why.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L309)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L346)
 
 ### `net_close`
 {: #net-close}
@@ -186,7 +200,7 @@ function net_close(fd: Int) -> Bool touches network
 
 Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where a failing close can mean data the kernel never managed to send.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L328)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L365)
 
 ### `net_set_timeouts`
 {: #net-set-timeouts}
@@ -201,7 +215,7 @@ Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SN
 
 On a LISTENING socket the receive timeout bounds `accept`, which is how a pre-forked worker gets a moment to look up between connections. Answers whether both options were set. The option numbers and `struct timeval`'s place in them differ between Linux and the BSDs, and the kernel is asked which it is the same way `write_sockaddr_in` asks.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L344)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L381)
 
 ### `net_listen_any_port`
 {: #net-listen-any-port}
@@ -218,7 +232,7 @@ A socket on a port the KERNEL picks, and the port it picked.
 
 The fixture that made this necessary is the honest story: `tests/pass/net_loopback.bx` bound a fixed 18099, passed alone, and failed the moment two of the suite's tests ran it at once. The comment in that fixture predicted it and the fixed port was kept anyway, because the alternative looked bigger than the test. It was about twenty lines.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L387)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L424)
 
 ### `net_port_of`
 {: #net-port-of}
@@ -231,7 +245,7 @@ The port a socket is actually bound to. `None` if it is not bound, or is not an 
 
 The size argument is in-out: it must say how much room the struct has before the call, and the kernel writes back how much it used. Sixteen goes in as four little-endian bytes; a smaller number coming back would mean this is not the address family assumed here.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L421)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L458)
 
 
 {% endraw %}

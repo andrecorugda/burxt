@@ -108,9 +108,7 @@ external function SSL_accept(ssl: CPointer) -> CInt touches network;
 external function ERR_get_error() -> Int;
 external function ERR_reason_error_string(code: Int) -> CPointer;
 external function ERR_clear_error() -> Int;
-// `signal(SIGPIPE, SIG_IGN)`. The handler is a function pointer in C, and SIG_IGN is the pointer
-// value 1; an `Int` is passed in the same register as a pointer on every target Burxt builds for.
-external function signal(number: i32, action: Int) -> Int touches commands;
+// `signal` (for SIGPIPE) is declared in `std/net.bx`, which a plain server needs it for too.
 
 // An open TLS connection, from either end, and both constructors refuse rather than answer a link
 // that is not what it claims. `tls_connect` answers one only when the SERVER's chain and hostname

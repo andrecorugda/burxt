@@ -227,12 +227,46 @@ function net_listen(port: Int, backlog: Int) -> Option<Int> touches network, inp
 // The peer's address is discarded — `accept` will fill a struct with it if given one, and there is
 // nothing in this module that reads a `sockaddr` back into an address yet. `None` is a real
 // failure (the listening socket was closed, or a signal interrupted the wait), not "nobody came".
+//
+// **A program that accepts a connection ignores SIGPIPE from then on**, process-wide, as
+// `tls_server_context` already did. `net_write`'s `MSG_NOSIGNAL` is Linux's flag (0x4000 means
+// something else to Darwin), so on a Mac a write to a client that had reset raised SIGPIPE and
+// killed the server. A per-socket `SO_NOSIGPIPE` was tried first and measured short: macOS refuses
+// to set an option on a socket whose peer has ALREADY reset, which is exactly the socket that needs
+// it — it held when the reset came after `accept` and the server died when it came before. It went
+// unseen because GitHub's runner starts shells with SIGPIPE ignored and children inherit that; a
+// program launched by `burxt run` gets the default back, and the 1.8.1 release suite hung there on
+// both Macs (2026-12-26). A server's peers come and go; a signal that kills it for that is never
+// what the program wants.
 function net_accept(server: Int) -> Option<Int> touches network, input {
+    let ignored: Int = signal(13, 1);   // SIGPIPE, SIG_IGN
     let client: Int = accept(server, os_env_missing(), os_env_missing());
     if client < 0 {
         return Option.None;
     }
     return Option.Some(client);
+}
+
+// `signal(SIGPIPE, SIG_IGN)`. The handler is a function pointer in C, and SIG_IGN is the pointer
+// value 1; an `Int` is passed in the same register as a pointer on every target Burxt builds for.
+// Declared here rather than in `std/tls.bx` because both a plain and a TLS server need it.
+external function signal(number: i32, action: Int) -> Int touches network;
+
+// Makes a write to a peer that has gone answer an error instead of killing the process, on macOS,
+// for a CLIENT: `net_connect_ipv4` sets it on the socket it has just connected, which no peer can
+// have reset yet. (A server is covered by `net_accept` ignoring SIGPIPE; see there for why a
+// socket option was not enough on that side.) Darwin's switch is `SO_NOSIGPIPE`; on Linux this does
+// nothing, because `MSG_NOSIGNAL` already does the job.
+function net_never_signal_on_write(fd: Int) -> Bool touches network {
+    if !net_uses_bsd_sockaddr() {
+        return true;
+    }
+    let where: CPointer = malloc(4);
+    let one: [Int] = [1, 0, 0, 0];
+    let wrote: Int = c_bytes_to(where, one);
+    let set: Int = setsockopt(fd, 65535, 4130, where, 4);   // SOL_SOCKET, SO_NOSIGPIPE (0x1022)
+    let gone: Int = free(where);
+    return set == 0;
 }
 
 // Connects to an IPv4 address given as four octets. **No hostname**, and the name says so.
@@ -265,6 +299,7 @@ function net_connect_ipv4(a: Int, b: Int, c: Int, d: Int, port: Int) -> Option<I
         let shut: Int = close(fd);
         return Option.None;
     }
+    let quiet: Bool = net_never_signal_on_write(fd);
     return Option.Some(fd);
 }
 
@@ -305,7 +340,9 @@ function net_read(fd: Int, limit: Int) -> Option<String> touches network
 // `MSG_NOSIGNAL` (0x4000) is passed for a reason worth naming: writing to a socket the peer has
 // closed raises SIGPIPE, whose default action **kills the process**. A server that dies because a
 // browser closed a tab is not a server, and Burxt has no signal handlers to install instead. With
-// this flag the call answers EPIPE like any other error and the program stays alive.
+// this flag the call answers EPIPE like any other error and the program stays alive. The flag is
+// Linux's. On macOS a server is kept alive by `net_accept` ignoring SIGPIPE, and a client by the
+// `SO_NOSIGPIPE` that `net_connect_ipv4` sets; see each for why.
 function net_write(fd: Int, text: String) -> Option<Int> touches network {
     let total: Int = len(text);
     let mutable sent: Int = 0;
