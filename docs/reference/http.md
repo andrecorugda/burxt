@@ -353,7 +353,7 @@ function http_serve(port: Int, handler: dynamic Handler, limit: Int) -> Option<I
 
 Listen, then serve until the listening socket itself fails. `None` when the port could not be taken — which is the one failure a caller can act on, by choosing another.
 
-**A visitor who hangs up is not the server failing.** This loop used to stop at the first response that could not be written, so one client resetting its connection — a closed tab, a cancelled preconnect — ended the server for everyone after it. Only `net_accept` failing stops it now; a connection that could not be answered is counted out and the next one is served.
+**A visitor who hangs up is not the server failing.** This loop used to stop at the first response that could not be written, so one client resetting its connection — a closed tab, a cancelled preconnect — ended the server for everyone after it. Only a broken listener stops it now; a connection that could not be answered is counted out and the next one is served.
 
 **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how many workers and how they are supervised is an application's decision, not a protocol's. This serves one connection at a time and says so; `http_serve_one` is what a forking loop calls.
 
@@ -366,9 +366,9 @@ Listen, then serve until the listening socket itself fails. `None` when the port
 function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
 ```
 
-`http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers. Serves until `net_accept` fails (a timeout set on the listener with `net_set_timeouts` is such a failure, which is how a caller bounds it) and answers how many connections got a response. The listener stays open: it is the caller's.
+`http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers. Serves until the listener itself is broken (`HTTP_ACCEPT_FAILURES_MAX` failures in a row) and answers how many connections got a response. **A timeout on the listener does not end it** — one timed-out `accept` is one failure, and the next succeeds — so a caller bounds it from its handler or with `os_die_after`. The listener stays open: it is the caller's.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L458)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L467)
 
 ### `http_send_request`
 {: #http-send-request}
@@ -383,7 +383,7 @@ One request to a server at a known address, and the response.
 
 `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by it — so the name travels even when the address does not come from it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L487)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L497)
 
 ### `http_get`
 {: #http-get}
@@ -394,7 +394,7 @@ function http_get(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path:
 
 The common case.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L537)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L547)
 
 ### `http_post`
 {: #http-post}
@@ -405,7 +405,7 @@ function http_post(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path
 
 A POST with a body and a content type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L544)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L554)
 
 
 {% endraw %}

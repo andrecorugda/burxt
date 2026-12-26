@@ -88,7 +88,8 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
   and a test measures the cost.
 - **`http_serve` survives a visitor who resets and one who never speaks.** A silent connection used
   to block the one-connection-at-a-time server forever. Each connection now gets a 10 s timeout,
-  and only a failing listener stops the loop. `http_serve_on` runs the same loop on a socket the
+  and only a broken listener stops the loop: on macOS a client that resets before it is accepted
+  makes `accept` fail, and that used to stop the server. `http_serve_on` runs the same loop on a socket the
   caller already listens on.
 - **Burxt's MCP server works with a real client.** The example server held its answers until stdin
   closed, replied to a notification, and `burxt mcp-schema` wrote numeric bounds as strings, which

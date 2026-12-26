@@ -433,8 +433,8 @@ function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
 //
 // **A visitor who hangs up is not the server failing.** This loop used to stop at the first
 // response that could not be written, so one client resetting its connection — a closed tab, a
-// cancelled preconnect — ended the server for everyone after it. Only `net_accept` failing stops
-// it now; a connection that could not be answered is counted out and the next one is served.
+// cancelled preconnect — ended the server for everyone after it. Only a broken listener stops it
+// now; a connection that could not be answered is counted out and the next one is served.
 //
 // **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how
 // many workers and how they are supervised is an application's decision, not a protocol's. This
@@ -451,18 +451,28 @@ function http_serve(port: Int, handler: dynamic Handler, limit: Int) -> Option<I
     }
 }
 
+// How many `accept` failures IN A ROW end `http_serve_on`. One failure is a client, not the server:
+// **macOS answers `ECONNABORTED` from `accept` for a connection reset while it waited in the queue**,
+// where Linux drops it silently, so stopping at the first failure let one resetting client stop a
+// server on macOS — found by the release build, where this file's own fixture hung there. A broken
+// listener fails every time, at once, so a thousand in a row costs milliseconds. Burxt cannot read
+// `errno`, which is why the rule is the count and not the reason.
+const HTTP_ACCEPT_FAILURES_MAX: Int = 1000;
+
 // `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one
-// shared by forked workers. Serves until `net_accept` fails (a timeout set on the listener with
-// `net_set_timeouts` is such a failure, which is how a caller bounds it) and answers how many
-// connections got a response. The listener stays open: it is the caller's.
+// shared by forked workers. Serves until the listener itself is broken (`HTTP_ACCEPT_FAILURES_MAX`
+// failures in a row) and answers how many connections got a response. **A timeout on the listener
+// does not end it** — one timed-out `accept` is one failure, and the next succeeds — so a caller
+// bounds it from its handler or with `os_die_after`. The listener stays open: it is the caller's.
 function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
         allocates touches network, input {
     let mutable served: Int = 0;
-    let mutable running: Bool = true;
-    while running {
+    let mutable failures: Int = 0;
+    while failures < HTTP_ACCEPT_FAILURES_MAX {
         match net_accept(server) {
-            None => { running = false; }
+            None => { failures += 1; }
             Some(fd) => {
+                failures = 0;
                 if http_answer(fd, handler, limit) {
                     served += 1;
                 }

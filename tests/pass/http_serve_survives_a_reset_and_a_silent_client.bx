@@ -1,4 +1,4 @@
-// `http_serve` keeps serving after a client resets its connection and after one that never speaks.
+// `http_serve` keeps serving after a failed accept, a client that resets, and one that never speaks.
 //
 // **Two ways one visitor used to stop a server for everyone.** The loop stopped at the first
 // response it could not write, so a client that connected and reset (a closed tab, a cancelled
@@ -7,12 +7,15 @@
 // froze the moment Chrome opened a spare connection; that report is why this exists.
 //
 // The parent is the client and the child serves with `http_serve_on`. The child leaves when it is
-// asked for `/stop`, NOT by a timeout on the listener: an accepted socket inherits the listener's
-// SO_RCVTIMEO on Linux, so a listener timeout would cut the silent client off by itself and this
-// fixture would pass with the idle timeout removed — which is exactly what its first version did.
+// asked for `/stop`. An accepted socket inherits the listener's SO_RCVTIMEO on Linux, so a listener
+// timeout alone would cut the silent client off and the fixture would pass with the idle timeout
+// removed — which is exactly what its first version did. So the wait behind the silent client is
+// MEASURED: about 10 s is the server's own limit, about 1 s would be the inherited one.
 // Each step's line is printed only by the parent, so the output cannot interleave.
 use "../../lib/http.bx";
 use "../../lib/os.bx";
+use "../../lib/time.bx";
+use "../../lib/option.bx";
 
 class Pages { name: String }
 implement Handler for Pages {
@@ -52,6 +55,13 @@ function ask(port: Int, path: String) -> String allocates touches network, input
     }
 }
 
+// Printed and flushed at once, so a run killed by its alarm still shows how far it got. The first
+// macOS failure printed nothing at all: four lines sat in the buffer when SIGALRM arrived.
+function say(line: String) -> Bool touches input {
+    print(line);
+    return os_flush();
+}
+
 function talk() -> Int allocates touches network, commands, input, clock {
     let pages: Pages = Pages { name: "galactic" };
     match net_listen_any_port(16) {
@@ -66,22 +76,37 @@ function talk() -> Int allocates touches network, commands, input, clock {
                         // An alarm does not survive fork, so the server sets its own: a server
                         // wedged behind a silent client must die, not hold the suite's pipe open.
                         let mine: Int = alarm(25);
+                        // A one-second accept timeout, so the pause below makes `accept` FAIL while
+                        // nothing is wrong. That is what macOS does for a connection reset in the
+                        // queue (`ECONNABORTED`), and Linux never does, so without this the fixture
+                        // could not catch, on Linux, a loop that stops at one failed accept. The
+                        // accepted sockets inherit it, and `http_serve_on` sets its own 10 s on each.
+                        let bounded: Bool = net_set_timeouts(server, 1);
                         let served: Int = http_serve_on(server, pages, 65536);
                         let shut: Bool = net_close(server);
                         return 0;
                     }
-                    let waited: Bool = os_sleep(50);
-                    print("before anything: " + ask(port, "/first"));
+                    let waited: Bool = os_sleep(1500);
+                    say("after a failed accept: " + ask(port, "/first"));
 
-                    print("a reset was sent: " + to_string(reset_a_connection(port)));
+                    say("a reset was sent: " + to_string(reset_a_connection(port)));
                     let settled: Bool = os_sleep(200);
-                    print("after a reset: " + ask(port, "/second"));
+                    say("after a reset: " + ask(port, "/second"));
 
                     match net_connect_ipv4(127, 0, 0, 1, port) {
                         None => { print("could not open the silent connection"); }
                         Some(silent) => {
-                            // This one waits behind the silent client, for at most its timeout.
-                            print("after a silent client: " + ask(port, "/third"));
+                            // This one waits behind the silent client until the SERVER's own 10 s
+                            // idle limit cuts it off. The wait is checked, not just the answer: the
+                            // accepted socket also inherited the listener's 1 s timeout, so with
+                            // `http_answer`'s limit deleted the silent client would still be cut —
+                            // after 1 s. Over 5 s means the 10 s limit is the one doing it.
+                            let started: Int = option_or(time_wall_micros(), 0);
+                            say("after a silent client: " + ask(port, "/third"));
+                            let waited_ms: Int = divide_floor(
+                                option_or(time_since_micros(started), 0), 1000);
+                            say("the server's own idle limit cut it off: "
+                                + to_string(waited_ms >= 5000 && waited_ms < 20000));
                             let shut: Bool = net_close(silent);
                         }
                     }
