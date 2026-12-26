@@ -78,9 +78,24 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.8.0
+## Status — 1.8.1
 
-**Released.** 1.8 lets a Burxt program **serve HTTPS itself**, with no proxy in front of it.
+**Released.** 1.8.1 fixes three things a public service found in its first day.
+
+- **`std/json.bx` used quadratic memory** on text with many characters to escape. Every newline
+  copied everything built so far, so a megabyte of program output cost about 9 GB. One visitor's
+  print loop took a playground worker to 13.7 GB. Escaping, rendering and parsing are now linear,
+  and a test measures the cost.
+- **`http_serve` survives a visitor who resets and one who never speaks.** A silent connection used
+  to block the one-connection-at-a-time server forever. Each connection now gets a 10 s timeout,
+  and only a failing listener stops the loop. `http_serve_on` runs the same loop on a socket the
+  caller already listens on.
+- **Burxt's MCP server works with a real client.** The example server held its answers until stdin
+  closed, replied to a notification, and `burxt mcp-schema` wrote numeric bounds as strings, which
+  JSON Schema forbids, so clients dropped the tool. Each answer is now flushed, notifications get
+  no reply, and bounds are JSON numbers.
+
+1.8 lets a Burxt program **serve HTTPS itself**, with no proxy in front of it.
 `std/tls.bx` gains its server half, still by binding OpenSSL rather than writing a handshake:
 `tls_server_context` loads the `fullchain.pem` and `privkey.pem` certbot writes, `tls_accept` wraps an
 accepted socket, `tls_serve_one` is `http_serve_one` over TLS, and `tls_server_reload` picks up a
