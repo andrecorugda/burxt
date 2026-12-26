@@ -60,6 +60,8 @@ use "lib/http.bx";
 | [`http_render_response`](#http-render-response) | function | The bytes to put on the socket. |
 | [`http_parse_response`](#http-parse-response) | function | A response read back from a server, for the client half. |
 | [`http_response_header`](#http-response-header) | function | — |
+| [`http_request_wanted`](#http-request-wanted) | function | How many more bytes a request read so far is waiting for — the framing decision, with no socket in it, so that every tra |
+| [`http_request_from`](#http-request-from) | function | The request in `text`, once a transport has stopped reading — or the refusal that says which part was missing. A body sh |
 | [`http_read_request`](#http-read-request) | function | Read one request off an accepted connection. |
 | [`http_send_response`](#http-send-response) | function | — |
 | [`http_serve_one`](#http-serve-one) | function | Serve one connection: read, hand to the handler, answer, close. Answers whether a response was written, so a caller's lo |
@@ -264,6 +266,36 @@ pure function http_response_header(response: HttpResponse, name: String) -> Opti
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L279)
 
+### `http_request_wanted`
+{: #http-request-wanted}
+
+```burxt
+pure function http_request_wanted(text: String) -> Int allocates
+```
+
+How many more bytes a request read so far is waiting for — the framing decision, with no socket in it, so that every transport reading a request asks the SAME question. `lib/tls.bx` reads through OpenSSL and this file reads through `recv`; the loop around a read differs by one call, and the judgement of when a request is whole must not differ at all. Two copies of this would be two chances to disagree about a body, and the one that truncated would be the one nobody tested.
+
+* `-1` — the head is not complete yet: no blank line has arrived. Keep reading. * `0`  — stop reading. Either the request is whole, or its head does not parse, and the parser
+
+```burxt
+        will say why when `http_request_from` is asked.
+```
+
+* `n`  — the head is in and says `Content-Length`; `n` more body bytes are owed.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L313)
+
+### `http_request_from`
+{: #http-request-from}
+
+```burxt
+pure function http_request_from(text: String) -> Result<HttpRequest, String> allocates
+```
+
+The request in `text`, once a transport has stopped reading — or the refusal that says which part was missing. A body shorter than its `Content-Length` is refused rather than handed on short.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L333)
+
 ### `http_read_request`
 {: #http-read-request}
 
@@ -273,9 +305,9 @@ function http_read_request(fd: Int, limit: Int) -> Result<HttpRequest, String>
 
 Read one request off an accepted connection.
 
-**Two reads, and the second is what makes a body arrive.** `net_read` answers what one `recv` gave, which for a request with a body is usually the head and some of it. So: read until the blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A server that read once and parsed would work on every hand-typed request and truncate every real POST — the class of bug that passes a demo and fails a form.
+**Reading continues past the head, and that is what makes a body arrive.** `net_read` answers what one `recv` gave, which for a request with a body is usually the head and some of it. So: read until the blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A server that read once and parsed would work on every hand-typed request and truncate every real POST — the class of bug that passes a demo and fails a form. `http_request_wanted` is the decision and `tls_read_request` asks it too.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L310)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L363)
 
 ### `http_send_response`
 {: #http-send-response}
@@ -284,7 +316,7 @@ Read one request off an accepted connection.
 function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates touches network
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L369)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L383)
 
 ### `http_serve_one`
 {: #http-serve-one}
@@ -297,7 +329,7 @@ Serve one connection: read, hand to the handler, answer, close. Answers whether 
 
 **A malformed request is answered with 400 rather than dropped.** A client that gets nothing back cannot tell a rejection from a hang, and "the server closed on me" is the least actionable thing a server can say.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L382)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L396)
 
 ### `http_serve`
 {: #http-serve}
@@ -310,7 +342,7 @@ Listen, then serve until something stops answering. `None` when the port could n
 
 **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how many workers and how they are supervised is an application's decision, not a protocol's. This serves one connection at a time and says so; `http_serve_one` is what a forking loop calls.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L409)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L423)
 
 ### `http_send_request`
 {: #http-send-request}
@@ -325,7 +357,7 @@ One request to a server at a known address, and the response.
 
 `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by it — so the name travels even when the address does not come from it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L441)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L455)
 
 ### `http_get`
 {: #http-get}
@@ -336,7 +368,7 @@ function http_get(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path:
 
 The common case.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L491)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L505)
 
 ### `http_post`
 {: #http-post}
@@ -347,7 +379,7 @@ function http_post(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path
 
 A POST with a body and a content type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L498)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L512)
 
 
 {% endraw %}

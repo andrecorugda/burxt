@@ -53,7 +53,51 @@ use "lib/tls.bx";
  decoration: it is the SNI sent and the name verified, so passing the wrong one is refused.
 ```
 
-* **No client certificates**, no session resumption, no ALPN — so no HTTP/2. * **Blocking**, like `net.bx` beneath it.
+* **No client certificates**, no session resumption on the client, no ALPN — so no HTTP/2.
+
+```burxt
+ ALPN on the server needs `SSL_CTX_set_alpn_select_cb`, a C callback into Burxt, which the
+ language cannot be (`docs/limitations.md`, C interoperation). A client offering `h2` and
+ `http/1.1` and hearing no choice speaks HTTP/1.1, which is what this serves.
+```
+
+* **Blocking**, like `net.bx` beneath it, and bounded the way it is: `net_set_timeouts`.
+
+---- the server half ---------------------------------------------------------------------------
+
+A program serves HTTPS itself, with no proxy in front: `tls_server_context` loads a PEM chain and key (what `certbot` writes as `fullchain.pem` and `privkey.pem`), `tls_accept` turns an accepted socket into a `TlsLink`, and `tls_serve_one` is `http_serve_one` over it. Four decisions, each a way a server dies or lies on the open internet:
+
+* **A failed handshake answers `None` and nothing else.** A scanner speaking plain HTTP, or
+
+```burxt
+ garbage, to port 443 is the normal case, not an attack to report.
+```
+
+* **The handshake is bounded.** `tls_accept` sets the server's timeout on the socket BEFORE
+
+```burxt
+ `SSL_accept`, so a peer that connects and never sends a ClientHello frees its worker after
+ that many seconds instead of holding it forever.
+```
+
+* **SIGPIPE is ignored, process-wide, once a server context exists.** OpenSSL writes with
+
+```burxt
+ `write()`, not `send(..., MSG_NOSIGNAL)` as `net_write` does, so a peer that hangs up
+ mid-conversation would otherwise kill the server with the signal's default action. Measured
+ without the `signal` call: a client that completes a handshake, sends a request and resets
+ the connection before the answer kills the worker serving it — two such clients took down a
+ two-worker server, and the next visitor found the port closed. With it, four of them count as
+ unanswered (`-1`) and the visitor after them is served.
+```
+
+* **TLS 1.2 is the floor** and OpenSSL's default cipher list is left alone; nothing here chooses
+
+```burxt
+ a cipher, because choosing one is the hand-rolling this file refuses.
+```
+
+A renewed certificate is picked up without a restart by asking `tls_server_changed` now and then and swapping in `tls_server_reload`'s answer. There is no signal for it because Burxt has no signal handlers; a file read once a minute costs nothing beside a handshake.
 
 Link with `-lssl -lcrypto`. That is a build-time fact this file cannot state for you.
 
@@ -62,7 +106,8 @@ Link with `-lssl -lcrypto`. That is a build-time fact this file cannot state for
 
 | Name | Kind | What it answers |
 |---|---|---|
-| [`TlsLink`](#tlslink) | class | An open, VERIFIED connection. There is no way to make one that is not verified: `tls_connect` is the only constructor an |
+| [`TlsLink`](#tlslink) | class | An open TLS connection, from either end, and both constructors refuse rather than answer a link that is not what it clai |
+| [`TlsServer`](#tlsserver) | class | A server's TLS context, with what it was loaded from so it can be loaded again. `chain_text` is the chain file as it rea |
 | [`tls_verify_explained`](#tls-verify-explained) | function | What a verify result means, for the codes a caller actually meets. The number is kept in the message because it is what  |
 | [`tls_connect`](#tls-connect) | function | Open TCP, then TLS, verifying the chain AND the hostname. Refuses with a reason a reader can act on rather than answerin |
 | [`tls_write`](#tls-write) | function | — |
@@ -71,6 +116,17 @@ Link with `-lssl -lcrypto`. That is a build-time fact this file cannot state for
 | [`https_send_request`](#https-send-request) | function | One request over TLS, and the response. The same shape as `http_send_request` and deliberately so: a caller moving from  |
 | [`https_get`](#https-get) | function | — |
 | [`https_post`](#https-post) | function | — |
+| [`tls_openssl_reason`](#tls-openssl-reason) | function | OpenSSL's reason for the newest error on its queue, and the queue emptied, so the next refusal does not report this one. |
+| [`tls_server_context`](#tls-server-context) | function | A server context from a PEM certificate chain and the PEM private key that belongs to it: the leaf first, then its inter |
+| [`tls_key_mismatch`](#tls-key-mismatch) | function | — |
+| [`tls_server_with_timeout`](#tls-server-with-timeout) | function | The same server with a different handshake timeout. Each read and write of the handshake waits at most `seconds`, and th |
+| [`tls_server_changed`](#tls-server-changed) | function | Whether the certificate chain on disk is no longer the one this context was loaded from — the question a long-running se |
+| [`tls_server_reload`](#tls-server-reload) | function | The same two files read again into a NEW context, with the same timeout. **The old context is not touched**, so a reload |
+| [`tls_server_free`](#tls-server-free) | function | — |
+| [`tls_accept`](#tls-accept) | function | TLS over a connection `net_accept` answered. `None` when the handshake did not complete, for any reason — a scanner spea |
+| [`tls_read_request`](#tls-read-request) | function | `http_read_request` over TLS. The framing decision is `http.bx`'s own `http_request_wanted` and the parse is `http_reque |
+| [`tls_send_response`](#tls-send-response) | function | — |
+| [`tls_serve_one`](#tls-serve-one) | function | `http_serve_one` over TLS: accept, handshake, read, hand to the handler, answer, close. |
 
 ## Types
 {: #types}
@@ -82,9 +138,20 @@ Link with `-lssl -lcrypto`. That is a build-time fact this file cannot state for
 class TlsLink { context: CPointer, ssl: CPointer, fd: Int, protocol: String }
 ```
 
-An open, VERIFIED connection. There is no way to make one that is not verified: `tls_connect` is the only constructor and it refuses rather than answering an unverified link.
+An open TLS connection, from either end, and both constructors refuse rather than answer a link that is not what it claims. `tls_connect` answers one only when the SERVER's chain and hostname verified. `tls_accept` answers one only when the handshake completed with this program's own certificate; the peer is anonymous, because no client certificate is asked for. `context` is one reference to the context the link was made from, released by `tls_close`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L70)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L120)
+
+### `TlsServer`
+{: #tlsserver}
+
+```burxt
+class TlsServer { context: CPointer, chain_path: String, key_path: String, chain_text: String, seconds: Int }
+```
+
+A server's TLS context, with what it was loaded from so it can be loaded again. `chain_text` is the chain file as it read when this context was made: `tls_server_changed` compares against it. `seconds` bounds each wait of a handshake; see `tls_server_with_timeout`.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L303)
 
 ## Functions
 {: #functions}
@@ -98,7 +165,7 @@ pure function tls_verify_explained(code: Int) -> String allocates
 
 What a verify result means, for the codes a caller actually meets. The number is kept in the message because it is what an OpenSSL manual is indexed by.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L74)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L124)
 
 ### `tls_connect`
 {: #tls-connect}
@@ -109,7 +176,7 @@ function tls_connect(a: Int, b: Int, c: Int, d: Int, port: Int, host: String)
 
 Open TCP, then TLS, verifying the chain AND the hostname. Refuses with a reason a reader can act on rather than answering a link that might be worthless.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L96)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L146)
 
 ### `tls_write`
 {: #tls-write}
@@ -118,7 +185,7 @@ Open TCP, then TLS, verifying the chain AND the hostname. Refuses with a reason 
 function tls_write(link: TlsLink, text: String) -> Option<Int> touches network
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L155)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L205)
 
 ### `tls_read`
 {: #tls-read}
@@ -129,7 +196,7 @@ function tls_read(link: TlsLink, limit: Int) -> Option<String> allocates touches
 
 Up to `limit` bytes. `None` at end of stream or on error, which a caller reads as "stop".
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L162)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L212)
 
 ### `tls_close`
 {: #tls-close}
@@ -138,7 +205,7 @@ Up to `limit` bytes. `None` at end of stream or on error, which a caller reads a
 function tls_close(link: TlsLink) -> Bool touches network
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L178)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L228)
 
 ### `https_send_request`
 {: #https-send-request}
@@ -149,7 +216,7 @@ function https_send_request(a: Int, b: Int, c: Int, d: Int, port: Int, host: Str
 
 One request over TLS, and the response. The same shape as `http_send_request` and deliberately so: a caller moving from HTTP to HTTPS changes the function name and the port.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L190)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L240)
 
 ### `https_get`
 {: #https-get}
@@ -158,7 +225,7 @@ One request over TLS, and the response. The same shape as `http_send_request` an
 function https_get(a: Int, b: Int, c: Int, d: Int, host: String, path: String)
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L234)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L284)
 
 ### `https_post`
 {: #https-post}
@@ -167,7 +234,126 @@ function https_get(a: Int, b: Int, c: Int, d: Int, host: String, path: String)
 function https_post(a: Int, b: Int, c: Int, d: Int, host: String, path: String,
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L240)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L290)
+
+### `tls_openssl_reason`
+{: #tls-openssl-reason}
+
+```burxt
+function tls_openssl_reason() -> String allocates touches files
+```
+
+OpenSSL's reason for the newest error on its queue, and the queue emptied, so the next refusal does not report this one. OpenSSL keeps errors per thread until asked; a server that never asked would explain a later failure with an earlier one.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L308)
+
+### `tls_server_context`
+{: #tls-server-context}
+
+```burxt
+function tls_server_context(chain_path: String, key_path: String) -> Result<TlsServer, String>
+```
+
+A server context from a PEM certificate chain and the PEM private key that belongs to it: the leaf first, then its intermediates, which is the order `certbot`'s `fullchain.pem` holds.
+
+Refuses with a sentence a person can act on: which file, and what about it. **A key that does not belong to the certificate is refused here, at startup,** and not discovered by the first browser that connects — OpenSSL would otherwise load both and fail every handshake with a reason nobody reads. The handshake timeout starts at 10 seconds.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L326)
+
+### `tls_key_mismatch`
+{: #tls-key-mismatch}
+
+```burxt
+pure function tls_key_mismatch(chain_path: String, key_path: String) -> String allocates
+```
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L384)
+
+### `tls_server_with_timeout`
+{: #tls-server-with-timeout}
+
+```burxt
+pure function tls_server_with_timeout(server: TlsServer, seconds: Int) -> TlsServer allocates
+```
+
+The same server with a different handshake timeout. Each read and write of the handshake waits at most `seconds`, and the bound stays on the connection afterwards; `net_set_timeouts` on the link's `fd` changes it for the rest of the conversation.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L393)
+
+### `tls_server_changed`
+{: #tls-server-changed}
+
+```burxt
+function tls_server_changed(server: TlsServer) -> Bool allocates touches files
+```
+
+Whether the certificate chain on disk is no longer the one this context was loaded from — the question a long-running server asks to notice that `certbot renew` has run. It compares CONTENT, so it sees a renewal through certbot's `live/` symlinks and needs no file times. A chain that can no longer be read counts as changed, so the reload that follows says why rather than this hiding it.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L407)
+
+### `tls_server_reload`
+{: #tls-server-reload}
+
+```burxt
+function tls_server_reload(server: TlsServer) -> Result<TlsServer, String>
+```
+
+The same two files read again into a NEW context, with the same timeout. **The old context is not touched**, so a reload that fails — certbot caught mid-write, a key that no longer matches — leaves the caller serving with the certificate it had, and the `Error` says what to fix. On `Ok` the caller swaps the new one in and frees the old with `tls_server_free`; links already accepted from the old one hold their own reference and finish undisturbed.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L419)
+
+### `tls_server_free`
+{: #tls-server-free}
+
+```burxt
+function tls_server_free(server: TlsServer) -> Bool
+```
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L427)
+
+### `tls_accept`
+{: #tls-accept}
+
+```burxt
+function tls_accept(server: TlsServer, fd: Int) -> Option<TlsLink> allocates touches network
+```
+
+TLS over a connection `net_accept` answered. `None` when the handshake did not complete, for any reason — a scanner speaking plain HTTP, a client that does not trust the certificate, a peer that went quiet for longer than the server's timeout — and **on `None` the socket is already closed**, since there is nothing left to say over it and a server that leaked one descriptor per scanner would stop accepting within the day.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L437)
+
+### `tls_read_request`
+{: #tls-read-request}
+
+```burxt
+function tls_read_request(link: TlsLink, limit: Int) -> Result<HttpRequest, String>
+```
+
+`http_read_request` over TLS. The framing decision is `http.bx`'s own `http_request_wanted` and the parse is `http_request_from`, so the two transports cannot disagree about where a request ends.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L464)
+
+### `tls_send_response`
+{: #tls-send-response}
+
+```burxt
+function tls_send_response(link: TlsLink, response: HttpResponse) -> Bool allocates touches network
+```
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L484)
+
+### `tls_serve_one`
+{: #tls-serve-one}
+
+```burxt
+function tls_serve_one(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int) -> Int
+```
+
+`http_serve_one` over TLS: accept, handshake, read, hand to the handler, answer, close.
+
+Answers an `Int` rather than `http_serve_one`'s `Bool`, because over TLS a loop needs to tell two failures apart that HTTP did not have: `1` a response was written; `0` nothing arrived — the listening socket's own timeout passed, or it was closed; `-1` a connection arrived and was not answered — a failed handshake, or a response that would not write. **A loop must not stop on `-1`**: that is a scanner, and the next visitor is real. A malformed request over a good handshake is answered with 400, as over HTTP.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/tls.bx#L499)
 
 
 {% endraw %}

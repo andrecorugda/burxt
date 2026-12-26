@@ -300,13 +300,66 @@ interface Handler {
     function handle(self, request: HttpRequest) -> HttpResponse
         }
 
+// How many more bytes a request read so far is waiting for — the framing decision, with no socket in
+// it, so that every transport reading a request asks the SAME question. `lib/tls.bx` reads through
+// OpenSSL and this file reads through `recv`; the loop around a read differs by one call, and the
+// judgement of when a request is whole must not differ at all. Two copies of this would be two chances
+// to disagree about a body, and the one that truncated would be the one nobody tested.
+//
+//   * `-1` — the head is not complete yet: no blank line has arrived. Keep reading.
+//   * `0`  — stop reading. Either the request is whole, or its head does not parse, and the parser
+//            will say why when `http_request_from` is asked.
+//   * `n`  — the head is in and says `Content-Length`; `n` more body bytes are owed.
+pure function http_request_wanted(text: String) -> Int allocates {
+    if !(string_contains(text, "\r\n\r\n") || string_contains(text, "\n\n")) {
+        return 0 - 1;
+    }
+    match http_parse_request(text) {
+        Error(why) => { return 0; }
+        Ok(request) => {
+            match http_content_length(request) {
+                None => { return 0; }
+                Some(want) => {
+                    if len(request.body) >= want { return 0; }
+                    return want - len(request.body);
+                }
+            }
+        }
+    }
+}
+
+// The request in `text`, once a transport has stopped reading — or the refusal that says which part
+// was missing. A body shorter than its `Content-Length` is refused rather than handed on short.
+pure function http_request_from(text: String) -> Result<HttpRequest, String> allocates {
+    if len(text) == 0 {
+        return Result.Error("the connection closed before a request arrived");
+    }
+    match http_parse_request(text) {
+        Error(why) => { return Result.Error(why); }
+        Ok(request) => {
+            match http_content_length(request) {
+                None => { return Result.Ok(request); }
+                Some(want) => {
+                    if len(request.body) < want {
+                        return Result.Error("the connection closed with " + to_string(len(request.body))
+                                    + " of " + to_string(want) + " body bytes — a body read partly is "
+                                + "worse than one refused");
+                    }
+                    return Result.Ok(request);
+                }
+            }
+        }
+    }
+}
+
 // Read one request off an accepted connection.
 //
-// **Two reads, and the second is what makes a body arrive.** `net_read` answers what one `recv`
-// gave, which for a request with a body is usually the head and some of it. So: read until the
-// blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A
+// **Reading continues past the head, and that is what makes a body arrive.** `net_read` answers what
+// one `recv` gave, which for a request with a body is usually the head and some of it. So: read until
+// the blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A
 // server that read once and parsed would work on every hand-typed request and truncate every real
-// POST — the class of bug that passes a demo and fails a form.
+// POST — the class of bug that passes a demo and fails a form. `http_request_wanted` is the decision
+// and `tls_read_request` asks it too.
 function http_read_request(fd: Int, limit: Int) -> Result<HttpRequest, String>
         allocates touches network, input {
     let mutable text: String = "";
@@ -319,51 +372,12 @@ function http_read_request(fd: Int, limit: Int) -> Result<HttpRequest, String>
                     reading = false;
                 } else {
                     text = text + chunk;
-                    if string_contains(text, "\r\n\r\n") || string_contains(text, "\n\n") {
-                        reading = false;
-                    }
+                    reading = http_request_wanted(text) != 0;
                 }
             }
         }
     }
-    if len(text) == 0 {
-        return Result.Error("the connection closed before a request arrived");
-    }
-    let mutable parsed: Result<HttpRequest, String> = http_parse_request(text);
-    match parsed {
-        Error(why) => { return Result.Error(why); }
-        Ok(request) => {
-            match http_content_length(request) {
-                None => { return Result.Ok(request); }
-                Some(want) => {
-                    if len(request.body) >= want {
-                        return Result.Ok(request);
-                    }
-                    // The head arrived and the body has not, all of it. Keep reading.
-                    let mutable body: String = request.body;
-                    let mutable more: Bool = true;
-                    while more && len(body) < want {
-                        match net_read(fd, limit) {
-                            None => { more = false; }
-                            Some(chunk) => {
-                                if len(chunk) == 0 { more = false; } else { body = body + chunk; }
-                            }
-                        }
-                    }
-                    if len(body) < want {
-                        return Result.Error("the connection closed with " + to_string(len(body))
-                                    + " of " + to_string(want) + " body bytes — a body read partly is "
-                                + "worse than one refused");
-                    }
-                    return Result.Ok(HttpRequest {
-                            method: request.method, target: request.target, path: request.path,
-                            query: request.query, version: request.version, headers: request.headers,
-                            body: body
-                            });
-                }
-            }
-        }
-    }
+    return http_request_from(text);
 }
 
 function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates touches network {

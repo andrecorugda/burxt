@@ -30,10 +30,11 @@
 //   a hostname it cannot resolve — the same bargain `string_to_upper_ascii` makes.
 // - **No TLS.** Binding one is the recorded decision (§E5): there is no control over instruction
 //   timing here, and a hand-rolled handshake that *looks* fine is the exact failure this language
-//   exists to refuse. `https` is not one function away and this module does not pretend it is.
+//   exists to refuse. `lib/tls.bx` binds OpenSSL for both ends, over the sockets made here.
 // - **No HTTP.** A request is bytes and a response is bytes. Parsing one is a library above this.
-// - **Blocking, and no timeouts.** `net_accept` waits until somebody connects. A server that must
-//   not block forever needs `poll`, which wants a struct — reachable now, and not yet written.
+// - **Blocking, with per-socket timeouts.** `net_accept` waits until somebody connects unless
+//   `net_set_timeouts` has bounded the listening socket. A server that waits on several sockets at
+//   once needs `poll`, which wants a struct — reachable now, and not yet written.
 //
 // **Errors answer `Option`, not a bare -1.** A socket call returns -1 and leaves the reason in
 // `errno`, and -1 is a perfectly good file descriptor number as far as the type is concerned. The
@@ -326,6 +327,46 @@ function net_write(fd: Int, text: String) -> Option<Int> touches network {
 // a failing close can mean data the kernel never managed to send.
 function net_close(fd: Int) -> Bool touches network {
     return close(fd) == 0;
+}
+
+// Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SNDTIMEO`. A read
+// that waits longer answers `None`, exactly as a broken connection does, which is the point — a peer
+// that goes quiet is handled by the code that already handles a peer that went away.
+//
+// **Each wait is bounded, not the conversation.** The timer restarts with every byte that arrives, so
+// a peer that drips one byte every `seconds - 1` is never cut off by this alone. A worker that needs a
+// ceiling on the whole connection sets one on itself with `os_die_after` after it forks.
+//
+// On a LISTENING socket the receive timeout bounds `accept`, which is how a pre-forked worker gets a
+// moment to look up between connections. Answers whether both options were set. The option numbers
+// and `struct timeval`'s place in them differ between Linux and the BSDs, and the kernel is asked
+// which it is the same way `write_sockaddr_in` asks.
+function net_set_timeouts(fd: Int, seconds: Int) -> Bool touches network
+        requires seconds >= 1
+        {
+    let mutable level: Int = 1;               // SOL_SOCKET on Linux
+    let mutable receive: Int = 20;            // SO_RCVTIMEO
+    let mutable send_option: Int = 21;        // SO_SNDTIMEO
+    if net_uses_bsd_sockaddr() {
+        level = 65535;
+        receive = 4102;
+        send_option = 4101;
+    }
+    // struct timeval { time_t tv_sec; suseconds_t tv_usec; }, sixteen bytes on both, little-endian.
+    let mutable bytes: [Int] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mutable rest: Int = seconds;
+    let mutable i: Int = 0;
+    while i < 4 {
+        bytes[i] = remainder(rest, 256);
+        rest = divide_floor(rest, 256);
+        i += 1;
+    }
+    let where: CPointer = malloc(16);
+    let wrote: Int = c_bytes_to(where, bytes);
+    let read_set: Int = setsockopt(fd, level, receive, where, 16);
+    let write_set: Int = setsockopt(fd, level, send_option, where, 16);
+    let gone: Int = free(where);
+    return read_set == 0 && write_set == 0;
 }
 
 // A socket on a port the KERNEL picks, and the port it picked.

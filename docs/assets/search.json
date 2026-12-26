@@ -3718,6 +3718,13 @@
  },
  {
   "kind": "function",
+  "name": "net_set_timeouts",
+  "text": "lib/net.bx",
+  "url": "/reference/net.html#net-set-timeouts",
+  "where": "function net_set_timeouts(fd: Int, seconds: Int) -> Bool touches network"
+ },
+ {
+  "kind": "function",
   "name": "net_listen_any_port",
   "text": "lib/net.bx",
   "url": "/reference/net.html#net-listen-any-port",
@@ -3858,6 +3865,20 @@
  },
  {
   "kind": "function",
+  "name": "http_request_wanted",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-request-wanted",
+  "where": "pure function http_request_wanted(text: String) -> Int allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_request_from",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-request-from",
+  "where": "pure function http_request_from(text: String) -> Result<HttpRequest, String> allocates"
+ },
+ {
+  "kind": "function",
   "name": "http_read_request",
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-read-request",
@@ -3967,6 +3988,90 @@
   "text": "lib/tls.bx",
   "url": "/reference/tls.html#https-post",
   "where": "function https_post(a: Int, b: Int, c: Int, d: Int, host: String, path: String,"
+ },
+ {
+  "kind": "class",
+  "name": "TlsServer",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tlsserver",
+  "where": "class TlsServer { context: CPointer, chain_path: String, key_path: String, chain_text: String, seconds: Int }"
+ },
+ {
+  "kind": "function",
+  "name": "tls_openssl_reason",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-openssl-reason",
+  "where": "function tls_openssl_reason() -> String allocates touches files"
+ },
+ {
+  "kind": "function",
+  "name": "tls_server_context",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-server-context",
+  "where": "function tls_server_context(chain_path: String, key_path: String) -> Result<TlsServer, String>"
+ },
+ {
+  "kind": "function",
+  "name": "tls_key_mismatch",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-key-mismatch",
+  "where": "pure function tls_key_mismatch(chain_path: String, key_path: String) -> String allocates"
+ },
+ {
+  "kind": "function",
+  "name": "tls_server_with_timeout",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-server-with-timeout",
+  "where": "pure function tls_server_with_timeout(server: TlsServer, seconds: Int) -> TlsServer allocates"
+ },
+ {
+  "kind": "function",
+  "name": "tls_server_changed",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-server-changed",
+  "where": "function tls_server_changed(server: TlsServer) -> Bool allocates touches files"
+ },
+ {
+  "kind": "function",
+  "name": "tls_server_reload",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-server-reload",
+  "where": "function tls_server_reload(server: TlsServer) -> Result<TlsServer, String>"
+ },
+ {
+  "kind": "function",
+  "name": "tls_server_free",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-server-free",
+  "where": "function tls_server_free(server: TlsServer) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "tls_accept",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-accept",
+  "where": "function tls_accept(server: TlsServer, fd: Int) -> Option<TlsLink> allocates touches network"
+ },
+ {
+  "kind": "function",
+  "name": "tls_read_request",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-read-request",
+  "where": "function tls_read_request(link: TlsLink, limit: Int) -> Result<HttpRequest, String>"
+ },
+ {
+  "kind": "function",
+  "name": "tls_send_response",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-send-response",
+  "where": "function tls_send_response(link: TlsLink, response: HttpResponse) -> Bool allocates touches network"
+ },
+ {
+  "kind": "function",
+  "name": "tls_serve_one",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-serve-one",
+  "where": "function tls_serve_one(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int) -> Int"
  },
  {
   "kind": "class",

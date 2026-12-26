@@ -188,7 +188,16 @@ A Burxt program answers HTTP requests. What is missing above it:
   not run it, and `a_burxt_program_fetches_over_verified_https -- --ignored` is where it lives and
   why.
 
+  **It serves, too.** `tls_server_context` loads the PEM chain and key `certbot` writes,
+  `tls_accept` wraps an accepted socket, and `tls_serve_one` is `http_serve_one` over TLS, so a
+  Burxt program serves HTTPS with no proxy in front of it. A failed handshake answers `None`, the
+  handshake is bounded by the socket's timeout, and `tls_server_reload` swaps in a renewed
+  certificate without a restart. Measured in `a_burxt_program_serves_https -- --ignored`: a client
+  that connects and never speaks is cut off after 2 s while the visitor beside it is served in
+  28 ms, and a renewal caught half-written is refused while the old certificate keeps serving.
+
   Still absent inside it: no client certificates, no session resumption, no ALPN — so no HTTP/2.
+  ALPN on the server would need a C callback into Burxt, which the language cannot be.
 
 - ~~**No HTTP**~~ — **`lib/http.bx` ships it**, both halves, over the sockets that already existed.
   A request is parsed into an `HttpRequest` (method, path, decoded query, headers, body), a

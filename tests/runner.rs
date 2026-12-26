@@ -9540,6 +9540,410 @@ region main {
     eprintln!("HTTPS: a verified 200, and a mismatched certificate refused");
 }
 
+/// A Burxt program SERVES HTTPS: `tls_server_context`, `tls_accept` and `tls_serve_one` from
+/// `lib/tls.bx`, behind a pre-forked accept loop of the shape comet runs, answering the Burxt HTTPS
+/// client — which verifies the chain and the hostname, so a round trip here is a certificate the
+/// client really checked, not a handshake that merely completed.
+///
+/// **`#[ignore]`, for the client test's first reason and not its second.** It needs `-lssl -lcrypto`
+/// on the link line and the `openssl` command to mint certificates; it does NOT need the network —
+/// everything is on 127.0.0.1, on a port the kernel picks.
+///
+///     cargo test --release a_burxt_program_serves_https -- --ignored
+///
+/// The certificates are made here, at test time: a root, an intermediate that signs the leaf for
+/// `localhost` (so `fullchain.pem` is leaf + intermediate, as certbot writes it, and serving only the
+/// leaf would fail with 20), a key that belongs to nothing, and a second root with a renewed leaf.
+/// The client trusts a root through `SSL_CERT_FILE`, which OpenSSL's default verify paths honour.
+///
+/// **Every planted failure is followed by a real visitor who must be served**, because "the server
+/// did not crash" is only visible to the next client:
+///
+///   * a key that does not belong to the chain is refused at load, by a sentence naming both files;
+///   * the system store does not trust the test root (20) and `attacker.invalid` is not the name the
+///     leaf carries (62) — the controls that make the round trip falsifiable;
+///   * plain HTTP sent to the TLS port;
+///   * four visitors who complete a handshake and reset the connection before asking. Measured
+///     without the `signal(SIGPIPE, SIG_IGN)` in `tls_server_context`: the second of them left no
+///     worker alive and the next visitor found the port closed;
+///   * **a client that connects and never sends a ClientHello** is cut off by the 2-second handshake
+///     timeout, while another visitor is served by the other worker in well under that;
+///   * a renewal written in two steps, chain first: the half-written state (new chain, old key) is
+///     REFUSED and the old certificate keeps serving; once the key lands the workers reload, the new
+///     root is trusted and the old one is not.
+#[test]
+#[ignore = "needs -lssl -lcrypto and the openssl command; run with --ignored"]
+fn a_burxt_program_serves_https() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::os::unix::process::CommandExt;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("https-serve");
+    let _ = fs::remove_dir_all(&scratch);
+    let certs = scratch.join("certs");
+    let live = scratch.join("live");
+    fs::create_dir_all(&certs).unwrap();
+    fs::create_dir_all(&live).unwrap();
+
+    let minted = Command::new("sh")
+        .arg("-c")
+        .arg(MINT_TEST_CERTIFICATES)
+        .current_dir(&certs)
+        .output()
+        .expect("sh");
+    assert!(
+        minted.status.success(),
+        "could not mint test certificates — is the `openssl` command installed?\n{}",
+        String::from_utf8_lossy(&minted.stderr)
+    );
+    fs::copy(certs.join("fullchain.pem"), live.join("fullchain.pem")).unwrap();
+    fs::copy(certs.join("leaf.key"), live.join("privkey.pem")).unwrap();
+
+    let build = |name: &str, source: &str| -> PathBuf {
+        let program = scratch.join(format!("{}.bx", name));
+        fs::write(&program, source).unwrap();
+        let exe = scratch.join(name);
+        let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+            .arg("build")
+            .arg(&program)
+            .arg("-o")
+            .arg(&exe)
+            .arg("-lssl")
+            .arg("-lcrypto")
+            .env("BURXT_LIB", root.join("lib"))
+            .output()
+            .expect("burxt");
+        assert!(
+            built.status.success(),
+            "could not build {} — is libssl-dev installed?\n{}",
+            name,
+            String::from_utf8_lossy(&built.stderr)
+        );
+        exe
+    };
+    let server_exe = build("server", TLS_TEST_SERVER);
+    let client_exe = build("client", TLS_TEST_CLIENT);
+
+    // Its own process group, so the workers it forks are stopped with it whatever happens below.
+    let mut server = Command::new(&server_exe)
+        .arg(live.join("fullchain.pem"))
+        .arg(live.join("privkey.pem"))
+        .arg(certs.join("other.key"))
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("server");
+    let group = server.id();
+    struct Stop(u32);
+    impl Drop for Stop {
+        fn drop(&mut self) {
+            let _ = Command::new("kill").arg("-KILL").arg(format!("-{}", self.0)).status();
+        }
+    }
+    let _stop = Stop(group);
+    let (lines_in, lines) = mpsc::channel::<String>();
+    let stdout = server.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if lines_in.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut said: Vec<String> = Vec::new();
+    let mut port = 0u16;
+    while port == 0 {
+        let line = lines
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("the server never said its port:\n{}", said.join("\n")));
+        if let Some(p) = line.strip_prefix("port ") {
+            port = p.parse().unwrap();
+        }
+        said.push(line);
+    }
+    let startup = said.join("\n");
+    assert!(
+        startup.contains("mismatch refused: the private key")
+            && startup.contains("does not belong to the certificate"),
+        "a key that belongs to another certificate was not refused by name:\n{}",
+        startup
+    );
+    assert!(!startup.contains("ACCEPTED"), "a bad pair loaded:\n{}", startup);
+    assert!(
+        startup.contains("not a chain refused:") && startup.contains("is not a PEM certificate chain"),
+        "a key passed as the chain was not refused by name:\n{}",
+        startup
+    );
+    assert!(startup.contains("changed after load: false"), "{}", startup);
+
+    let ask = |trust: &str, host: &str, mode: &str| -> String {
+        let mut c = Command::new(&client_exe);
+        c.arg(port.to_string()).arg(host).arg(mode);
+        if !trust.is_empty() {
+            c.env("SSL_CERT_FILE", certs.join(trust));
+        }
+        let out = c.output().expect("client");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    };
+    let served = |why: &str, answer: &str| {
+        assert!(
+            answer.contains("get 200: burxt over tls at /hello")
+                && answer.contains("post 200: posted 19 bytes: name=ada&role=first"),
+            "{}: no round trip over TLS:\n{}",
+            why,
+            answer
+        );
+    };
+
+    let first = ask("ca.pem", "localhost", "talk");
+    served("a client trusting the test root", &first);
+    eprintln!("round trip:\n{}", first.trim());
+
+    let untrusted = ask("", "localhost", "talk");
+    assert!(
+        untrusted.contains("get refused:") && untrusted.contains("(20)"),
+        "the system store trusted a root minted a second ago — the client is not verifying:\n{}",
+        untrusted
+    );
+    let wrong = ask("ca.pem", "attacker.invalid", "talk");
+    assert!(
+        wrong.contains("get refused:") && wrong.contains("(62)"),
+        "a certificate for `localhost` was accepted for another name:\n{}",
+        wrong
+    );
+    eprintln!("controls:\n{}\n{}", untrusted.trim(), wrong.trim());
+
+    // Plain HTTP to the TLS port. Whatever comes back (an alert, a reset) is fine; what matters is
+    // the visitor after it.
+    {
+        let mut plain = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        plain.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = plain.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let mut sink = Vec::new();
+        let _ = plain.read_to_end(&mut sink);
+    }
+    served("the visitor after plain HTTP", &ask("ca.pem", "localhost", "talk"));
+
+    for _ in 0..4 {
+        let gone = ask("ca.pem", "localhost", "vanish");
+        assert!(gone.contains("vanished"), "the vanishing client did not connect:\n{}", gone);
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    served("the visitor after four that reset", &ask("ca.pem", "localhost", "talk"));
+
+    // A client that connects and says nothing. One worker takes it; the other must serve while it
+    // waits, and the waiting one must give up after the server's 2-second handshake timeout.
+    let opened = Instant::now();
+    let mut silent = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let meanwhile = Instant::now();
+    let during = ask("ca.pem", "localhost", "talk");
+    let took = meanwhile.elapsed();
+    served("the visitor while a silent client is held", &during);
+    assert!(
+        took < Duration::from_millis(1500),
+        "the visitor waited {:?} — it was queued behind the silent client, not served beside it",
+        took
+    );
+    silent.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let mut byte = [0u8; 1];
+    let ended = silent.read(&mut byte);
+    let held = opened.elapsed();
+    assert!(
+        matches!(ended, Ok(0)) || matches!(&ended, Err(e) if e.kind() != std::io::ErrorKind::WouldBlock
+            && e.kind() != std::io::ErrorKind::TimedOut),
+        "the silent client was not cut off within 10 s — the handshake is unbounded: {:?}",
+        ended
+    );
+    assert!(
+        held >= Duration::from_millis(1500) && held < Duration::from_secs(6),
+        "the silent client was cut off after {:?}; the handshake timeout is 2 s",
+        held
+    );
+    eprintln!("silent client cut off after {:?}; the visitor beside it took {:?}", held, took);
+
+    // A renewal, written the way a careless deploy would: the chain first.
+    fs::copy(certs.join("renewed.pem"), live.join("fullchain.pem")).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    served("the old certificate while the renewal is half-written", &ask("ca.pem", "localhost", "talk"));
+    fs::copy(certs.join("renewed.key"), live.join("privkey.pem")).unwrap();
+    std::thread::sleep(Duration::from_millis(2500));
+    served("the renewed certificate", &ask("ca2.pem", "localhost", "talk"));
+    let retired = ask("ca.pem", "localhost", "talk");
+    assert!(
+        retired.contains("get refused:") && retired.contains("(20)"),
+        "the old root still verifies — the workers are serving the certificate from before the \
+         renewal:\n{}",
+        retired
+    );
+
+    std::thread::sleep(Duration::from_millis(300));
+    while let Ok(line) = lines.try_recv() {
+        said.push(line);
+    }
+    let log = said.join("\n");
+    assert!(
+        log.contains("reload refused: the private key"),
+        "the half-written renewal was not refused:\n{}",
+        log
+    );
+    assert!(log.contains("reloaded"), "no worker reloaded the renewed certificate:\n{}", log);
+    assert!(
+        log.matches("outcome -1").count() >= 6,
+        "fewer unanswered connections than were planted (plain HTTP, four resets, the silent one):\n{}",
+        log
+    );
+    eprintln!("server said:\n{}", log);
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// A root, an intermediate, a `localhost` leaf signed by the intermediate, a key that belongs to
+/// nothing, and a second root with a renewed leaf. Two days of validity: long enough for any run.
+const MINT_TEST_CERTIFICATES: &str = r#"set -e
+q() { "$@" 2>/dev/null; }
+q openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Burxt Test Root" -keyout ca.key -out ca.pem -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign
+q openssl req -newkey rsa:2048 -nodes -subj "/CN=Burxt Test Intermediate" -keyout mid.key -out mid.csr
+printf "basicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign\n" > mid.ext
+q openssl x509 -req -in mid.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile mid.ext -out mid.pem
+printf "subjectAltName=DNS:localhost\nbasicConstraints=CA:FALSE\nextendedKeyUsage=serverAuth\n" > leaf.ext
+q openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout leaf.key -out leaf.csr
+q openssl x509 -req -in leaf.csr -CA mid.pem -CAkey mid.key -CAcreateserial -days 2 -extfile leaf.ext -out leaf.pem
+cat leaf.pem mid.pem > fullchain.pem
+q openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out other.key
+q openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=Burxt Renewed Root" -keyout ca2.key -out ca2.pem -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign
+q openssl req -newkey rsa:2048 -nodes -subj "/CN=localhost" -keyout renewed.key -out renewed.csr
+q openssl x509 -req -in renewed.csr -CA ca2.pem -CAkey ca2.key -CAcreateserial -days 2 -extfile leaf.ext -out renewed.pem
+"#;
+
+const TLS_TEST_SERVER: &str = r#"use "std/tls.bx";
+
+class Pages { name: String }
+implement Handler for Pages {
+    function (self) handle(request: HttpRequest) -> HttpResponse allocates {
+        if request.method == "POST" {
+            return http_text("posted " + to_string(len(request.body)) + " bytes: " + request.body + "\n");
+        }
+        return http_text(self.name + " over tls at " + request.path + "\n");
+    }
+}
+
+// One pre-forked worker, the shape comet runs: the listening socket wakes it every second, which is
+// when it asks whether certbot has renewed the certificate.
+function work(first: TlsServer, listener: Int, id: Int) -> Int
+        allocates touches network, files, commands, input, clock {
+    let pages: Pages = Pages { name: "burxt" };
+    let own: Int = os_die_after(90);
+    let mutable server: TlsServer = first;
+    while true {
+        if tls_server_changed(server) {
+            match tls_server_reload(server) {
+                Error(why) => { print("worker " + to_string(id) + " reload refused: " + why); }
+                Ok(fresh) => {
+                    let old: Bool = tls_server_free(server);
+                    server = fresh;
+                    print("worker " + to_string(id) + " reloaded");
+                }
+            }
+        }
+        let outcome: Int = tls_serve_one(server, listener, pages, 65536);
+        if outcome != 0 { print("worker " + to_string(id) + " outcome " + to_string(outcome)); }
+        let flushed: Bool = os_flush();
+    }
+    return 0;
+}
+
+function serve() -> Int allocates touches network, files, commands, input, clock {
+    match tls_server_context(os_arg(1), os_arg(3)) {
+        Ok(s) => { print("ACCEPTED A MISMATCHED KEY"); }
+        Error(why) => { print("mismatch refused: " + why); }
+    }
+    match tls_server_context(os_arg(2), os_arg(2)) {
+        Ok(s) => { print("ACCEPTED A KEY AS A CHAIN"); }
+        Error(why) => { print("not a chain refused: " + why); }
+    }
+    match tls_server_context(os_arg(1), os_arg(2)) {
+        Error(why) => { print("LOAD FAILED " + why); return 1; }
+        Ok(loaded) => {
+            let server: TlsServer = tls_server_with_timeout(loaded, 2);
+            print("changed after load: " + to_string(tls_server_changed(server)));
+            match net_listen_any_port(16) {
+                None => { print("could not listen"); return 1; }
+                Some(listener) => {
+                    let woken: Bool = net_set_timeouts(listener, 1);
+                    match net_port_of(listener) {
+                        None => { print("no port"); return 1; }
+                        Some(port) => {
+                            print("port " + to_string(port));
+                            let mutable w: Int = 0;
+                            while w < 2 {
+                                if os_fork() == 0 {
+                                    let done: Int = work(server, listener, w);
+                                    return 0;
+                                }
+                                w += 1;
+                            }
+                            let own: Int = os_die_after(90);
+                            let a: Int = os_wait_for_child();
+                            let b: Int = os_wait_for_child();
+                            return 0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+let r: Int = serve();
+"#;
+
+const TLS_TEST_CLIENT: &str = r#"use "std/tls.bx";
+
+external function setsockopt(fd: i32, level: i32, name: i32, value: CPointer, length: i32) -> CInt touches network;
+
+// A visitor who completes the handshake and is gone before asking anything. SO_LINGER {1, 0} makes
+// `close` send RST, so the server's read fails, its 400 meets a dead socket, and that write is the
+// one that raises SIGPIPE.
+function vanish(port: Int, host: String) -> Int allocates touches network, files, input {
+    match tls_connect(127, 0, 0, 1, port, host) {
+        Error(why) => { print("vanish could not connect: " + why); return 1; }
+        Ok(link) => {
+            let mutable level: Int = 1;
+            let mutable name: Int = 13;
+            if net_uses_bsd_sockaddr() { level = 65535; name = 128; }
+            let linger: [Int] = [1, 0, 0, 0, 0, 0, 0, 0];
+            let where: CPointer = malloc(8);
+            let put: Int = c_bytes_to(where, linger);
+            let set: Int = setsockopt(link.fd, level, name, where, 8);
+            let gone: Bool = net_close(link.fd);
+            print("vanished");
+            return 0;
+        }
+    }
+}
+
+function talk(port: Int, host: String) -> Int allocates touches network, files, input {
+    let none: [HttpHeader] = [];
+    match https_send_request(127, 0, 0, 1, port, host, "GET", "/hello", none, "") {
+        Error(why) => { print("get refused: " + why); return 1; }
+        Ok(r) => { print("get {r.status}: " + string_trim(r.body)); }
+    }
+    match https_send_request(127, 0, 0, 1, port, host, "POST", "/form", none, "name=ada&role=first") {
+        Error(why) => { print("post refused: " + why); return 1; }
+        Ok(r) => { print("post {r.status}: " + string_trim(r.body)); }
+    }
+    return 0;
+}
+
+function main_() -> Int allocates touches network, files, input {
+    let port: Int = option_or(string_parse_int(os_arg(1)), 0);
+    if os_arg_count() > 3 && os_arg(3) == "vanish" { return vanish(port, os_arg(2)); }
+    return talk(port, os_arg(2));
+}
+let r: Int = main_();
+"#;
+
 /// The three handle refusals, from OUTSIDE — which is the only place they are reachable.
 ///
 /// **This suite could not test them, structurally.** A never-issued handle, a handle from

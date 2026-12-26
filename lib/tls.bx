@@ -33,8 +33,37 @@
 //
 //   * **No DNS**, so a caller passes four octets and the hostname separately. The hostname is not
 //     decoration: it is the SNI sent and the name verified, so passing the wrong one is refused.
-//   * **No client certificates**, no session resumption, no ALPN — so no HTTP/2.
-//   * **Blocking**, like `net.bx` beneath it.
+//   * **No client certificates**, no session resumption on the client, no ALPN — so no HTTP/2.
+//     ALPN on the server needs `SSL_CTX_set_alpn_select_cb`, a C callback into Burxt, which the
+//     language cannot be (`docs/limitations.md`, C interoperation). A client offering `h2` and
+//     `http/1.1` and hearing no choice speaks HTTP/1.1, which is what this serves.
+//   * **Blocking**, like `net.bx` beneath it, and bounded the way it is: `net_set_timeouts`.
+//
+// ---- the server half ---------------------------------------------------------------------------
+//
+// A program serves HTTPS itself, with no proxy in front: `tls_server_context` loads a PEM chain and
+// key (what `certbot` writes as `fullchain.pem` and `privkey.pem`), `tls_accept` turns an accepted
+// socket into a `TlsLink`, and `tls_serve_one` is `http_serve_one` over it. Four decisions, each a
+// way a server dies or lies on the open internet:
+//
+//   * **A failed handshake answers `None` and nothing else.** A scanner speaking plain HTTP, or
+//     garbage, to port 443 is the normal case, not an attack to report.
+//   * **The handshake is bounded.** `tls_accept` sets the server's timeout on the socket BEFORE
+//     `SSL_accept`, so a peer that connects and never sends a ClientHello frees its worker after
+//     that many seconds instead of holding it forever.
+//   * **SIGPIPE is ignored, process-wide, once a server context exists.** OpenSSL writes with
+//     `write()`, not `send(..., MSG_NOSIGNAL)` as `net_write` does, so a peer that hangs up
+//     mid-conversation would otherwise kill the server with the signal's default action. Measured
+//     without the `signal` call: a client that completes a handshake, sends a request and resets
+//     the connection before the answer kills the worker serving it — two such clients took down a
+//     two-worker server, and the next visitor found the port closed. With it, four of them count as
+//     unanswered (`-1`) and the visitor after them is served.
+//   * **TLS 1.2 is the floor** and OpenSSL's default cipher list is left alone; nothing here chooses
+//     a cipher, because choosing one is the hand-rolling this file refuses.
+//
+// A renewed certificate is picked up without a restart by asking `tls_server_changed` now and then
+// and swapping in `tls_server_reload`'s answer. There is no signal for it because Burxt has no
+// signal handlers; a file read once a minute costs nothing beside a handshake.
 //
 // Link with `-lssl -lcrypto`. That is a build-time fact this file cannot state for you.
 use "option.bx";
@@ -43,6 +72,7 @@ use "string.bx";
 use "net.bx";
 use "os.bx";
 use "http.bx";
+use "files.bx";
 
 external function TLS_client_method() -> CPointer;
 external function SSL_CTX_new(method: CPointer) -> CPointer touches network;
@@ -64,9 +94,29 @@ external function SSL_read(ssl: CPointer, buffer: CPointer, length: i32) -> CInt
 external function SSL_shutdown(ssl: CPointer) -> CInt touches network;
 external function malloc(size: Int) -> CPointer;
 external function free(p: CPointer) -> Int;
+// The server half.
+external function TLS_server_method() -> CPointer;
+external function SSL_CTX_use_certificate_chain_file(ctx: CPointer, path: String) -> CInt touches files;
+// type 1 is SSL_FILETYPE_PEM.
+external function SSL_CTX_use_PrivateKey_file(ctx: CPointer, path: String, kind: i32) -> CInt touches files;
+external function SSL_CTX_check_private_key(ctx: CPointer) -> CInt;
+external function SSL_CTX_up_ref(ctx: CPointer) -> CInt;
+// `SSL_CTX_set_min_proto_version` is a macro too: SSL_CTX_ctrl(ctx, SSL_CTRL_SET_MIN_PROTO_VERSION
+// = 123, TLS1_2_VERSION = 0x0303, NULL).
+external function SSL_CTX_ctrl(ctx: CPointer, cmd: i32, larg: Int, parg: CPointer) -> Int;
+external function SSL_accept(ssl: CPointer) -> CInt touches network;
+external function ERR_get_error() -> Int;
+external function ERR_reason_error_string(code: Int) -> CPointer;
+external function ERR_clear_error() -> Int;
+// `signal(SIGPIPE, SIG_IGN)`. The handler is a function pointer in C, and SIG_IGN is the pointer
+// value 1; an `Int` is passed in the same register as a pointer on every target Burxt builds for.
+external function signal(number: i32, action: Int) -> Int touches commands;
 
-// An open, VERIFIED connection. There is no way to make one that is not verified: `tls_connect` is
-// the only constructor and it refuses rather than answering an unverified link.
+// An open TLS connection, from either end, and both constructors refuse rather than answer a link
+// that is not what it claims. `tls_connect` answers one only when the SERVER's chain and hostname
+// verified. `tls_accept` answers one only when the handshake completed with this program's own
+// certificate; the peer is anonymous, because no client certificate is asked for. `context` is one
+// reference to the context the link was made from, released by `tls_close`.
 class TlsLink { context: CPointer, ssl: CPointer, fd: Int, protocol: String }
 
 // What a verify result means, for the codes a caller actually meets. The number is kept in the
@@ -243,4 +293,232 @@ function https_post(a: Int, b: Int, c: Int, d: Int, host: String, path: String,
     let mutable extra: [HttpHeader] = [];
     let typed: Int = push(extra, HttpHeader { name: "Content-Type", value: content_type });
     return https_send_request(a, b, c, d, 443, host, "POST", path, extra, body);
+}
+
+// ---- serving HTTPS -----------------------------------------------------------------------------
+
+// A server's TLS context, with what it was loaded from so it can be loaded again. `chain_text` is
+// the chain file as it read when this context was made: `tls_server_changed` compares against it.
+// `seconds` bounds each wait of a handshake; see `tls_server_with_timeout`.
+class TlsServer { context: CPointer, chain_path: String, key_path: String, chain_text: String, seconds: Int }
+
+// OpenSSL's reason for the newest error on its queue, and the queue emptied, so the next refusal
+// does not report this one. OpenSSL keeps errors per thread until asked; a server that never asked
+// would explain a later failure with an earlier one.
+function tls_openssl_reason() -> String allocates touches files {
+    let code: Int = ERR_get_error();
+    let mutable said: String = "no reason was recorded";
+    if code != 0 {
+        let text: CPointer = ERR_reason_error_string(code);
+        if !c_is_null(text) { said = c_string_at(text); }
+    }
+    let cleared: Int = ERR_clear_error();
+    return said;
+}
+
+// A server context from a PEM certificate chain and the PEM private key that belongs to it: the
+// leaf first, then its intermediates, which is the order `certbot`'s `fullchain.pem` holds.
+//
+// Refuses with a sentence a person can act on: which file, and what about it. **A key that does not
+// belong to the certificate is refused here, at startup,** and not discovered by the first browser
+// that connects — OpenSSL would otherwise load both and fail every handshake with a reason nobody
+// reads. The handshake timeout starts at 10 seconds.
+function tls_server_context(chain_path: String, key_path: String) -> Result<TlsServer, String>
+        allocates touches network, files, commands, input {
+    let mutable chain_text: String = "";
+    match file_read_maybe(chain_path) {
+        None => {
+            return Result.Error("the certificate chain `" + chain_path + "` could not be opened — "
+                    + "check the path, and that this process may read it");
+        }
+        Some(text) => { chain_text = text; }
+    }
+    // Asked by opening it, not by reading it: the key's bytes go to OpenSSL and nowhere else.
+    match file_size(key_path) {
+        None => {
+            return Result.Error("the private key `" + key_path + "` could not be opened — "
+                        + "check the path, and that this process may read it (certbot makes it "
+                    + "readable by root only)");
+        }
+        Some(size) => { }
+    }
+    let method: CPointer = TLS_server_method();
+    if c_is_null(method) { return Result.Error("OpenSSL would not give a TLS server method"); }
+    let context: CPointer = SSL_CTX_new(method);
+    if c_is_null(context) { return Result.Error("OpenSSL would not make a TLS context"); }
+    if SSL_CTX_ctrl(context, 123, 771, os_env_missing()) != 1 {
+        let freed: Int = SSL_CTX_free(context);
+        return Result.Error("OpenSSL would not set TLS 1.2 as the lowest version, so this refuses "
+                + "to serve rather than serve older ones");
+    }
+    if SSL_CTX_use_certificate_chain_file(context, chain_path) != 1 {
+        let why: String = tls_openssl_reason();
+        let freed: Int = SSL_CTX_free(context);
+        return Result.Error("`" + chain_path + "` is not a PEM certificate chain (OpenSSL: " + why
+                + ") — it should hold `-----BEGIN CERTIFICATE-----` blocks, the site's own first");
+    }
+    if SSL_CTX_use_PrivateKey_file(context, key_path, 1) != 1 {
+        let why: String = tls_openssl_reason();
+        let freed: Int = SSL_CTX_free(context);
+        if string_contains(why, "mismatch") {
+            return Result.Error(tls_key_mismatch(chain_path, key_path));
+        }
+        return Result.Error("`" + key_path + "` is not a PEM private key (OpenSSL: " + why
+                + ") — it should hold a `-----BEGIN PRIVATE KEY-----` block");
+    }
+    // Belt and braces, as `tls_connect` checks a verdict a successful handshake already implies.
+    if SSL_CTX_check_private_key(context) != 1 {
+        let why: String = tls_openssl_reason();
+        let freed: Int = SSL_CTX_free(context);
+        return Result.Error(tls_key_mismatch(chain_path, key_path));
+    }
+    // See the header: OpenSSL writes with `write()`, and a peer that hangs up must not end the
+    // process.
+    let ignored: Int = signal(13, 1);
+    return Result.Ok(TlsServer {
+            context: context, chain_path: chain_path, key_path: key_path,
+            chain_text: chain_text, seconds: 10
+            });
+}
+
+pure function tls_key_mismatch(chain_path: String, key_path: String) -> String allocates {
+    return "the private key `" + key_path + "` does not belong to the certificate in `" + chain_path
+            + "` — they must be made together: with certbot, use `fullchain.pem` and `privkey.pem` "
+            + "from the same `live/<domain>/` directory";
+}
+
+// The same server with a different handshake timeout. Each read and write of the handshake waits
+// at most `seconds`, and the bound stays on the connection afterwards; `net_set_timeouts` on the
+// link's `fd` changes it for the rest of the conversation.
+pure function tls_server_with_timeout(server: TlsServer, seconds: Int) -> TlsServer allocates
+        requires seconds >= 1
+        {
+    return TlsServer {
+        context: server.context, chain_path: server.chain_path, key_path: server.key_path,
+        chain_text: server.chain_text, seconds: seconds
+            };
+}
+
+// Whether the certificate chain on disk is no longer the one this context was loaded from — the
+// question a long-running server asks to notice that `certbot renew` has run. It compares CONTENT,
+// so it sees a renewal through certbot's `live/` symlinks and needs no file times. A chain that can
+// no longer be read counts as changed, so the reload that follows says why rather than this hiding
+// it.
+function tls_server_changed(server: TlsServer) -> Bool allocates touches files {
+    match file_read_maybe(server.chain_path) {
+        None => { return true; }
+        Some(text) => { return text != server.chain_text; }
+    }
+}
+
+// The same two files read again into a NEW context, with the same timeout. **The old context is not
+// touched**, so a reload that fails — certbot caught mid-write, a key that no longer matches — leaves
+// the caller serving with the certificate it had, and the `Error` says what to fix. On `Ok` the
+// caller swaps the new one in and frees the old with `tls_server_free`; links already accepted from
+// the old one hold their own reference and finish undisturbed.
+function tls_server_reload(server: TlsServer) -> Result<TlsServer, String>
+        allocates touches network, files, commands, input {
+    match tls_server_context(server.chain_path, server.key_path) {
+        Error(why) => { return Result.Error(why); }
+        Ok(fresh) => { return Result.Ok(tls_server_with_timeout(fresh, server.seconds)); }
+    }
+}
+
+function tls_server_free(server: TlsServer) -> Bool {
+    let freed: Int = SSL_CTX_free(server.context);
+    return true;
+}
+
+// TLS over a connection `net_accept` answered. `None` when the handshake did not complete, for any
+// reason — a scanner speaking plain HTTP, a client that does not trust the certificate, a peer that
+// went quiet for longer than the server's timeout — and **on `None` the socket is already closed**,
+// since there is nothing left to say over it and a server that leaked one descriptor per scanner
+// would stop accepting within the day.
+function tls_accept(server: TlsServer, fd: Int) -> Option<TlsLink> allocates touches network {
+    // Bounded BEFORE the handshake: this is what frees a worker from a peer that never says hello.
+    let bounded: Bool = net_set_timeouts(fd, server.seconds);
+    let ssl: CPointer = SSL_new(server.context);
+    if c_is_null(ssl) {
+        let gone: Bool = net_close(fd);
+        return Option.None;
+    }
+    let bound: Int = SSL_set_fd(ssl, fd);
+    let shook: Int = SSL_accept(ssl);
+    if shook != 1 {
+        // The queue holds why; nobody is asking, and the next refusal must not inherit it.
+        let cleared: Int = ERR_clear_error();
+        let freed: Int = SSL_free(ssl);
+        let gone: Bool = net_close(fd);
+        return Option.None;
+    }
+    // The link's own reference, so a reload may free the server's context while this link lives.
+    let held: Int = SSL_CTX_up_ref(server.context);
+    return Option.Some(TlsLink {
+            context: server.context, ssl: ssl, fd: fd,
+            protocol: c_string_at(SSL_get_version(ssl))
+            });
+}
+
+// `http_read_request` over TLS. The framing decision is `http.bx`'s own `http_request_wanted` and
+// the parse is `http_request_from`, so the two transports cannot disagree about where a request ends.
+function tls_read_request(link: TlsLink, limit: Int) -> Result<HttpRequest, String>
+        allocates touches network {
+    let mutable text: String = "";
+    let mutable reading: Bool = true;
+    while reading {
+        match tls_read(link, limit) {
+            None => { reading = false; }
+            Some(chunk) => {
+                if len(chunk) == 0 {
+                    reading = false;
+                } else {
+                    text = text + chunk;
+                    reading = http_request_wanted(text) != 0;
+                }
+            }
+        }
+    }
+    return http_request_from(text);
+}
+
+function tls_send_response(link: TlsLink, response: HttpResponse) -> Bool allocates touches network {
+    match tls_write(link, http_render_response(response)) {
+        None => { return false; }
+        Some(written) => { return written > 0; }
+    }
+}
+
+// `http_serve_one` over TLS: accept, handshake, read, hand to the handler, answer, close.
+//
+// Answers an `Int` rather than `http_serve_one`'s `Bool`, because over TLS a loop needs to tell two
+// failures apart that HTTP did not have: `1` a response was written; `0` nothing arrived — the
+// listening socket's own timeout passed, or it was closed; `-1` a connection arrived and was not
+// answered — a failed handshake, or a response that would not write. **A loop must not stop on
+// `-1`**: that is a scanner, and the next visitor is real. A malformed request over a good handshake
+// is answered with 400, as over HTTP.
+function tls_serve_one(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int) -> Int
+        allocates touches network, input {
+    match net_accept(listener) {
+        None => { return 0; }
+        Some(fd) => {
+            match tls_accept(server, fd) {
+                None => { return 0 - 1; }
+                Some(link) => {
+                    let mutable answered: Bool = false;
+                    match tls_read_request(link, limit) {
+                        Error(why) => {
+                            answered = tls_send_response(link, http_response(400,
+                                    "text/plain; charset=utf-8", why + "\n"));
+                        }
+                        Ok(request) => {
+                            answered = tls_send_response(link, handler.handle(request));
+                        }
+                    }
+                    let shut: Bool = tls_close(link);
+                    if answered { return 1; }
+                    return 0 - 1;
+                }
+            }
+        }
+    }
 }

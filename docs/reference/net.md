@@ -23,7 +23,7 @@ One thing was genuinely missing, and it was one builtin: **`bind()` wants sixtee
 
 **What is here is TCP and nothing above it.**
 
-- **No DNS.** `getaddrinfo` answers a *chain of structs* and hands back a pointer INSIDE one of them, and reading a pointer out of C's memory is a different door from writing bytes into it. So an address is four octets, and `net_connect_ipv4` says so in its name rather than promising a hostname it cannot resolve — the same bargain `string_to_upper_ascii` makes. - **No TLS.** Binding one is the recorded decision (§E5): there is no control over instruction timing here, and a hand-rolled handshake that *looks* fine is the exact failure this language exists to refuse. `https` is not one function away and this module does not pretend it is. - **No HTTP.** A request is bytes and a response is bytes. Parsing one is a library above this. - **Blocking, and no timeouts.** `net_accept` waits until somebody connects. A server that must not block forever needs `poll`, which wants a struct — reachable now, and not yet written.
+- **No DNS.** `getaddrinfo` answers a *chain of structs* and hands back a pointer INSIDE one of them, and reading a pointer out of C's memory is a different door from writing bytes into it. So an address is four octets, and `net_connect_ipv4` says so in its name rather than promising a hostname it cannot resolve — the same bargain `string_to_upper_ascii` makes. - **No TLS.** Binding one is the recorded decision (§E5): there is no control over instruction timing here, and a hand-rolled handshake that *looks* fine is the exact failure this language exists to refuse. `lib/tls.bx` binds OpenSSL for both ends, over the sockets made here. - **No HTTP.** A request is bytes and a response is bytes. Parsing one is a library above this. - **Blocking, with per-socket timeouts.** `net_accept` waits until somebody connects unless `net_set_timeouts` has bounded the listening socket. A server that waits on several sockets at once needs `poll`, which wants a struct — reachable now, and not yet written.
 
 **Errors answer `Option`, not a bare -1.** A socket call returns -1 and leaves the reason in `errno`, and -1 is a perfectly good file descriptor number as far as the type is concerned. The same argument `file_read_maybe` settled: absence goes in the type, or it gets discovered later wearing a disguise.
 
@@ -40,6 +40,7 @@ One thing was genuinely missing, and it was one builtin: **`bind()` wants sixtee
 | [`net_read`](#net-read) | function | Reads up to `limit` bytes. Answers `None` on error and `Some("")` when the peer hung up. |
 | [`net_write`](#net-write) | function | Writes every byte of `text`, or answers `None`. |
 | [`net_close`](#net-close) | function | Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where a failing close can mean |
+| [`net_set_timeouts`](#net-set-timeouts) | function | Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SNDTIMEO`. A read that waits longer answer |
 | [`net_listen_any_port`](#net-listen-any-port) | function | A socket on a port the KERNEL picks, and the port it picked. |
 | [`net_port_of`](#net-port-of) | function | The port a socket is actually bound to. `None` if it is not bound, or is not an IPv4 socket. |
 
@@ -75,7 +76,7 @@ That was reasoned about rather than measured, twice, on a machine with no Mac. T
 
 So the question changed from "what does the kernel refuse" to **"what does the kernel write"**, which is a fact it hands over rather than one inferred from a failure. Bind a throwaway UDP socket — accepted by both, measured — and read the address back. A `16` in the first byte is BSD saying so in its own words.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L100)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L101)
 
 ### `write_sockaddr_in`
 {: #write-sockaddr-in}
@@ -103,7 +104,7 @@ function write_sockaddr_in(where: CPointer, port: Int, a: Int, b: Int, c: Int, d
 
 The reason recorded here used to be a region rule: *"a function whose parameters are all `Int` carries no caller region, so it may not return `[Int]`"*. **That is no longer true, and it was stated more strongly than it ever was.** A function that builds an array is inferred to allocate, its allocation goes in the CALLER's region, and it may answer `[Int]` — measured: `function fill(n: Int) -> [Int] { let mutable out: [Int] = []; push(out, n); return out; }` compiles. What the region model refuses is returning storage built inside a `region` BLOCK, which is a different rule. The shape here stands on its own merits; the constraint it was attributed to does not exist.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L159)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L160)
 
 ### `net_listen`
 {: #net-listen}
@@ -118,7 +119,7 @@ A socket bound to `port` on every interface, listening, ready for `net_accept`.
 
 Answers `None` when the socket cannot be made, bound or listened on. The commonest reason by a long way is that something else already has the port.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L192)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L193)
 
 ### `net_accept`
 {: #net-accept}
@@ -131,7 +132,7 @@ Waits for a connection and answers the socket that talks to it. **Blocks until o
 
 The peer's address is discarded — `accept` will fill a struct with it if given one, and there is nothing in this module that reads a `sockaddr` back into an address yet. `None` is a real failure (the listening socket was closed, or a signal interrupted the wait), not "nobody came".
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L229)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L230)
 
 ### `net_connect_ipv4`
 {: #net-connect-ipv4}
@@ -144,7 +145,7 @@ Connects to an IPv4 address given as four octets. **No hostname**, and the name 
 
 `net_connect_ipv4(93, 184, 216, 34, 80)` is `93.184.216.34:80`. Resolving a name needs `getaddrinfo`, which answers a chain of structs and hands back a pointer buried in one of them; reading a pointer out of C's memory is a door that is still shut, and a function called `net_connect` that only worked for addresses would be a promise this cannot keep.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L243)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L244)
 
 ### `net_read`
 {: #net-read}
@@ -159,7 +160,7 @@ Reads up to `limit` bytes. Answers `None` on error and `Some("")` when the peer 
 
 **One `recv` is not a message.** TCP is a stream: a 4 KB request can arrive as three reads, and a caller that treats one `net_read` as the whole request works perfectly on localhost and fails against a real client. Reading until a terminator is the caller's job, and it is a real job.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L280)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L281)
 
 ### `net_write`
 {: #net-write}
@@ -174,7 +175,7 @@ Writes every byte of `text`, or answers `None`.
 
 `MSG_NOSIGNAL` (0x4000) is passed for a reason worth naming: writing to a socket the peer has closed raises SIGPIPE, whose default action **kills the process**. A server that dies because a browser closed a tab is not a server, and Burxt has no signal handlers to install instead. With this flag the call answers EPIPE like any other error and the program stays alive.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L308)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L309)
 
 ### `net_close`
 {: #net-close}
@@ -185,7 +186,22 @@ function net_close(fd: Int) -> Bool touches network
 
 Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where a failing close can mean data the kernel never managed to send.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L327)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L328)
+
+### `net_set_timeouts`
+{: #net-set-timeouts}
+
+```burxt
+function net_set_timeouts(fd: Int, seconds: Int) -> Bool touches network
+```
+
+Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SNDTIMEO`. A read that waits longer answers `None`, exactly as a broken connection does, which is the point — a peer that goes quiet is handled by the code that already handles a peer that went away.
+
+**Each wait is bounded, not the conversation.** The timer restarts with every byte that arrives, so a peer that drips one byte every `seconds - 1` is never cut off by this alone. A worker that needs a ceiling on the whole connection sets one on itself with `os_die_after` after it forks.
+
+On a LISTENING socket the receive timeout bounds `accept`, which is how a pre-forked worker gets a moment to look up between connections. Answers whether both options were set. The option numbers and `struct timeval`'s place in them differ between Linux and the BSDs, and the kernel is asked which it is the same way `write_sockaddr_in` asks.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L344)
 
 ### `net_listen_any_port`
 {: #net-listen-any-port}
@@ -202,7 +218,7 @@ A socket on a port the KERNEL picks, and the port it picked.
 
 The fixture that made this necessary is the honest story: `tests/pass/net_loopback.bx` bound a fixed 18099, passed alone, and failed the moment two of the suite's tests ran it at once. The comment in that fixture predicted it and the fixed port was kept anyway, because the alternative looked bigger than the test. It was about twenty lines.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L346)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L387)
 
 ### `net_port_of`
 {: #net-port-of}
@@ -215,7 +231,7 @@ The port a socket is actually bound to. `None` if it is not bound, or is not an 
 
 The size argument is in-out: it must say how much room the struct has before the call, and the kernel writes back how much it used. Sixteen goes in as four little-endian bytes; a smaller number coming back would mean this is not the address family assumed here.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L380)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L421)
 
 
 {% endraw %}
