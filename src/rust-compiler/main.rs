@@ -671,6 +671,22 @@ fn locate_file<'a>(files: &'a [SourceFile], offset: usize) -> Option<(&'a Source
 /// safe: it stops at the first line that is not blank, a comment, or a `use`, so a `use`
 /// appearing later inside a string or a comment is never mistaken for one.
 pub fn load_program(path: &str) -> Result<(String, Vec<SourceFile>), String> {
+    load_program_from(path, None)
+}
+
+/// The same, when the root file's bytes did not come from `path` — `check -`, where the program
+/// arrived on stdin and `path` is the name it is GIVEN, `-`, in the current directory.
+///
+/// **One loader, told where the root's text came from**, rather than a second path for stdin. The
+/// first version handed piped text straight to the parser, so `use` reached it and every program
+/// with an import was a syntax error on line 1 — the "imports never reach the parser" rule broken
+/// by the one caller that did not go through here. Everything after the root's first read is
+/// unchanged: its `use` lines resolve against `path`'s directory (`-` has none, so the current
+/// one), `std/` through the same roots, packages through the manifest found from `path`.
+pub fn load_program_from(
+    path: &str,
+    root_text: Option<&str>,
+) -> Result<(String, Vec<SourceFile>), String> {
     let mut buffer = String::new();
     let mut files: Vec<SourceFile> = Vec::new();
     let mut seen: Vec<String> = Vec::new();
@@ -679,7 +695,7 @@ pub fn load_program(path: &str) -> Result<(String, Vec<SourceFile>), String> {
     // resolved by ITS own manifest, and mixing the two would let a nested package quietly rebind a
     // name its parent had already bound.
     let found = manifest::Manifest::discover(std::path::Path::new(path))?;
-    load_into(path, &mut buffer, &mut files, &mut seen, true, found.as_ref())?;
+    load_into(path, root_text, &mut buffer, &mut files, &mut seen, true, found.as_ref())?;
     Ok((buffer, files))
 }
 
@@ -776,6 +792,8 @@ fn stdlib_roots() -> Vec<std::path::PathBuf> {
 
 fn load_into(
     path: &str,
+    // The file's text when it is not on disk under `path` — only ever the root, from stdin.
+    given: Option<&str>,
     buffer: &mut String,
     files: &mut Vec<SourceFile>,
     seen: &mut Vec<String>,
@@ -793,7 +811,10 @@ fn load_into(
     }
     seen.push(canonical);
 
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path, e))?;
+    let text = match given {
+        Some(text) => text.to_string(),
+        None => std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path, e))?,
+    };
     let (blanked, imports) = strip_imports(&text);
 
     // Dependencies first, so their declarations precede the file that asked for them.
@@ -824,7 +845,7 @@ fn load_into(
             let roots = stdlib_roots();
             match roots.iter().map(|r| r.join(rest)).find(|c| c.exists()) {
                 Some(found) => {
-                    load_into(&found.to_string_lossy(), buffer, files, seen, false, package)
+                    load_into(&found.to_string_lossy(), None, buffer, files, seen, false, package)
                         .map_err(|e| format!("{}\n  ...used by {}", e, path))?;
                     continue;
                 }
@@ -906,7 +927,7 @@ fn load_into(
             Some(via) => via.to_string_lossy().into_owned(),
             None => relative.to_string_lossy().into_owned(),
         };
-        load_into(&resolved, buffer, files, seen, false, package).map_err(|e| {
+        load_into(&resolved, None, buffer, files, seen, false, package).map_err(|e| {
             format!("{}\n  ...used by {}", e, path)
         })?;
     }
@@ -974,7 +995,7 @@ fn run(
     // otherwise.
     // Which file each byte came from, for diagnostics. A single-file program has one
     // entry, which costs nothing and keeps one path through the renderer.
-    let mut files: Vec<SourceFile> = Vec::new();
+    let files: Vec<SourceFile>;
     let src = if path == "-" {
         if cmd != "check" {
             return Err(format!(
@@ -989,8 +1010,12 @@ fn run(
         std::io::stdin()
             .read_to_string(&mut text)
             .map_err(|e| format!("cannot read stdin: {}", e))?;
-        files.push(SourceFile { path: path.to_string(), start: 0, len: text.len() });
-        text
+        // Loaded exactly as a file named `-` in the current directory would be, so its `use`
+        // lines resolve rather than reaching the parser. Positions still refer to the piped
+        // text: the source map records where the root's bytes begin in the buffer.
+        let (buffer, loaded) = load_program_from(path, Some(&text))?;
+        files = loaded;
+        buffer
     } else {
         // The program AND everything it uses, in one buffer with a map back to the files.
         let (buffer, loaded) = load_program(path)?;

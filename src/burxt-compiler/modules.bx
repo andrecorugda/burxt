@@ -172,7 +172,15 @@ class Loader { seen: [String], buffer: String, paths: [String], starts: [Int], l
             // resolved a module was too. Resolving once where `touches input` already lives
             // (`main.bx`, beside `llc_command`) confines it to the one place that genuinely
             // asks the environment a question.
-        std_roots: String }
+        std_roots: String,
+            // The ROOT file's text when it is not on disk under its path — `check -`, where the
+            // program arrived on stdin and is loaded as a file named `-` in the current directory.
+            // `root_given` says whether `root_text` means anything, rather than an empty String
+            // doing both jobs: an empty program piped in is a program, not an absence of one.
+            //
+            // The root is recognised as the FIRST load rather than by its name, so no file an
+            // import happens to name can be mistaken for it.
+        root_text: String, root_given: Bool }
 
 function (mutable self: Loader) load(path: String) -> Int touches files {
     for seen in self.seen {
@@ -180,9 +188,15 @@ function (mutable self: Loader) load(path: String) -> Int touches files {
             return 0;                            // read once already; cycles are fine
         }
     }
+    let is_root: Bool = len(self.seen) == 0;
     let noted: Int = push(self.seen, path);
 
-    let text: String = read_file(path);
+    let mutable text: String = "";
+    if is_root && self.root_given {
+        text = self.root_text;
+    } else {
+        text = read_file(path);
+    }
     let here: String = directory_of(path);
 
     let width: Int = len(text);
@@ -315,12 +329,21 @@ function (mutable self: Loader) load(path: String) -> Int touches files {
 // `load_program`'s signature could not tell that compiling a program touches the disk. Stage-0's
 // effect check never looked at method calls, so nothing caught it for twenty-four versions.
 function load_program(path: String, std_roots: String) -> String touches files {
+    return load_program_from(path, "", false, std_roots);
+}
+
+// The same, when the root's bytes did not come from `path` — `check -`. **One loader, told where the
+// root's text came from**, rather than a second path for stdin: the first version handed piped text
+// straight to the parser, so `use` reached it and every program with an import was a syntax error
+// on its first line. Counterpart of `load_program_from` in `main.rs`.
+function load_program_from(path: String, root_text: String, root_given: Bool,
+        std_roots: String) -> String touches files {
     // C2. Found ONCE, from the root source file, and every package import in the program is
     // answered from it — a dependency of a dependency is resolved by its own manifest, and mixing
     // the two would let a nested package rebind a name its parent had already bound.
     let package: Package = manifest_discover(path);
     let mutable loader: Loader = Loader { seen: [], buffer: "", paths: [], starts: [], lengths: [],
-            package: package, std_roots: std_roots };
+            package: package, std_roots: std_roots, root_text: root_text, root_given: root_given };
     let done: Int = loader.load(path);
     return loader.buffer;
 }
@@ -340,9 +363,11 @@ function load_program(path: String, std_roots: String) -> String touches files {
 // `Loader` is region storage, so `load_program` cannot hand one back, and a second read of a handful
 // of files is cheaper than the machinery to avoid it. Stated rather than hidden, per the region
 // model's own terms.
-function file_at_offset(root: String, offset: Int, std_roots: String) -> String touches files {
+function file_at_offset(root: String, offset: Int, std_roots: String,
+        root_text: String, root_given: Bool) -> String touches files {
     let mutable loader: Loader = Loader { seen: [], buffer: "", paths: [], starts: [], lengths: [],
-            package: manifest_discover(root), std_roots: std_roots };
+            package: manifest_discover(root), std_roots: std_roots, root_text: root_text,
+            root_given: root_given };
     let done: Int = loader.load(root);
     let mutable i: Int = 0;
     while i < len(loader.paths) {
@@ -355,9 +380,11 @@ function file_at_offset(root: String, offset: Int, std_roots: String) -> String 
 }
 
 // The same offset, measured from the start of the file it fell in.
-function offset_within_file(root: String, offset: Int, std_roots: String) -> Int touches files {
+function offset_within_file(root: String, offset: Int, std_roots: String,
+        root_text: String, root_given: Bool) -> Int touches files {
     let mutable loader: Loader = Loader { seen: [], buffer: "", paths: [], starts: [], lengths: [],
-            package: manifest_discover(root), std_roots: std_roots };
+            package: manifest_discover(root), std_roots: std_roots, root_text: root_text,
+            root_given: root_given };
     let done: Int = loader.load(root);
     let mutable i: Int = 0;
     while i < len(loader.paths) {
@@ -379,13 +406,14 @@ function offset_within_file(root: String, offset: Int, std_roots: String) -> Int
 //
 // Only FOREIGN files are recorded. An offset matching nothing is the root package, which is both
 // the common case and the one worth making free.
-function (mutable self: Unit) note_package_ranges(root: String, std_roots: String) -> Int touches files {
+function (mutable self: Unit) note_package_ranges(root: String, std_roots: String,
+        root_text: String, root_given: Bool) -> Int touches files {
     let package: Package = manifest_discover(root);
     if !package.found {
         return 0;
     }
     let mutable loader: Loader = Loader { seen: [], buffer: "", paths: [], starts: [], lengths: [],
-            package: package, std_roots: std_roots };
+            package: package, std_roots: std_roots, root_text: root_text, root_given: root_given };
     let done: Int = loader.load(root);
     let mutable i: Int = 0;
     let mutable noted: Int = 0;

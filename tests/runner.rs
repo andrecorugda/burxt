@@ -11108,15 +11108,12 @@ fn the_burxt_compiler_builds_and_runs_a_program_and_itself() {
         rust_says, burxt_says
     );
     assert_eq!(burxt_says.1, "-: no errors", "`check -` should name the source `-`");
-    // Neither may resolve `use` from stdin — there is no directory to resolve against, and the
-    // Rust build treats a `use` line piped in as a syntax error. Checked because making the
-    // Burxt one MORE capable here would be a divergence, which under the parity gate is a
-    // defect and not a feature.
-    assert!(
-        !piped(&bxc, "use \"lib/option.bx\";\nprint(1);\n").0
-            && !piped(Path::new(env!("CARGO_BIN_EXE_burxt")), "use \"lib/option.bx\";\nprint(1);\n").0,
-        "one of the two compilers resolved `use` from stdin and the other did not"
-    );
+    // An assertion stood here that NEITHER compiler resolves `use` from stdin, on the reasoning
+    // that the two agreed. They agreed on a defect: every piped program with an import was a
+    // syntax error on line 1, which is what an editor and a playground send. Stdin now resolves
+    // `use` as a file named `-` in the current directory, in both, and
+    // `check_from_stdin_resolves_use_like_a_file_named_dash_in_the_current_directory` holds the
+    // content of that answer as well as the agreement.
     // And nothing was left behind by reading stdin.
     assert!(
         !scratch.join("burxt-stdin.bx").exists(),
@@ -11158,6 +11155,178 @@ fn the_burxt_compiler_builds_and_runs_a_program_and_itself() {
         report
     );
 
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// **`check -` resolves `use` exactly as a file named `-` in the current directory would.**
+///
+/// `check -` is what an editor's check-on-type and a web playground use: the buffer has not been
+/// saved, so it arrives on stdin. Until this test, both compilers handed the piped text straight to
+/// the parser, skipping the module pre-pass — so `use "std/string.bx";` reached the parser and
+/// EVERY program with an import was reported as `expected `=`, `+=`, `-=` or `*=`, found a string
+/// literal` on line 1, column 5. The Burxt build also hardcoded the caret shape, so `--json` was
+/// ignored on stdin, and any real error crashed it with `cannot open file for reading` while it
+/// reopened `-` to render the caret block. The two compilers "agreed" that stdin could not import,
+/// and a test asserted that agreement — which is how the wrong answer held: an agreement check
+/// cannot see two compilers that are identically wrong.
+///
+/// So this asserts the CONTENT, not just the agreement: the bogus parse error is absent, and a
+/// planted error two lines below the import is reported at its exact place in the piped text, in
+/// the file `-`, by both, in both shapes. Messages are compared per compiler rather than to each
+/// other, because the two word many diagnostics differently by design; the position, the file,
+/// the stream and the exit status are the shared result.
+#[test]
+fn check_from_stdin_resolves_use_like_a_file_named_dash_in_the_current_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let llc = llc_path();
+    if !llc.as_path().exists() {
+        eprintln!("skipping: {} is not installed", llc.display());
+        return;
+    }
+    let scratch = scratch_dir("check-stdin-use");
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+
+    let bxc = scratch.join("bxc");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&bxc)
+        .output()
+        .expect("burxt");
+    assert!(
+        built.status.success(),
+        "the Burxt compiler did not build:\n{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let rust = PathBuf::from(env!("CARGO_BIN_EXE_burxt"));
+
+    // A RELATIVE import must resolve against the current directory, so the scratch directory holds
+    // one — with an error of its own, which must be reported in THAT file, not in `-`.
+    fs::write(scratch.join("helper.bx"), "function helper() -> Int {\n    return missing;\n}\n").unwrap();
+
+    // (success, stdout, stderr) of `check - [extra]` run in the scratch directory.
+    let piped = |exe: &Path, program: &str, extra: &[&str]| -> (Option<i32>, String, String) {
+        let mut child = Command::new(exe)
+            .arg("check")
+            .arg("-")
+            .args(extra)
+            .current_dir(&scratch)
+            // The standard library the way a consumer reaches it. Without this neither compiler
+            // built in `target/` has a library, and `std/` would be refused for a reason that has
+            // nothing to do with stdin.
+            .env("BURXT_LIB", root.join("lib"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("check -");
+        {
+            use std::io::Write;
+            child.stdin.as_mut().unwrap().write_all(program.as_bytes()).unwrap();
+        }
+        let out = child.wait_with_output().expect("check -");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).trim().to_string(),
+            String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        )
+    };
+    let field = |json: &str, key: &str| -> String {
+        let needle = format!("\"{}\":", key);
+        let at = json.find(&needle).unwrap_or_else(|| panic!("no {} in {}", key, json)) + needle.len();
+        let rest = &json[at..];
+        if let Some(quoted) = rest.strip_prefix('"') {
+            quoted[..quoted.find('"').unwrap()].to_string()
+        } else {
+            rest[..rest.find(|c: char| c == ',' || c == '}').unwrap()].to_string()
+        }
+    };
+    let bogus = "found a string literal";
+
+    // 1. A correct program with a `std/` import: no errors, in both shapes, from both. Under
+    //    `--json` "no errors" is NO LINES, on either stream — the Burxt build used to print the
+    //    caret shape's status line there too.
+    let clean = "use \"std/string.bx\";\nprint(string_trim(\"  hi \"));\n";
+    for exe in [&rust, &bxc] {
+        for (extra, said) in [(&[][..], "-: no errors"), (&["--json"][..], "")] {
+            let (code, out, err) = piped(exe, clean, extra);
+            assert_eq!(
+                (code, out.as_str(), err.as_str()),
+                (Some(0), "", said),
+                "`check - {}` by {} refused a correct program that imports std/string.bx",
+                extra.join(" "),
+                exe.display()
+            );
+        }
+    }
+
+    // 2. The same import with a real error two lines down. The answer is THAT error at line 3,
+    //    column 7 of the piped text — not an offset into the buffer with the library prepended,
+    //    and not the bogus syntax error on line 1.
+    let planted = "use \"std/string.bx\";\nprint(string_trim(\"  hi \"));\nprint(nope);\n";
+    let mut positions: Vec<Vec<String>> = Vec::new();
+    for (exe, message) in [(&rust, "unknown variable: nope"), (&bxc, "unknown name")] {
+        let (code, json, err) = piped(exe, planted, &["--json"]);
+        assert_eq!(code, Some(1), "{} exited {:?} on a program with an error: {} {}", exe.display(), code, json, err);
+        assert!(!json.contains(bogus) && !err.contains(bogus), "{} parsed the `use` line: {}", exe.display(), json);
+        assert!(json.starts_with('{') && !json.contains('\n'), "{} gave no single JSON line on stdout: {:?} / {:?}", exe.display(), json, err);
+        assert_eq!(field(&json, "file"), "-", "{}: {}", exe.display(), json);
+        assert_eq!(field(&json, "message"), message, "{}: {}", exe.display(), json);
+        let here: Vec<String> = ["line", "column", "endLine", "endColumn", "byteStart", "byteEnd"]
+            .iter()
+            .map(|k| field(&json, k))
+            .collect();
+        assert_eq!(here, ["3", "7", "3", "11", "56", "60"], "{} put the error in the wrong place: {}", exe.display(), json);
+        positions.push(here);
+
+        // The caret shape names `-` at the same place and echoes the line from the piped text.
+        let (code, out, err) = piped(exe, planted, &[]);
+        assert_eq!(code, Some(1), "{}: {} {}", exe.display(), out, err);
+        assert!(
+            err.contains(" --> -:3:7") && err.contains("3 | print(nope);") && !err.contains(bogus),
+            "{} rendered the caret block wrongly:\n{}",
+            exe.display(),
+            err
+        );
+    }
+    assert_eq!(positions[0], positions[1], "the two compilers placed the planted error differently");
+
+    // 3. A relative import resolves against the CURRENT DIRECTORY, and an error inside it names
+    //    that file with that file's own line, exactly as for `check main.bx`.
+    let relative = "use \"helper.bx\";\nprint(helper());\n";
+    let mut answers: Vec<(Option<i32>, Vec<String>)> = Vec::new();
+    for exe in [&rust, &bxc] {
+        let (code, json, err) = piped(exe, relative, &["--json"]);
+        assert!(!json.contains(bogus), "{} parsed the `use` line: {}", exe.display(), json);
+        assert!(json.starts_with('{'), "{} gave no JSON: {:?} / {:?}", exe.display(), json, err);
+        let here: Vec<String> = ["file", "line", "column"].iter().map(|k| field(&json, k)).collect();
+        assert_eq!(here, ["helper.bx", "2", "12"], "{}: {}", exe.display(), json);
+        answers.push((code, here));
+    }
+    assert_eq!(answers[0], answers[1], "the two compilers disagree about an error in an imported file");
+
+    // 4. An import that names nothing is refused by both, rather than resolved somewhere else.
+    for exe in [&rust, &bxc] {
+        let (code, out, err) = piped(exe, "use \"std/no_such_module.bx\";\nprint(1);\n", &[]);
+        assert!(
+            code != Some(0) && format!("{}{}", out, err).contains("the standard library has no `no_such_module.bx`"),
+            "{} did not refuse a missing std module from stdin: {:?} {} {}",
+            exe.display(),
+            code,
+            out,
+            err
+        );
+    }
+
+    // Nothing was written into the current directory to make any of this work.
+    let mut left: Vec<String> = fs::read_dir(&scratch)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["bxc", "helper.bx"], "`check -` left files behind in the current directory");
     let _ = fs::remove_dir_all(&scratch);
 }
 

@@ -237,7 +237,10 @@ function llc_command() -> String touches input {
 //
 // It reads `problem_start` rather than being told the span, so a caller cannot describe one problem
 // while the checker recorded another.
-function report_problem(mutable unit: Unit, src: String, path: String, shape: Int) -> Int touches files, input {
+//
+// `root_text`/`root_given` are the piped program's bytes for `check -`, whose root is not on disk.
+function report_problem(mutable unit: Unit, src: String, path: String, shape: Int,
+        root_text: String, root_given: Bool) -> Int touches files, input {
     if shape == 0 || unit.problem_start < 0 {
         return 0;
     }
@@ -249,10 +252,16 @@ function report_problem(mutable unit: Unit, src: String, path: String, shape: In
     // So the file is looked up and the offset rebased, exactly as stage-0's `locate_file` does — and
     // the SOURCE handed to the renderer is that file's own text, because a caret block has to echo
     // the line the reader can open.
-    let named: String = file_at_offset(path, unit.problem_start, std_roots());
-    let start: Int = offset_within_file(path, unit.problem_start, std_roots());
+    let named: String = file_at_offset(path, unit.problem_start, std_roots(), root_text, root_given);
+    let start: Int = offset_within_file(path, unit.problem_start, std_roots(), root_text, root_given);
     let stop: Int = start + unit.problem_length;
-    let shown: String = read_file(named);
+    // The piped root is echoed from the text that was piped: there is no file `-` to reopen.
+    let mutable shown: String = "";
+    if root_given && named == path {
+        shown = root_text;
+    } else {
+        shown = read_file(named);
+    }
     if shape == 2 {
         print(diag_json(named, shown, start, stop, unit.problem_message));
         return 1;
@@ -392,22 +401,23 @@ function drive(path: String, out_ll: String, loud: Int) -> Int touches files, in
     return drive_source(load_program(path, std_roots()), path, out_ll, loud);
 }
 
-// Given the TEXT, which is what `check -` has: there is no file, so there is nothing to
-// resolve `use` against.
+// Given the loaded TEXT. `drive` above is the only caller with a path on disk.
 //
-// **That matches the Rust build exactly, and I checked rather than assumed.** `burxt check -`
-// in Rust bypasses the module pre-pass entirely — `use "lib/option.bx"` piped into it is a
-// SYNTAX ERROR, not a resolved import. So this split is not a shortcut; resolving `use` here
-// would make the Burxt compiler MORE capable than the Rust one and therefore divergent, which
-// under the parity gate is a defect rather than a feature. If stdin should resolve imports, it
-// should start doing so in both compilers in the same version, against a directory someone
-// chose on purpose.
+// **`check -` used to come through here with its raw text, and that was the defect.** The piped
+// program skipped the module pre-pass in BOTH compilers, so `use "std/string.bx";` reached the
+// parser and every program with an import was reported as a syntax error on line 1 — the
+// "imports never reach the parser" rule, broken by the one caller that bypassed the loader. An
+// earlier comment here called that parity and argued that resolving `use` from stdin should
+// happen in both compilers in the same version. It now has: the piped program is loaded as a file
+// named `-` in the current directory (`load_program_from`, beside `load_program` in each), and
+// `check_from_stdin_resolves_use_like_a_file_named_dash_in_the_current_directory` holds both to the
+// same answer, and to its content.
 //
-// It also removes a temp file the first version wrote into the current directory — which
-// `the_repository_root_holds_only_what_belongs_there` would have failed on the first time
-// anyone ran `check -` from the repository root.
+// The piped text is never written to a temporary file — the first version did, into the current
+// directory, which `the_repository_root_holds_only_what_belongs_there` would have failed on the
+// first time anyone ran `check -` from the repository root.
 function drive_source(src: String, path: String, out_ll: String, loud: Int) -> Int touches files, input {
-    return drive_reporting(src, path, out_ll, loud, 0);
+    return drive_reporting(src, path, out_ll, loud, 0, "", false);
 }
 
 // The same pipeline, with a choice of how a problem is REPORTED.
@@ -420,8 +430,11 @@ function drive_source(src: String, path: String, out_ll: String, loud: Int) -> I
 //
 // The renderers are `diag.bx`'s, already held byte-for-byte against `diag.rs` since v0.0.222,
 // LSP positions included. So this function chooses; it does not format.
+//
+// `root_text`/`root_given`: the root file's bytes when they are not on disk under `path` — only
+// `check -`. Every reload of the program (the package ranges, the source map) needs them too.
 function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
-        shape: Int) -> Int touches files, input {
+        shape: Int, root_text: String, root_given: Bool) -> Int touches files, input {
     let mutable unit: Unit = Unit { pending_public: 0, package_names: [], package_starts: [], package_ends: [], private_names: [], private_owners: [], tokens: [], keywords: [], nodes: [], children: [], nested_children: [], items: [], bindings: [], consts: [], functions: [], stack: [], methods: [], types: [], params_in_scope: [], generics: [], type_parameters: [], type_param_bounds: [], pending_bounds: [], current_generic: 0 - 1, current_method: 0 - 1, probing: 0, probe_changes: 0, grow_parameters: [], grow_self: [], relay_parameters: [], relay_self: [], relay_method_parameters: [], relay_aliases: [], relay_ceiling: 0, type_bindings: [], measure_clause: 0 - 1, measure_slot: 0, measure_parameters: 0 - 1, measure_owner: "", old_nodes: [], old_slots: [], ensures_start: 0, ensures_count: 0, ensures_owner: "", bracket_clauses: [], clause_subjects: [], it_token: 0 - 1, it_is_result: 0, used_it: 0, it_seen: 0, result_type_node: 0 - 1, result_slot: 0 - 1, returns_node: 0 - 1, walked_types: [], type_binding_floor: 0, binding_floor: 0, allowed_effects: 63, effects_owner: "", function_buckets: [], function_chain: [], instances: [], instance_arguments: [], impls: [], impl_traits: [], typed: [], region_depth: 0, region_token: 0 - 1, in_caller_region: 0, in_pure: 0, loop_depth: 0, in_contract: 0, in_ensures: 0, current_function: -1, chunks: [], pending: "", globals: "", global_chunks: [], sret: "", sret_cells: 0, function_entry: "", body_chunks: [], body_pending: "", next_register: 0, next_slot: 0, next_label: 0, slots: [], strings: [], declared: [], loop_condition_labels: [], loop_end_labels: [], region_marks: [], loop_region_depths: [], block_release: [], placing: 0, rel_frames: [], rel_names: [], in_function: 0, depth: 0, param_depth: 0 - 1, problems: 0, diagnose: 0, problem_start: 0 - 1, problem_length: 0, problem_message: "", position: 0, token_end: 0, no_record_literal: 0, in_extern_signature: 0, range_bounds: 0, in_multiply: 0, print_to_stderr: 0, int_type_node: 0 - 1, errors: 0, type_of_calls: 0, find_binding_calls: 0, find_function_calls: 0, show_type_calls: 0, expr_allocates_calls: 0, type_at_calls: 0 };
     if shape > 0 {
         unit.diagnose = 1;
@@ -429,7 +442,7 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
     let installed: Int = unit.install_keywords();
     // C2. Which bytes of the buffer belong to which dependency, so `public` can be enforced at the
     // point of USE. Costs one extra load of the program's files; see `note_package_ranges`.
-    let ranged: Int = unit.note_package_ranges(path, std_roots());
+    let ranged: Int = unit.note_package_ranges(path, std_roots(), root_text, root_given);
     let total: Int = unit.run(src);
 
     if loud == 1 {
@@ -443,7 +456,7 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         let shown: Int = unit.report(src, 8);
     }
     if unit.errors > 0 && loud == 0 {
-        let told: Int = report_problem(unit, src, path, shape);
+        let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
         return unit.errors;
     }
 
@@ -463,7 +476,7 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         print("  parse errors: " + to_string(unit.errors));
     }
     if unit.errors > 0 {
-        let told: Int = report_problem(unit, src, path, shape);
+        let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
         return unit.errors;
     }
 
@@ -481,7 +494,7 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
                 + " functions");
     }
     if problems > 0 {
-        let told: Int = report_problem(unit, src, path, shape);
+        let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
         return problems;
     }
     if len(out_ll) == 0 {
@@ -655,10 +668,21 @@ if command == "check" {
     //
     // Reachable because `getchar` is, which was the correction of v0.0.218 — this row was
     // called BLOCKED on the reasoning that Burxt has no stdin, and `external function
-    // getchar()` had been sitting in `lib/os.bx` the whole time. Writing the bytes to a
-    // temporary file and compiling that is the honest shape: `load_program` resolves `use`
-    // against a DIRECTORY, so a program read from a pipe has to be given one to resolve
-    // against, and the current directory is the only defensible choice.
+    // getchar()` had been sitting in `lib/os.bx` the whole time.
+    //
+    // `--json` anywhere after the file, because that is where the Rust build accepts it — and
+    // read BEFORE the stdin branch, which used to hardcode the caret shape and ignore it.
+    let mutable shape: Int = 1;
+    let mutable a: Int = 3;
+    while a < argument_count() {
+        if argument(a) == "--json" {
+            shape = 2;
+        }
+        a += 1;
+    }
+    // A program read from a pipe is loaded as a file named `-` in the CURRENT DIRECTORY: its
+    // `use` lines resolve against the cwd, `std/` through the usual roots, packages through the
+    // manifest found from there. Nothing is written to disk; the loader is handed the text.
     if argument(2) == "-" {
         let mutable text: String = "";
         let mutable b: Int = getchar();
@@ -669,25 +693,24 @@ if command == "check" {
         // Named `-`, because that is what the Rust build calls it in every message it prints,
         // and a diagnostic that names the file differently in the two compilers is a diagnostic
         // a tool cannot rely on.
-        let piped: Int = drive_reporting(text, "-", "", 0, 1);
+        let loaded: String = load_program_from("-", text, true, std_roots());
+        let piped: Int = drive_reporting(loaded, "-", "", 0, shape, text, true);
         if piped == 0 {
-            print_error("-: no errors");
+            if shape == 1 {
+                print_error("-: no errors");
+            }
             exit(0);
         }
         exit(1);
     }
-    // `--json` anywhere after the file, because that is where the Rust build accepts it.
-    let mutable shape: Int = 1;
-    let mutable a: Int = 3;
-    while a < argument_count() {
-        if argument(a) == "--json" {
-            shape = 2;
-        }
-        a += 1;
-    }
-    let problems: Int = drive_reporting(load_program(argument(2), std_roots()), argument(2), "", 0, shape);
+    let problems: Int = drive_reporting(load_program(argument(2), std_roots()), argument(2), "", 0, shape,
+            "", false);
     if problems == 0 {
-        print_error(argument(2) + ": no errors");
+        // Silent under `--json`, as the Rust build is: a JSON reader is told "no problems" by
+        // there being no lines, and a status line on the other stream is noise it has to ignore.
+        if shape == 1 {
+            print_error(argument(2) + ": no errors");
+        }
         exit(0);
     }
     exit(1);
