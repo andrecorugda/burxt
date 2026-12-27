@@ -102,6 +102,16 @@ jobs:
             [ "$got" = "59.97" ] || { echo "$arch answered '$got', wanted 59.97" >&2; exit 1; }
           done
 
+      # Says whether the Docker Hub secrets are set, never what they hold: an empty secret is
+      # indistinguishable from a missing one here, and both would skip Docker Hub without a word.
+      - name: Report where the images would go
+        run: |
+          if [ "$DOCKERHUB" = "true" ]; then
+            echo "::notice::Docker Hub secrets are present: images go to ghcr.io and Docker Hub."
+          else
+            echo "::warning::DOCKERHUB_USERNAME or DOCKERHUB_TOKEN is missing or empty: images go to ghcr.io only."
+          fi
+
       - name: Not publishing
         if: env.PUBLISH != 'true'
         run: echo "::notice::Built and ran both images. Set the repository variable PUBLISH_IMAGES=true to publish them."

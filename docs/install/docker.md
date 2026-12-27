@@ -113,6 +113,10 @@ As of 1.10.0, what had been published was `ghcr.io/andrecorugda/burxt` alone, ta
 first release published from `docker/`; until the two-stage example can pull them, build the images
 yourself as above.
 
+Releases from `docker/` go to two registries under the same tags: GitHub's, as
+`ghcr.io/andrecorugda/burxt` and `ghcr.io/andrecorugda/burxt-runtime`, and Docker Hub, as
+`andrecorugda2023/burxt` and `andrecorugda2023/burxt-runtime`. The same image is behind both names.
+
 ## Editor support
 
 The [VS Code extension](./#editor-support) runs a compiler where the editor's files are. A compiler
