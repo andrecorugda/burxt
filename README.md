@@ -78,9 +78,25 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.8.3
+## Status — 1.9.0
 
-**Released.** 1.8.3 fixes one thing a multi-file program found. (1.8.2 was tagged with the same fix and
+**Released.** 1.9.0 adds Black Hole, Burxt's own compressor, and makes WebAssembly multiply at full
+speed.
+
+- **`std/blackhole.bx`** writes and reads `.bh` files: lossless, a recipe rather than code, and every
+  limit checked before a byte is unpacked, so a hostile file is refused by name rather than decoded.
+  On comet's 1,043,949-byte page module, measured 2026-12-27: gzip -9 253,852 bytes, zstd -22
+  185,936, **Black Hole fast 162,218**, xz -9e 159,572, **Black Hole dense 157,755**. The decoder
+  compiles to 61,902 bytes of WebAssembly. `spec/N10-BLACKHOLE.md` §14 has the numbers and the one
+  goal missed (fast mode decodes in 30 ms natively against xz's 9 ms). `std/deflate.bx` also gains
+  `deflate_dense_into`, standard DEFLATE 3.4% smaller than gzip -9.
+- **WebAssembly no longer calls the host for every multiplication.** An overflow-checked product on
+  a 32-bit target went through `__multi3`, which a browser implements with BigInts; the Black Hole
+  decoder took 3.9 s in wasm against 89 ms natively. When both operands fit in 32 bits the product
+  is now one plain multiply, and only wider operands take the checked path. Existing star and
+  BMX pages get faster by rebuilding.
+
+1.8.3 fixed one thing a multi-file program found. (1.8.2 was tagged with the same fix and
 never released: its new test imported the standard library, which the suite's own runner does not
 provide, so the release stopped at the gate as it should.)
 
