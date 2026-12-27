@@ -106,8 +106,12 @@ sh scripts/install.sh \
 compiler itself from source is the only step that needs Rust and LLVM 18; the
 [install page]({{ site.baseurl }}/install/) covers both.
 
-Nothing to install at all? [Open the repository in a Codespace](https://codespaces.new/andrecorugda/burxt?quickstart=1)
-— it builds itself on first start, extension included.
+Nothing to install at all? [Try it in your browser at play.burxt-lang.org](https://play.burxt-lang.org):
+write a program and run it, with the compiler checking as you type. The playground is itself Burxt,
+its page built with [star-burxt](https://github.com/andrecorugda/star-burxt), Burxt's front-end
+framework. For the whole repository and the editor extension,
+[open it in a Codespace](https://codespaces.new/andrecorugda/burxt?quickstart=1) — it builds itself
+on first start, extension included.
 
 ## In code
 {: #in-code}

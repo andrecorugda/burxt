@@ -37,11 +37,24 @@ no_roam: true
 promise, even when every test is green.</p>
 
 <div class="cta">
-  <a class="btn fire" href="#play">Play: catch the agent</a>
+  <a class="btn fire" href="https://play.burxt-lang.org">Try it in your browser</a>
+  <a class="btn ghost light" href="#play">Play: catch the agent</a>
   <a class="btn ghost light" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
 </div>
 
 <p class="hero-note">Free and open source · native binaries · readable if you know PHP, C# or TypeScript</p>
+
+<p class="hero-note">The playground at play.burxt-lang.org is itself written in Burxt: its page is
+built with <a href="https://github.com/andrecorugda/star-burxt">star-burxt</a>, Burxt's front-end
+framework, and its server is a Burxt program.</p>
+
+<a class="shot" href="https://play.burxt-lang.org" aria-label="Open the playground">
+  <div class="shot-window">
+    <div class="shot-bar" aria-hidden="true"><i></i><i></i><i></i><span>play.burxt-lang.org</span></div>
+    <img src="{{ site.baseurl }}/assets/playground.webp" width="1600" height="950" loading="eager"
+         alt="The Burxt playground running a program: 19.99 times 3 prints 59.97 exactly, tax 4.95, total 64.92, with the compiler reporting no problems">
+  </div>
+</a>
 
 </div>
 
@@ -335,8 +348,9 @@ increment
       <li><span>3</span><div><strong>Break a rule on purpose</strong><p>See the compiler's message. Each one names the rule and shows the fix.</p><a href="{{ site.baseurl }}/refused/">What it refuses →</a></div></li>
     </ol>
     <div class="cta">
-      <a class="btn" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
-      <a class="btn ghost" href="https://codespaces.new/andrecorugda/burxt?quickstart=1">Try it in a browser (GitHub Codespaces)</a>
+      <a class="btn ghost" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
+      <a class="btn" href="https://play.burxt-lang.org">Try it in your browser</a>
+      <a class="btn ghost" href="https://codespaces.new/andrecorugda/burxt?quickstart=1">Open it in GitHub Codespaces</a>
     </div>
   </div>
 </section>

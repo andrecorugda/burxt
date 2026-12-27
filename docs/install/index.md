@@ -133,6 +133,10 @@ There is no runtime to install, no VM to start, and nothing to keep in step with
 
 ## Without installing anything
 
+[play.burxt-lang.org](https://play.burxt-lang.org) runs Burxt, BMX and star programs in your browser,
+with the compiler checking as you type. It is built with Burxt itself: a
+[star-burxt](https://github.com/andrecorugda/star-burxt) page served by a Burxt program.
+
 [Open it in a Codespace](https://codespaces.new/andrecorugda/burxt?quickstart=1) — a browser, the
 real compiler, and the editor extension with live diagnostics on real code.
 
