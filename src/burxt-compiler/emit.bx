@@ -5712,9 +5712,31 @@ function round_helper(mode: String) -> String {
             + "  ret i128 %answer\n\}\n\n";
 }
 
+// **A product of two 32-bit values cannot overflow 64 bits, so `mul` takes it plainly** and only
+// a wider pair reaches the intrinsic. `llvm.smul.with.overflow.i64` needs a 128-bit product, which a
+// 32-bit target (wasm32, ARM32) gets by calling `__multi3` — in a browser, a host function taking
+// BigInts — so Black Hole's range decoder ran 40 times slower in wasm than natively (measured
+// 2026-12-27: 3.9 s against 89 ms). The test is the same on every target, so the IR stays
+// target-independent. The Rust compiler's `checked_fn` makes the same split.
 function overflow_helper(name: String, intrinsic: String) -> String {
+    let mutable small: String = "";
+    if name == "mul" {
+        small = "  %alo = trunc i64 %a to i32\n"
+            + "  %aback = sext i32 %alo to i64\n"
+            + "  %afits = icmp eq i64 %aback, %a\n"
+            + "  %blo = trunc i64 %b to i32\n"
+            + "  %bback = sext i32 %blo to i64\n"
+            + "  %bfits = icmp eq i64 %bback, %b\n"
+            + "  %bothfit = and i1 %afits, %bfits\n"
+            + "  br i1 %bothfit, label %small, label %wide\n"
+            + "small:\n"
+            + "  %product = mul nsw i64 %a, %b\n"
+            + "  ret i64 %product\n"
+            + "wide:\n";
+    }
     return "define i64 @burxt.checked." + name + "(i64 %a, i64 %b) \{\n"
             + "entry:\n"
+            + small
             + "  %r = call \{i64, i1\} @llvm." + intrinsic + ".with.overflow.i64(i64 %a, i64 %b)\n"
             + "  %v = extractvalue \{i64, i1\} %r, 0\n"
             + "  %o = extractvalue \{i64, i1\} %r, 1\n"

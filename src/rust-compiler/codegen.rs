@@ -4980,6 +4980,39 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.position_at_end(entry);
         let a = f.get_nth_param(0).unwrap().into();
         let b = f.get_nth_param(1).unwrap().into();
+        // **A product of two 32-bit values cannot overflow 64 bits, so it is multiplied plainly.**
+        // `llvm.smul.with.overflow.i64` needs a 128-bit product to answer, and on a 32-bit target
+        // (wasm32, ARM32) LLVM gets one by calling `__multi3` — in a browser, a host function taking
+        // BigInts. A range coder multiplies on every bit, so Black Hole's decoder ran 40 times slower
+        // in wasm than natively (measured 2026-12-27: 3.9 s against 89 ms). Two compares route the
+        // common case to one `mul`, on every target alike, which keeps the IR target-independent.
+        if op == BinOp::Mul {
+            let fast_bb = self.ctx.append_basic_block(f, "small");
+            let slow_bb = self.ctx.append_basic_block(f, "wide");
+            let i32t = self.ctx.i32_type();
+            let av = f.get_nth_param(0).unwrap().into_int_value();
+            let bv = f.get_nth_param(1).unwrap().into_int_value();
+            let a_lo = self.builder.build_int_truncate(av, i32t, "a_lo").map_err(err)?;
+            let a_back = self.builder.build_int_s_extend(a_lo, i64t, "a_back").map_err(err)?;
+            let a_fits = self
+                .builder
+                .build_int_compare(inkwell::IntPredicate::EQ, a_back, av, "a_fits")
+                .map_err(err)?;
+            let b_lo = self.builder.build_int_truncate(bv, i32t, "b_lo").map_err(err)?;
+            let b_back = self.builder.build_int_s_extend(b_lo, i64t, "b_back").map_err(err)?;
+            let b_fits = self
+                .builder
+                .build_int_compare(inkwell::IntPredicate::EQ, b_back, bv, "b_fits")
+                .map_err(err)?;
+            let both = self.builder.build_and(a_fits, b_fits, "both_fit").map_err(err)?;
+            self.builder
+                .build_conditional_branch(both, fast_bb, slow_bb)
+                .map_err(err)?;
+            self.builder.position_at_end(fast_bb);
+            let product = self.builder.build_int_nsw_mul(av, bv, "product").map_err(err)?;
+            self.builder.build_return(Some(&product)).map_err(err)?;
+            self.builder.position_at_end(slow_bb);
+        }
         let call = self
             .builder
             .build_call(intr_fn, &[a, b], "op")

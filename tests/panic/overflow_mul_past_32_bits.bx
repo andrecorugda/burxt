@@ -1,0 +1,4 @@
+// Both operands are wider than 32 bits, so the product takes the checked path, and 3,037,000,500
+// squared is past the largest Int. The fast path for small operands must not have swallowed this.
+let a: Int = 3037000500;
+print(a * a);

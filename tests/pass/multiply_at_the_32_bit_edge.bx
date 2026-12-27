@@ -1,0 +1,14 @@
+// Products at the edge of the fast path the compilers take when both operands fit in 32 bits, and
+// just past it. Each is exact; none overflows 64 bits. A fast path that misjudged "fits" would wrap
+// one of these silently, and that is the failure this file exists to catch.
+let top: Int = 2147483647;
+let bottom: Int = 0 - 2147483648;
+print(top * top);
+print(bottom * bottom);
+print(bottom * top);
+print(46341 * 46341);
+let just_over: Int = 2147483648;
+print(just_over * top);
+let widest: Int = 3037000499;
+print(widest * widest);
+print((0 - widest) * widest);
