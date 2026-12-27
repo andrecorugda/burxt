@@ -334,3 +334,28 @@ costs 0.4. Closing it needs a way to allocate an array of known length, a langua
 **The input ablation** (dense mode, each input's weight forced to zero in encoder and decoder):
 without the byte at the last copy distance +3,645 bytes; order 0 +1,654; order 1 +843; order 2
 +708; order 3 +207. All five stay.
+
+## 16. Fast mode below xz: two composite edges in the parser (2026-12-27)
+
+The parser is a shortest path over byte positions (a DAG, so one forward pass is optimal and
+Dijkstra's queue is unnecessary), but its edge costs depend on the path: a copy at one of the
+four recent distances is cheap, and which distances are recent depends on how a position was
+reached. Keeping one best label per position — the state and the four distances of the cheapest
+path — is LZMA's approximation, and it cannot see a path whose middle position was reached more
+cheaply some other way. Two composite edges, priced as exactly the three instructions they write,
+recover the paths that matter most, as xz's parser does:
+
+- **copy, one literal, copy at the same distance** (`BH_MATCH_LIT_REP0`), from each candidate's
+  longest copy;
+- **repeat at one of the four distances, one literal, that distance again** (`BH_REP_LIT_REP0`).
+
+Encoder only: the decoder and the format are unchanged, so every file written before still opens.
+On comet's 921,461-byte page module:
+
+| | before | with the edges | xz -9e |
+|---|---|---|---|
+| Black Hole, fast | 155,110 | **151,001** | 152,024 |
+| Black Hole, dense | 149,879 | **146,869** | |
+
+Fast mode, LZMA's own coding model, is now smaller than xz -9e; dense is 3.4% smaller. Packing
+takes 3.0 s (fast) and 3.8 s (dense).

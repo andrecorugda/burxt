@@ -508,6 +508,14 @@ const BH_SHORT_REP: Int = 3;    // one byte at the last distance
 const BH_REP1: Int = 4;         // a copy at the second-last distance
 const BH_REP2: Int = 5;
 const BH_REP3: Int = 6;
+// Parser only, never in a stream: a copy, one literal, then a copy at the same distance again —
+// written out as those three. A search that keeps one best path per position cannot find it, because
+// the cheapest way to reach the literal may have forgotten the distance; xz's parser adds the same
+// edge for the same reason.
+const BH_MATCH_LIT_REP0: Int = 7;
+// The same from a repeat: a copy at one of the four recent distances, one literal, then that
+// distance again. `o_dist` holds which of the four (0..3).
+const BH_REP_LIT_REP0: Int = 8;
 
 
 // The writer's whole state: the range coder, and the model's memory of the instructions so far.
@@ -1039,6 +1047,18 @@ pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int {
 const BH_CHUNK: Int = 2048;
 const BH_NEVER: Int = 1000000000000;
 
+// What one literal at `pos` costs, the is-a-literal flag included, in the state and with the last
+// distance a path would have there.
+pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [Int], pos: Int, state: Int, rep0: Int,
+        ps: Int, cfg: BhConfig) -> Int {
+    let flag: Int = bh_price(prices, p[BH_IS_MATCH + state * 16 + ps], 0);
+    if cfg.literal_model == 1 {
+        return flag + bh_mixed_literal_price(prices, q, tables.stretch, tables.points,
+                bh_lit_context(data, pos, rep0, state, cfg.order2_bits), data[pos], cfg.order2_bits);
+    }
+    return flag + bh_literal_price(prices, p, data, pos, state, rep0, cfg.lc, cfg.lp);
+}
+
 function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
     let n: Int = len(data);
     let tables: BhTables = bh_tables();
@@ -1067,8 +1087,10 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
     let mutable o_r1: [Int] = [];
     let mutable o_r2: [Int] = [];
     let mutable o_r3: [Int] = [];
+    let mutable o_tail: [Int] = [];     // a composite edge's second copy length
     let mutable z: Int = 0;
     while z <= BH_CHUNK {
+        push(o_tail, 0);
         push(o_price, 0); push(o_from, 0); push(o_kind, 0); push(o_len, 0); push(o_dist, 0);
         push(o_state, 0); push(o_r0, 0); push(o_r1, 0); push(o_r2, 0); push(o_r3, 0);
         z += 1;
@@ -1113,6 +1135,19 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
                 } else if kind == BH_MATCH {
                     o_state[i] = bh_after_match(st);
                     o_r0[i] = o_dist[i]; o_r1[i] = a; o_r2[i] = b; o_r3[i] = c;
+                } else if kind == BH_MATCH_LIT_REP0 {
+                    o_state[i] = bh_after_rep(bh_after_literal(bh_after_match(st)));
+                    o_r0[i] = o_dist[i]; o_r1[i] = a; o_r2[i] = b; o_r3[i] = c;
+                } else if kind == BH_REP_LIT_REP0 {
+                    o_state[i] = bh_after_rep(bh_after_literal(bh_after_rep(st)));
+                    let which: Int = o_dist[i];
+                    if which == 1 {
+                        o_r0[i] = b; o_r1[i] = a;
+                    } else if which == 2 {
+                        o_r0[i] = c; o_r1[i] = a; o_r2[i] = b;
+                    } else if which == 3 {
+                        o_r0[i] = d; o_r1[i] = a; o_r2[i] = b; o_r3[i] = c;
+                    }
                 } else {
                     o_state[i] = bh_after_rep(st);
                     if kind == BH_REP1 {
@@ -1213,6 +1248,31 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
                         }
                         l += 1;
                     }
+                    // The composite edge from the longest repeat at this distance.
+                    if i + top + 1 + BH_MIN_MATCH <= end {
+                        let dist: Int = reps[r];
+                        let after: Int = cur + top;
+                        let st1: Int = bh_after_rep(st);
+                        let ps1: Int = bit_and(after, pb_mask);
+                        let mid: Int = bh_literal_cost(prices, p, q, tables, data, after, st1, dist, ps1, cfg);
+                        let pos2: Int = after + 1;
+                        let mutable room2: Int = end - (i + top + 1);
+                        if room2 > BH_MAX_MATCH { room2 = BH_MAX_MATCH; }
+                        let l2: Int = bh_match_length(data, pos2, dist, room2);
+                        if l2 >= BH_MIN_MATCH {
+                            let st2: Int = bh_after_literal(st1);
+                            let ps2: Int = bit_and(pos2, pb_mask);
+                            let whole: Int = which + t.rep_length[ps * 274 + top] + mid
+                                    + bh_price(prices, p[BH_IS_MATCH + st2 * 16 + ps2], 1) + bh_price(prices, p[BH_IS_REP + st2], 1)
+                                    + bh_price(prices, p[BH_IS_REP_G0 + st2], 0) + bh_price(prices, p[BH_IS_REP0_LONG + st2 * 16 + ps2], 1)
+                                    + t.rep_length[ps2 * 274 + l2];
+                            let target: Int = i + top + 1 + l2;
+                            if whole < o_price[target] {
+                                o_price[target] = whole; o_from[target] = i; o_kind[target] = BH_REP_LIT_REP0;
+                                o_len[target] = top; o_dist[target] = r; o_tail[target] = l2;
+                            }
+                        }
+                    }
                 }
                 r += 1;
             }
@@ -1233,6 +1293,30 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
                         }
                         l += 1;
                     }
+                    // The composite edge, from the longest copy at this distance.
+                    let after: Int = cur + top;
+                    if top >= 3 && i + top + 1 + BH_MIN_MATCH <= end {
+                        let st1: Int = bh_after_match(st);
+                        let ps1: Int = bit_and(after, pb_mask);
+                        let mutable mid: Int = bh_literal_cost(prices, p, q, tables, data, after, st1, dist, ps1, cfg);
+                        let pos2: Int = after + 1;
+                        let mutable room2: Int = end - (i + top + 1);
+                        if room2 > BH_MAX_MATCH { room2 = BH_MAX_MATCH; }
+                        let l2: Int = bh_match_length(data, pos2, dist, room2);
+                        if l2 >= BH_MIN_MATCH {
+                            let st2: Int = bh_after_literal(st1);
+                            let ps2: Int = bit_and(pos2, pb_mask);
+                            let whole: Int = normal + t.match_length[ps * 274 + top] + bh_distance_price(t, dist, top) + mid
+                                    + bh_price(prices, p[BH_IS_MATCH + st2 * 16 + ps2], 1) + bh_price(prices, p[BH_IS_REP + st2], 1)
+                                    + bh_price(prices, p[BH_IS_REP_G0 + st2], 0) + bh_price(prices, p[BH_IS_REP0_LONG + st2 * 16 + ps2], 1)
+                                    + t.rep_length[ps2 * 274 + l2];
+                            let target: Int = i + top + 1 + l2;
+                            if whole < o_price[target] {
+                                o_price[target] = whole; o_from[target] = i; o_kind[target] = BH_MATCH_LIT_REP0;
+                                o_len[target] = top; o_dist[target] = dist; o_tail[target] = l2;
+                            }
+                        }
+                    }
                     fq += 2;
                 }
             }
@@ -1251,7 +1335,21 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
         let mutable s: Int = len(path) - 1;
         while s >= 0 {
             let node: Int = path[s];
-            let _t: Int = bh_put_token(w, out, p, q, data, o_kind[node], o_len[node], o_dist[node], cfg, tables);
+            if o_kind[node] == BH_REP_LIT_REP0 {
+                let mutable first: Int = BH_REP0;
+                if o_dist[node] == 1 { first = BH_REP1; }
+                if o_dist[node] == 2 { first = BH_REP2; }
+                if o_dist[node] == 3 { first = BH_REP3; }
+                let _a: Int = bh_put_token(w, out, p, q, data, first, o_len[node], 0, cfg, tables);
+                let _b: Int = bh_put_token(w, out, p, q, data, BH_LIT, 1, 0, cfg, tables);
+                let _c: Int = bh_put_token(w, out, p, q, data, BH_REP0, o_tail[node], 0, cfg, tables);
+            } else if o_kind[node] == BH_MATCH_LIT_REP0 {
+                let _a: Int = bh_put_token(w, out, p, q, data, BH_MATCH, o_len[node], o_dist[node], cfg, tables);
+                let _b: Int = bh_put_token(w, out, p, q, data, BH_LIT, 1, 0, cfg, tables);
+                let _c: Int = bh_put_token(w, out, p, q, data, BH_REP0, o_tail[node], 0, cfg, tables);
+            } else {
+                let _t: Int = bh_put_token(w, out, p, q, data, o_kind[node], o_len[node], o_dist[node], cfg, tables);
+            }
             s -= 1;
         }
     }

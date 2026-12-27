@@ -3130,6 +3130,13 @@
  },
  {
   "kind": "function",
+  "name": "bh_literal_cost",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-literal-cost",
+  "where": "pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [Int], pos: Int, state: Int, rep0: Int,"
+ },
+ {
+  "kind": "function",
   "name": "bh_compress_copy",
   "text": "lib/blackhole.bx",
   "url": "/reference/blackhole.html#bh-compress-copy",
