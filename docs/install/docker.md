@@ -16,8 +16,11 @@ a base for running the program you compiled. Their sources are in
 With a `hello.bx` in the current directory:
 
 ```sh
-docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/burxt run hello.bx
 ```
+
+`--user` runs the compiler as you: the image's own user cannot read a folder only you can, and
+`run` writes the program it builds into that folder.
 
 ## Build a program
 
@@ -108,10 +111,9 @@ A tag names the Burxt release inside the image:
 
 </div>
 
-As of 1.10.0, what had been published was `ghcr.io/andrecorugda/burxt` alone, tagged `latest` and
-`v1.1.0` to `v1.10.0` with a leading `v`. The plain version tags and `burxt-runtime` start with the
-first release published from `docker/`; until the two-stage example can pull them, build the images
-yourself as above.
+Before 1.10.0's images were published from `docker/`, `ghcr.io/andrecorugda/burxt` alone existed,
+tagged `v1.1.0` to `v1.10.0` with a leading `v`; those tags stay, and the plain ones above start at
+1.10.0.
 
 Releases from `docker/` go to two registries under the same tags: GitHub's, as
 `ghcr.io/andrecorugda/burxt` and `ghcr.io/andrecorugda/burxt-runtime`, and Docker Hub, as
