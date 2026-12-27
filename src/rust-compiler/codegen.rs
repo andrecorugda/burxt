@@ -4249,13 +4249,11 @@ impl<'ctx> CodeGen<'ctx> {
             _ => return Err("strlen returned void".to_string()),
         };
         let buf = self.build_alloc_string(len)?;
-        let memcpy = self.libc(
-            "memcpy",
-            ptr.fn_type(&[ptr.into(), ptr.into(), i64t.into()], false),
-        );
-        self.builder
-            .build_call(memcpy, &[buf.into(), p.into(), len.into()], "c_copy")
-            .map_err(err)?;
+        // LLVM's copy instruction, never a declared `memcpy`: a declaration fixes the length's width
+        // at 64 bits, while on wasm32 the `memcpy` LLVM itself emits for a struct copy takes 32. Both
+        // in one module and the linker keeps one signature, so the browser refuses the other call
+        // (found by the Burxt Game Engine: `mat4_mul` beside `os_env` would not instantiate).
+        self.builder.build_memcpy(buf, 1, p, 1, len).map_err(err)?;
         let end = unsafe { self.builder.build_gep(i8t, buf, &[len], "c_end") }.map_err(err)?;
         self.builder.build_store(end, i8t.const_zero()).map_err(err)?;
         // B5, and this is the widest door of the four: every `char*` a C library hands back becomes

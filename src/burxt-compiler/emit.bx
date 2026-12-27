@@ -1948,8 +1948,8 @@ function (mutable self: Unit) copy_cells(src: String, destination: String, sourc
         cells: Int) -> Int {
     let from: String = self.fresh();
     let cast: Int = self.write_body("  " + from + " = inttoptr i64 " + source + " to ptr\n");
-    return self.write_body("  call ptr @memcpy(ptr " + destination + ", ptr " + from + ", i64 "
-            + to_string(cells * 8) + ")\n");
+    return self.write_body("  call void @llvm.memcpy.p0.p0.i64(ptr " + destination + ", ptr " + from
+            + ", i64 " + to_string(cells * 8) + ", i1 false)\n");
 }
 
 // A Decimal printed exactly: the sign, the integer part, and the fraction zero-padded to
@@ -3226,7 +3226,7 @@ function c_type_of(bound_type: Type) -> String {
 // defect is one whose trigger has not been written yet.**
 function declared_by_runtime(name: String) -> Bool {
     return name == "printf" || name == "exit" || name == "malloc" || name == "strlen"
-            || name == "strcmp" || name == "memcpy" || name == "snprintf" || name == "fprintf"
+            || name == "strcmp" || name == "snprintf" || name == "fprintf"
             || name == "fopen" || name == "fread" || name == "fwrite" || name == "fclose"
             || name == "fseek" || name == "ftell" || name == "getrlimit" || name == "dprintf";
 }
@@ -4546,7 +4546,7 @@ function byte_runtime_ir() -> String {
             + "  %buf = call i64 @burxt.alloc(i64 %cap)\n"
             + "  %bufp = inttoptr i64 %buf to ptr\n"
             + "  %srcp = inttoptr i64 %p to ptr\n"
-            + "  %copied = call ptr @memcpy(ptr %bufp, ptr %srcp, i64 %n)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %bufp, ptr %srcp, i64 %n, i1 false)\n"
             + "  %h = inttoptr i64 %xs to ptr\n"
             + "  store i64 %n, ptr %h\n"
             + "  %capp = getelementptr i64, ptr %h, i64 1\n"
@@ -4571,7 +4571,7 @@ function byte_runtime_ir() -> String {
             + "  %data = load i64, ptr %datap\n"
             + "  %srcp = inttoptr i64 %data to ptr\n"
             + "  %dstp = inttoptr i64 %p to ptr\n"
-            + "  %copied = call ptr @memcpy(ptr %dstp, ptr %srcp, i64 %n)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %dstp, ptr %srcp, i64 %n, i1 false)\n"
             + "  ret i64 %n\n\}\n\n"
             + "@burxt.u8_msg = private unnamed_addr constant [137 x i8] "
             + "c\"burxt runtime error: a [u8] element holds 0 to 255, and this value is %lld \\E2\\80\\94 "
@@ -4597,7 +4597,7 @@ function runtime_ir() -> String {
             + "declare ptr @malloc(i64)\n"
             + "declare i64 @strlen(ptr)\n"
             + "declare i32 @strcmp(ptr, ptr)\n"
-            + "declare ptr @memcpy(ptr, ptr, i64)\n"
+            + "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
             + "declare i32 @snprintf(ptr, i64, ptr, ...)\n"
             // **`dprintf` and not `fprintf(stderr, ...)`, and this is a portability fix rather than
             // a style.** `stderr` is a MACRO in C, not a symbol: glibc exports a global named
@@ -4782,9 +4782,9 @@ function runtime_ir() -> String {
             + "  %total = add i64 %la, %lb\n"
             + "  %out = call i64 @burxt.alloc_string(i64 %total)\n"
             + "  %pout = inttoptr i64 %out to ptr\n"
-            + "  %c1 = call ptr @memcpy(ptr %pout, ptr %pa, i64 %la)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %pout, ptr %pa, i64 %la, i1 false)\n"
             + "  %tail = getelementptr i8, ptr %pout, i64 %la\n"
-            + "  %c2 = call ptr @memcpy(ptr %tail, ptr %pb, i64 %lb)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %tail, ptr %pb, i64 %lb, i1 false)\n"
             + "  ret i64 %out\n\}\n\n"
             + "define i64 @burxt.substring(i64 %s, i64 %from, i64 %count) \{\n"
             + "entry:\n"
@@ -4809,7 +4809,7 @@ function runtime_ir() -> String {
             + "  %pout = inttoptr i64 %out to ptr\n"
             + "  %ps = inttoptr i64 %s to ptr\n"
             + "  %from_ptr = getelementptr i8, ptr %ps, i64 %from\n"
-            + "  %copied = call ptr @memcpy(ptr %pout, ptr %from_ptr, i64 %count)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %pout, ptr %from_ptr, i64 %count, i1 false)\n"
             + "  %end = getelementptr i8, ptr %pout, i64 %count\n"
             + "  store i8 0, ptr %end\n"
             + "  ret i64 %out\n\}\n\n"
@@ -5018,7 +5018,7 @@ function runtime_ir() -> String {
             + "  %start = load i64, ptr %cp\n"
             + "  %len = sub i64 48, %start\n"
             + "  %src = getelementptr i8, ptr %base, i64 %start\n"
-            + "  call ptr @memcpy(ptr %base, ptr %src, i64 %len)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %base, ptr %src, i64 %len, i1 false)\n"
             + "  %hdr = sub i64 %out, 8\n"
             + "  %hp = inttoptr i64 %hdr to ptr\n"
             + "  store i64 %len, ptr %hp\n"
@@ -5076,7 +5076,7 @@ function runtime_ir() -> String {
             + "move:\n"
             + "  %oldp = inttoptr i64 %old to ptr\n"
             + "  %usedbytes = mul i64 %len, %elem\n"
-            + "  %moved = call ptr @memcpy(ptr %freshp, ptr %oldp, i64 %usedbytes)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %freshp, ptr %oldp, i64 %usedbytes, i1 false)\n"
             + "  br label %installed\n"
             + "installed:\n"
             + "  store i64 %fresh, ptr %datap\n"
@@ -5091,7 +5091,7 @@ function runtime_ir() -> String {
             + "  br i1 %wide, label %copy, label %store_one\n"
             + "copy:\n"
             + "  %vp = inttoptr i64 %value to ptr\n"
-            + "  %copied = call ptr @memcpy(ptr %slot, ptr %vp, i64 %elem)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %slot, ptr %vp, i64 %elem, i1 false)\n"
             + "  br label %done\n"
             // One byte wide is a `[u8]` and nothing else: every other element is whole 8-byte cells.
             // The value was range-checked by `@burxt.byte` before it got here.
@@ -5332,7 +5332,7 @@ function runtime_ir() -> String {
             + "  %borrowed = call i64 @strlen(ptr %s)\n"
             + "  %owned = call i64 @burxt.alloc_string(i64 %borrowed)\n"
             + "  %op = inttoptr i64 %owned to ptr\n"
-            + "  %moved = call ptr @memcpy(ptr %op, ptr %s, i64 %borrowed)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %op, ptr %s, i64 %borrowed, i1 false)\n"
             // B5. A command line is bytes the shell handed over, and nothing checked they were text.
             + "  call void @burxt.require_utf8(i64 %owned, i64 %borrowed, ptr @burxt.utf8_argument)\n"
             + "  ret i64 %owned\n\}\n\n"
@@ -5360,7 +5360,7 @@ function runtime_ir() -> String {
             + "  %clen = call i64 @strlen(ptr %cs)\n"
             + "  %cowned = call i64 @burxt.alloc_string(i64 %clen)\n"
             + "  %cop = inttoptr i64 %cowned to ptr\n"
-            + "  %cmoved = call ptr @memcpy(ptr %cop, ptr %cs, i64 %clen)\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %cop, ptr %cs, i64 %clen, i1 false)\n"
             // B5, the widest of the doors: every `char*` a C library answers becomes a String here, and
             // `os_env` reaches `getenv` through it rather than through a rule of its own.
             + "  call void @burxt.require_utf8(i64 %cowned, i64 %clen, ptr @burxt.utf8_c_string_at)\n"

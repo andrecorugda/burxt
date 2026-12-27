@@ -4024,7 +4024,9 @@ fn every_runtime_declaration_is_listed_as_such() {
             declared.insert(name);
         }
     }
-    assert!(declared.len() >= 14, "the scrape found only {:?}", declared);
+    // 13 since `memcpy` left the list: the runtime copies with `llvm.memcpy`, see
+    // `no_compiler_declares_memcpy_whose_width_wasm32_disagrees_with`.
+    assert!(declared.len() >= 13, "the scrape found only {:?}", declared);
 
     // What `declared_by_runtime` claims.
     let body = emit
@@ -7722,6 +7724,41 @@ print("mutations " + to_string(refused + exact + wrong) + " wrong " + to_string(
 /// **The Black Hole decoder builds to WebAssembly, under 64 KB.** spec/N10-BLACKHOLE.md §2.3 and
 /// §12.4: the raw `.wasm`, runtime included, with nothing but the four host functions a page gives
 /// it. Linked with the `rust-lld` that ships with the Rust toolchain this repository already needs.
+/// **Neither compiler declares C's `memcpy`; both copy with LLVM's `llvm.memcpy`.** A declaration
+/// fixes the length's width at 64 bits, while on wasm32 the `memcpy` LLVM emits for a struct copy
+/// takes 32. With both in one module the linker keeps one signature and the browser refuses the other
+/// call: the Burxt Game Engine's model viewer would not instantiate (`mat4_mul` copies a struct, and
+/// `c_string_at` called a declared `memcpy`), with "call[2] expected type i64, found i32".
+///
+/// Stage 0 is checked on its IR for a program that reaches `c_string_at`, the site that had it; stage
+/// 1's runtime is IR text, so its source is checked directly. Both directions: the IR must still copy
+/// (`llvm.memcpy` present), or the check would pass on a program that never copies at all.
+#[test]
+fn no_compiler_declares_memcpy_whose_width_wasm32_disagrees_with() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("burxt-memcpy-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("strings.bx");
+    fs::write(
+        &source,
+        "external function name_of() -> CPointer touches input;\n\
+         function name() -> String touches input { return c_string_at(name_of()); }\n",
+    )
+    .unwrap();
+    let ir = Command::new(env!("CARGO_BIN_EXE_burxt")).arg("emit-ir").arg(&source).output().expect("burxt emit-ir");
+    assert!(ir.status.success(), "emit-ir failed:\n{}", String::from_utf8_lossy(&ir.stderr));
+    let text = String::from_utf8_lossy(&ir.stdout);
+    assert!(text.contains("@llvm.memcpy"), "c_string_at no longer copies with llvm.memcpy — the check below would be vacuous");
+    assert!(!text.contains("@memcpy("), "stage 0 declares or calls C's memcpy again:\n{}",
+        text.lines().filter(|l| l.contains("@memcpy(")).collect::<Vec<_>>().join("\n"));
+    let emit = fs::read_to_string(root.join("src/burxt-compiler/emit.bx")).unwrap();
+    assert!(emit.contains("@llvm.memcpy.p0.p0.i64("), "stage 1 no longer copies with llvm.memcpy");
+    let offenders: Vec<&str> = emit.lines().filter(|l| l.contains("@memcpy(")).collect();
+    assert!(offenders.is_empty(), "stage 1 declares or calls C's memcpy again:\n{}", offenders.join("\n"));
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 #[test]
 fn the_black_hole_decoder_builds_to_wasm_under_64_kb() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
