@@ -2938,8 +2938,8 @@ fn the_repository_root_holds_only_what_belongs_there() {
         // everything else lives in a directory that says what it is
         "",
     ];
-    const DIRS: [&str; 12] = [
-        "src", "spec", "tests", "examples", "editors", "assets", "docs", "lib", "scripts",
+    const DIRS: [&str; 13] = [
+        "src", "spec", "tests", "examples", "editors", "assets", "docs", "lib", "scripts", "docker",
         // built by scripts/release.sh, ignored by git, never committed
         "dist",
         // CI and the release workflow, and the Codespaces container. GitHub fixes both names, so
@@ -13154,6 +13154,7 @@ fn the_repository_layout_is_declared() {
     let homes: &[(&str, &str)] = &[
         ("assets", "images and the mascot, for the site and the README"),
         ("dist", "release tarballs, built by `scripts/`, not checked in"),
+        ("docker", "the build and runtime container images, and a two-stage example using them"),
         ("docs", "the Jekyll site: the guide, the reference, and the milestone log"),
         ("editors", "editor integration — the VS Code extension and its packer"),
         ("examples", "Burxt programs written to be READ. Not the compiler (v0.0.214)"),

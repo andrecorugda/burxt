@@ -137,6 +137,7 @@ function reference_pages(mutable names: [String], mutable shown: [String]) -> In
 function extra_groups(mutable groups: [Group]) -> Int {
     push(groups, Group { title: "Start here", url: "/install/", pages: [
         Page { shown: "Install",          relative: "install/index.md", link: "/install/" },
+        Page { shown: "Docker",           relative: "install/docker.md", link: "/install/docker.html" },
         Page { shown: "How do I…?",       relative: "how-do-i.md",      link: "/how-do-i.html" },
         Page { shown: "What it refuses",  relative: "refused/index.md", link: "/refused/" },
         Page { shown: "Examples",         relative: "examples/index.md", link: "/examples/" },

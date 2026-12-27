@@ -1,0 +1,142 @@
+# Container images for a release: `burxt` (compiler and C toolchain) and `burxt-runtime` (the base a
+# compiled program ships on), from docker/, for linux/amd64 and linux/arm64.
+#
+# **Nothing leaves the runner unless the repository variable `PUBLISH_IMAGES` is 'true'.** Without it
+# both images are still built and run on both architectures, and no registry is logged in to.
+# With it they go to ghcr.io/<owner>/ using GITHUB_TOKEN, and also to Docker Hub when the secrets
+# DOCKERHUB_USERNAME and DOCKERHUB_TOKEN both exist.
+#
+# It runs AFTER the Release workflow rather than on the tag push itself: the images download the
+# release tarball, which does not exist until that workflow has built and attached it. It also
+# means `latest` is written here after release.yml's own image job has written it.
+# GitHub only fires `workflow_run` for the copy of this file on the default branch.
+name: Images
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Released version, e.g. 1.10.0"
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: images
+  cancel-in-progress: false
+
+jobs:
+  images:
+    name: Build, run and (if enabled) publish
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       startsWith(github.event.workflow_run.head_branch, 'v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PUBLISH: ${{ vars.PUBLISH_IMAGES == 'true' }}
+      DOCKERHUB: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # `1.10` moves only for the newest patch of 1.10, and `latest` only for the newest release,
+      # so re-running this for an old version cannot move either backwards.
+      - name: Work out the version and its tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RAW: ${{ inputs.version || github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+          version="${RAW#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "not a release version: '$RAW'" >&2
+            exit 1
+          fi
+          released="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+              --exclude-pre-releases --limit 500 --json tagName --jq '.[].tagName' \
+            | sed -n 's/^v\([0-9]*\.[0-9]*\.[0-9]*\)$/\1/p' | sort -V)"
+          grep -qxF "$version" <<<"$released" || { echo "no release v$version" >&2; exit 1; }
+          minor="${version%.*}"
+          tags="$version"
+          if [ "$(grep "^${minor//./\\.}\." <<<"$released" | tail -n 1)" = "$version" ]; then
+            tags="$tags $minor"
+          fi
+          if [ "$(tail -n 1 <<<"$released")" = "$version" ]; then
+            tags="$tags latest"
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAGS=$tags" >> "$GITHUB_ENV"
+          echo "tags: $tags"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      # Each architecture is loaded and RUN before anything is pushed: compile the example in the
+      # build image, serve it from the runtime image, and ask it a question.
+      - name: Build and run both architectures
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          cp docker/example/server.bx "$work/"
+          chmod 0777 "$work"
+          for arch in amd64 arm64; do
+            for image in burxt burxt-runtime; do
+              docker buildx build --platform "linux/$arch" --load \
+                --build-arg "BURXT_VERSION=$VERSION" \
+                -t "$image:smoke-$arch" "docker/${image/burxt-/}"
+            done
+            docker run --rm --platform "linux/$arch" -v "$work:/work" \
+              "burxt:smoke-$arch" build server.bx -o "server-$arch"
+            docker run -d --init --name "server-$arch" --platform "linux/$arch" \
+              -p 8080:8080 -v "$work:/app:ro" "burxt-runtime:smoke-$arch" "/app/server-$arch"
+            got="$(curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/total)" \
+              || { docker logs "server-$arch"; exit 1; }
+            docker rm -f "server-$arch"
+            [ "$got" = "59.97" ] || { echo "$arch answered '$got', wanted 59.97" >&2; exit 1; }
+          done
+
+      - name: Not publishing
+        if: env.PUBLISH != 'true'
+        run: echo "::notice::Built and ran both images. Set the repository variable PUBLISH_IMAGES=true to publish them."
+
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/login-action@v3
+        if: env.PUBLISH == 'true' && env.DOCKERHUB == 'true'
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Push the multi-arch images
+        if: env.PUBLISH == 'true'
+        env:
+          HUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          set -euo pipefail
+          # GHCR refuses uppercase in a repository name.
+          registries="ghcr.io/$(tr 'A-Z' 'a-z' <<<"$GITHUB_REPOSITORY_OWNER")"
+          if [ "$DOCKERHUB" = "true" ]; then
+            registries="$registries docker.io/$HUB_USER"
+          fi
+          for image in burxt burxt-runtime; do
+            args=()
+            for registry in $registries; do
+              for tag in $TAGS; do
+                args+=(-t "$registry/$image:$tag")
+              done
+            done
+            docker buildx build --platform linux/amd64,linux/arm64 --push \
+              --build-arg "BURXT_VERSION=$VERSION" "${args[@]}" "docker/${image/burxt-/}"
+          done

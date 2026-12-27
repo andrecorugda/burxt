@@ -1,0 +1,30 @@
+// A small HTTP server, to be built in the `burxt` image and run in `burxt-runtime`.
+//
+//     GET /            says what it is
+//     GET /total       three items at 19.99, in exact decimal arithmetic
+use "std/http.bx";
+
+class Shop { name: String }
+
+implement Handler for Shop {
+    function (self) handle(request: HttpRequest) -> HttpResponse allocates {
+        if request.path == "/" {
+            return http_text(self.name + " is running\n");
+        }
+        if request.path == "/total" {
+            let price: Decimal<2> = 19.99;
+            return http_text(to_string(price * 3) + "\n");
+        }
+        return http_not_found();
+    }
+}
+
+function serve() -> Int allocates touches network, input {
+    let shop: Shop = Shop { name: "burxt example" };
+    match http_serve(8080, shop, 65536) {
+        None => { print("could not listen on 8080"); return 1; }
+        Some(served) => { return 0; }
+    }
+}
+
+exit(serve());

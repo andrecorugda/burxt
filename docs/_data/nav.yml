@@ -29,6 +29,23 @@
           id: building-from-source
         - name: "Editor support"
           id: editor-support
+    - name: "Docker"
+      url: /install/docker.html
+      steps:
+        - name: "Try it in one command"
+          id: try-it-in-one-command
+        - name: "Build a program"
+          id: build-a-program
+        - name: "Deploy in two stages"
+          id: deploy-in-two-stages
+        - name: "A smaller runtime image"
+          id: a-smaller-runtime-image
+        - name: "Sizes"
+          id: sizes
+        - name: "Tags and releases"
+          id: tags-and-releases
+        - name: "Editor support"
+          id: editor-support
     - name: "How do I…?"
       url: /how-do-i.html
       steps:

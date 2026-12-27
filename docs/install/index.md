@@ -81,6 +81,8 @@ docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx  # anywh
 `wslc` is Windows 11's built-in Linux container runtime — no Docker Desktop and no third-party
 runtime to install.
 
+[Docker](./docker.html) covers building and deploying with containers.
+
 ## What it needs from your machine
 
 **A C compiler**, for `burxt build` to link with — `build-essential` on Debian or Ubuntu,

@@ -471,6 +471,7 @@ function allowed_at_root(name: String) -> Bool {
     if name == "examples" { return true; }
     if name == "editors" { return true; }
     if name == "assets" { return true; }
+    if name == "docker" { return true; }
     if name == "docs" { return true; }
     if name == "lib" { return true; }
     if name == "scripts" { return true; }
@@ -1088,6 +1089,7 @@ function refusals_page_is_current(compiler: String, work: String) -> String
 function declared_home(path: String) -> Bool {
     if path == "assets" { return true; }
     if path == "dist" { return true; }
+    if path == "docker" { return true; }
     if path == "docs" { return true; }
     if path == "editors" { return true; }
     if path == "examples" { return true; }
@@ -1194,7 +1196,7 @@ function layout_is_declared(work: String) -> String touches files, commands {
     }
     let mutable missing: String = "";
     let mutable homes: [String] = [];
-    push(homes, "assets"); push(homes, "docs"); push(homes, "editors"); push(homes, "examples");
+    push(homes, "assets"); push(homes, "docker"); push(homes, "docs"); push(homes, "editors"); push(homes, "examples");
     push(homes, "lib"); push(homes, "scripts"); push(homes, "spec"); push(homes, "src");
     push(homes, "tests"); push(homes, "tests/pass"); push(homes, "tests/fail");
     push(homes, "tests/panic"); push(homes, "tests/review"); push(homes, "tests/support");

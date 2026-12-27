@@ -27,6 +27,8 @@
 !/docs/
 !/lib/
 !/scripts/
+# The image definitions, published by `.github/workflows/images.yml`.
+!/docker/
 
 # The DOT-directories, admitted explicitly. All four were already tracked — but only by accident:
 # `!/*.*` was written to re-admit root FILES like `README.md`, and `.github` happens to satisfy
