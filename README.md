@@ -78,9 +78,11 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.8.2
+## Status — 1.8.3
 
-**Released.** 1.8.2 fixes one thing a multi-file program found.
+**Released.** 1.8.3 fixes one thing a multi-file program found. (1.8.2 was tagged with the same fix and
+never released: its new test imported the standard library, which the suite's own runner does not
+provide, so the release stopped at the gate as it should.)
 
 - **An interface could not declare a method returning `Option<T>` or `Result<T, E>`.** Every
   implementation was refused with "returns Option$Account but the interface declares

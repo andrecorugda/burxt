@@ -4,8 +4,9 @@
 // return became `Option$Account` while the interface's stayed `Option<Account>`, and the exact
 // comparison refused every implementation ("returns Option$Account but the interface declares
 // Option<Account>"). The self-hosted compiler accepted it. Found writing comet's SOLID sample.
-use "std/option.bx";
-use "std/result.bx";
+// Declared here rather than imported, like every fixture: the suite runs without a library.
+enum Option<T> { None, Some(T) }
+enum Result<T, E> { Ok(T), Error(E) }
 
 class Account { id: String, balance: Int }
 
