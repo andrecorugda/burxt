@@ -44,19 +44,34 @@ promise, even when every test is green.</p>
 
 <p class="hero-note">Free and open source · native binaries · readable if you know PHP, C# or TypeScript</p>
 
-<p class="hero-note">The playground at play.burxt-lang.org is itself written in Burxt: its page is
-built with <a href="https://github.com/andrecorugda/star-burxt">star-burxt</a>, Burxt's front-end
-framework, and its server is a Burxt program.</p>
-
-<a class="shot" href="https://play.burxt-lang.org" aria-label="Open the playground">
-  <div class="shot-window">
-    <div class="shot-bar" aria-hidden="true"><i></i><i></i><i></i><span>play.burxt-lang.org</span></div>
-    <img src="{{ site.baseurl }}/assets/playground.webp" width="1600" height="950" loading="eager"
-         alt="The Burxt playground running a program: 19.99 times 3 prints 59.97 exactly, tax 4.95, total 64.92, with the compiler reporting no problems">
-  </div>
-</a>
 
 </div>
+
+<!-- ============================================================================ 0. CINEMA -->
+<!-- The playground, live: a real screenshot of play.burxt-lang.org in a window drawn in CSS, turned
+     toward the reader, beside the one thing to do about it. -->
+<section class="cinema" aria-labelledby="try-now">
+  <div class="cinema-in">
+    <div class="cinema-copy">
+      <h2 id="try-now">Try it now.</h2>
+      <p class="cinema-lede">Write a program and run it in your browser. The compiler checks every
+      keystroke. Nothing to install.</p>
+      <a class="btn fire big" href="https://play.burxt-lang.org">Open the playground</a>
+      <p class="cinema-proof">Even this playground is built with <strong>Burxt alone</strong>: its server
+      is a Burxt program, its page is <a href="https://github.com/andrecorugda/star-burxt">star-burxt</a>
+      compiled to WebAssembly, and its compressor is Burxt. No Node, no React, no other language.</p>
+      <p class="cinema-fine">The only JavaScript is the small bootstrap every browser requires to start
+      WebAssembly: about 1,200 lines beside 14,500 of Burxt.</p>
+    </div>
+    <a class="cinema-shot" href="https://play.burxt-lang.org" aria-label="Open the playground">
+      <div class="win">
+        <div class="win-bar" aria-hidden="true"><i></i><i></i><i></i><span>play.burxt-lang.org</span></div>
+        <img src="{{ site.baseurl }}/assets/playground.webp" width="1600" height="950" loading="lazy"
+             alt="The Burxt playground running a program: 19.99 times 3 prints 59.97 exactly, tax 4.95, total 64.92, with the compiler reporting no problems">
+      </div>
+    </a>
+  </div>
+</section>
 
 <div class="home">
 
