@@ -572,7 +572,9 @@ pure function deflate_longest(state: Deflater, data: [Int], at: Int, chain: Int)
         tries = tries + 1;
         candidate = state.prev[candidate];
     }
-    if best_length < 3 {
+    // A three-byte match from far back costs more than three literals: its distance alone needs up to
+    // 13 extra bits. zlib drops these past 4,096 (its TOO_FAR), and so does this.
+    if best_length < 3 || (best_length == 3 && best_distance > 4096) {
         return 0;
     }
     return best_length * 65536 + best_distance;
@@ -882,7 +884,7 @@ function deflate_write_block(mutable state: Deflater, mutable out: [Int], tokens
 // **The dense door.** A raw DEFLATE stream, as `deflate_into` writes, smaller: blocks of at most
 // 16,384 tokens, each in its cheapest form. Answers the length of `out`.
 function deflate_dense_into(mutable out: [Int], data: [Int]) -> Int {
-    let tokens: [Int] = deflate_tokens(data, 64, false);
+    let tokens: [Int] = deflate_tokens(data, 4096, true);
     let mutable d: Deflater = Deflater {
         bits: 0, nbits: 0,
         length_base: [], length_extra: [], dist_base: [], dist_extra: [],

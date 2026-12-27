@@ -7417,6 +7417,8 @@ print("round-trip ok " + to_string(good));
              \x20   fixed = open(base + '.fixed', 'rb').read()\n\
              \x20   assert zlib.decompress(dense, -15) == raw, f'{os.path.basename(base)}: zlib gave back other bytes'\n\
              \x20   assert len(dense) <= len(fixed), f'{os.path.basename(base)}: dense {len(dense)} > fixed {len(fixed)}'\n\
+             \x20   if base.endswith('words'):\n\
+             \x20       assert len(dense) < 13079, f'words: {len(dense)}, not below the 13,079 greedy matching gave'\n\
              \x20   if base.endswith('random'):\n\
              \x20       bound = len(raw) + 5 * (len(raw) // 65535 + 1)\n\
              \x20       assert len(dense) <= bound, f'random: {len(dense)} > {bound}, so it was not stored'\n\
