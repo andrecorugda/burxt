@@ -7781,6 +7781,84 @@ function bh_open(memory_limit: Int) -> Int touches input {{
     assert!(size < 65536, "the decoder is {} bytes of wasm; the spec's limit is 65,536", size);
 }
 
+/// **A runtime message is one constant, however many functions can raise it.** The stack guard in
+/// every function and the range check on every variable shift each emitted a private copy of their
+/// message: Black Hole's decoder carried 37 copies of the 225-byte stack message, 9 KB of a 65 KB
+/// WebAssembly module (measured 2026-12-27). Six functions here can raise both messages; each text
+/// must be defined once in the IR.
+#[test]
+fn a_runtime_message_is_one_constant_however_many_functions_raise_it() {
+    let scratch = std::env::temp_dir().join(format!("burxt-one-message-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let program = scratch.join("many.bx");
+    let mut source = String::new();
+    for k in 0..6 {
+        source.push_str(&format!(
+            "function f{k}(n: Int, s: Int) -> Int {{\n    if n <= 0 {{ return shift_left(1, s); }}\n    return f{k}(n - 1, s) + {k};\n}}\n"
+        ));
+    }
+    source.push_str("print(f0(2, 1) + f1(2, 2) + f2(2, 3) + f3(2, 4) + f4(2, 5) + f5(2, 6));\n");
+    fs::write(&program, source).unwrap();
+    let out = burxt("emit-ir", &program, &scratch);
+    let ir = String::from_utf8_lossy(&out.stdout).to_string();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(out.status.success(), "emit-ir failed: {}", String::from_utf8_lossy(&out.stderr));
+    for text in ["this call went too deep", "a shift distance must be 0 to 63"] {
+        let defined = ir.lines().filter(|l| l.contains(text)).count();
+        assert_eq!(defined, 1, "`{}` is defined {} times in the IR; one constant serves every function", text, defined);
+    }
+}
+
+/// **`crc32` gives the answers it always gave, with the table and without.** Above 256 bytes it is
+/// table-driven (four times faster: a megabyte in 1.8 ms instead of 7.4); the table is `crc32_byte`
+/// evaluated in advance, so every length around the switch-over must agree with the bit-at-a-time
+/// loop, and a large input must agree with zlib's own CRC-32.
+#[test]
+fn crc32_with_its_table_agrees_with_the_bit_at_a_time_definition() {
+    let program = r#"use "{LIB}/hash.bx";
+use "{LIB}/files.bx";
+use "./corpus.bx";
+
+let data: [Int] = corpus_input("random");
+let mutable disagree: Int = 0;
+let mutable n: Int = 0;
+while n < 600 {
+    let mutable piece: [Int] = [];
+    let mutable i: Int = 0;
+    while i < n { push(piece, data[i]); i += 1; }
+    let mutable slow: Int = 0xFFFFFFFF;
+    for b in piece { slow = crc32_byte(slow, b); }
+    slow = bit_and(bit_xor(slow, 0xFFFFFFFF), 0xFFFFFFFF);
+    if crc32(piece) != slow { disagree += 1; print("length " + to_string(n) + " disagrees"); }
+    n += 1;
+}
+print("disagreements " + to_string(disagree));
+print("whole " + to_string(len(data)) + " " + to_string(crc32(data)));
+let w: Int = write_bytes("random.raw", data);
+"#;
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("crc-table", program);
+    let raw = fs::read(scratch.join("random.raw")).unwrap_or_default();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the program did not run:\n{}{}", said, complaint);
+    assert!(said.contains("disagreements 0"), "the table and the definition disagree:\n{}", said);
+    let whole = said.lines().find(|l| l.starts_with("whole ")).expect("a whole-input line").to_string();
+    let parts: Vec<&str> = whole.split_whitespace().collect();
+    assert!(raw.len() > 256 && parts[1] == raw.len().to_string(), "the input must reach the table: {}", whole);
+    let mut child = Command::new("python3")
+        .args(["-c", "import sys, zlib; print(zlib.crc32(sys.stdin.buffer.read()))"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("python3");
+    {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(&raw).unwrap();
+    }
+    let zlib = child.wait_with_output().expect("python3");
+    assert_eq!(String::from_utf8_lossy(&zlib.stdout).trim(), parts[2], "zlib's CRC-32 of the same bytes");
+}
+
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**
 ///
 /// `tests/pass/zip_writes_an_archive.bx` checks every field against the offsets the specification

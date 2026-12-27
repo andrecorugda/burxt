@@ -213,13 +213,45 @@ function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int {
     return value;
 }
 
+// **The loops that decode several bits keep the coder in locals.** `bh_bit` is one call per bit with
+// the coder's state in an object, which WebAssembly reloads and stores around every call: profiled
+// in node it was a third of all decoding time. These loops are `bh_bit` written out, bit for bit the
+// same arithmetic, with `range`, `code` and the read position held in locals and stored back once.
 function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int {
+    let mutable range: Int = r.range;
+    let mutable code: Int = r.code;
+    let mutable at: Int = r.at;
     let mutable m: Int = 1;
     let mutable i: Int = 0;
     while i < bits {
-        m = 2 * m + bh_bit(r, p, base + m, data);
+        let slot: Int = base + m;
+        let prob: Int = p[slot];
+        let bound: Int = shift_right_zeros(range, 11) * prob;
+        if code < bound {
+            range = bound;
+            p[slot] = prob + shift_right_zeros(2048 - prob, 5);
+            m = 2 * m;
+        } else {
+            code = code - bound;
+            range = range - bound;
+            p[slot] = prob - shift_right_zeros(prob, 5);
+            m = 2 * m + 1;
+        }
+        if range < 16777216 {
+            range = shift_left(range, 8);
+            code = shift_left(code, 8);
+            if at < r.end {
+                code = code + data[at];
+                at += 1;
+            } else {
+                r.overrun = true;
+            }
+        }
         i += 1;
     }
+    r.range = range;
+    r.code = code;
+    r.at = at;
     return m - shift_left(1, bits);
 }
 
@@ -291,15 +323,57 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
         q = bh_new_literal_model(cfg.order2_bits);
         tables = bh_tables();
     }
+    let mutable st: BhCopy = BhCopy { out: out, p: p, q: q, tables: tables, state: 0, rep0: 0, rep1: 0, rep2: 0,
+            rep3: 0, pos: 0, refused: "" };
+    while st.pos < size {
+        let _ran: Int = bh_copy_run(st, r, data, size, cfg);
+        if len(st.refused) > 0 {
+            return Result.Error(st.refused);
+        }
+    }
+    return Result.Ok(st.out);
+}
+
+// **The copy block in slices of 16 KB of output, one call each.** A browser's WebAssembly engine
+// starts every function in a quick baseline compiler and moves a busy one to its optimising compiler
+// only between calls; a decoder that is one long call runs to the end unoptimised. Measured in
+// Chromium 2026-12-27: comet's page decoded in about 60 ms as one call. Native code is unaffected.
+// State that lives across slices is in `BhCopy`; inside a slice it is in locals.
+class BhCopy {
+    out: [Int],
+    p: [Int],
+    q: [Int],
+    tables: BhTables,
+    state: Int,
+    rep0: Int,
+    rep1: Int,
+    rep2: Int,
+    rep3: Int,
+    pos: Int,
+    refused: String,
+}
+
+const BH_SLICE: Int = 16384;
+
+function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [Int], size: Int, cfg: BhConfig) -> Int {
+    let lc: Int = cfg.lc;
     let pb_mask: Int = shift_left(1, cfg.pb) - 1;
     let lp_mask: Int = shift_left(1, cfg.lp) - 1;
-    let mutable state: Int = 0;
-    let mutable rep0: Int = 0;
-    let mutable rep1: Int = 0;
-    let mutable rep2: Int = 0;
-    let mutable rep3: Int = 0;
-    let mutable pos: Int = 0;
-    while pos < size {
+    let mutable out: [Int] = st.out;
+    let mutable p: [Int] = st.p;
+    let mutable q: [Int] = st.q;
+    let tables: BhTables = st.tables;
+    let mutable state: Int = st.state;
+    let mutable rep0: Int = st.rep0;
+    let mutable rep1: Int = st.rep1;
+    let mutable rep2: Int = st.rep2;
+    let mutable rep3: Int = st.rep3;
+    let mutable pos: Int = st.pos;
+    let mutable limit: Int = pos + BH_SLICE;
+    if limit > size {
+        limit = size;
+    }
+    while pos < limit {
         let ps: Int = bit_and(pos, pb_mask);
         if bh_bit(r, p, BH_IS_MATCH + state * 16 + ps, data) == 0 {
             let mutable prev: Int = 0;
@@ -310,22 +384,45 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
                 let x: BhLitContext = bh_lit_context(out, pos, rep0, state, cfg.order2_bits);
                 symbol = 256 + bh_get_mixed_literal(r, q, tables, x, cfg.order2_bits, data);
             } else if state < 7 {
-                while symbol < 256 {
-                    symbol = 2 * symbol + bh_bit(r, p, base + symbol, data);
-                }
+                symbol = 256 + bh_tree(r, p, base, 8, data);
             } else {
                 let mutable match_byte: Int = out[pos - rep0 - 1];
                 let mutable offs: Int = 256;
+                let mutable range: Int = r.range;
+                let mutable code: Int = r.code;
+                let mutable at: Int = r.at;
                 while symbol < 256 {
                     match_byte = match_byte * 2;
                     let bit: Int = offs;
                     offs = bit_and(offs, match_byte);
-                    let b: Int = bh_bit(r, p, base + offs + bit + symbol, data);
-                    symbol = 2 * symbol + b;
-                    if b == 0 {
+                    let slot: Int = base + offs + bit + symbol;
+                    let prob: Int = p[slot];
+                    let bound: Int = shift_right_zeros(range, 11) * prob;
+                    if code < bound {
+                        range = bound;
+                        p[slot] = prob + shift_right_zeros(2048 - prob, 5);
+                        symbol = 2 * symbol;
                         offs = bit_xor(offs, bit);
+                    } else {
+                        code = code - bound;
+                        range = range - bound;
+                        p[slot] = prob - shift_right_zeros(prob, 5);
+                        symbol = 2 * symbol + 1;
+                    }
+                    if range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < r.end {
+                            code = code + data[at];
+                            at += 1;
+                        } else {
+                            r.overrun = true;
+                        }
                     }
                 }
+                r.range = range;
+                r.code = code;
+                r.at = at;
             }
             push(out, symbol - 256);
             pos += 1;
@@ -367,12 +464,14 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
                 state = bh_after_rep(state);
             }
             if rep0 >= pos {
-                return Result.Error("a copy reaches back " + to_string(rep0 + 1) + " bytes from byte "
-                        + to_string(pos) + ", before the start of the output");
+                st.refused = "a copy reaches back " + to_string(rep0 + 1) + " bytes from byte "
+                        + to_string(pos) + ", before the start of the output";
+                return 0;
             }
             if length > size - pos {
-                return Result.Error("a copy of " + to_string(length) + " bytes at byte " + to_string(pos)
-                        + " runs past the declared size of " + to_string(size));
+                st.refused = "a copy of " + to_string(length) + " bytes at byte " + to_string(pos)
+                        + " runs past the declared size of " + to_string(size);
+                return 0;
             }
             let mutable j: Int = 0;
             while j < length {
@@ -382,10 +481,18 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
             }
         }
         if r.overrun {
-            return Result.Error("a copy stream ended before its block's declared output was complete");
+            st.refused = "a copy stream ended before its block's declared output was complete";
+            return 0;
         }
     }
-    return Result.Ok(out);
+    st.out = out;
+    st.state = state;
+    st.rep0 = rep0;
+    st.rep1 = rep1;
+    st.rep2 = rep2;
+    st.rep3 = rep3;
+    st.pos = pos;
+    return 0;
 }
 
 // ============================================================================
@@ -929,7 +1036,7 @@ pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int {
 //
 // A copy of at least `nice` bytes is taken without weighing alternatives: past that length nothing
 // cheaper is plausible, and weighing every shorter length of a long copy is where the time goes.
-const BH_CHUNK: Int = 4096;
+const BH_CHUNK: Int = 2048;
 const BH_NEVER: Int = 1000000000000;
 
 function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
@@ -1431,30 +1538,44 @@ function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], Strin
         return Result.Error("the file declares " + to_string(memory) + " bytes of memory, which costs "
                 + to_string(memory * BH_COST_PER_BYTE) + " here; the limit given is " + to_string(memory_limit));
     }
-    // Decode, node by node.
+    // Decode, node by node. A stored stream is read where it lies in the file — a block is given the
+    // file and the stream's bounds, so nothing is copied out first — and is only made into its own
+    // array when a stored node passes it on as output.
     let mutable streams: [BhStream] = [];
+    let mutable starts: [Int] = [];
     let mutable from: Int = c.at;
     let mutable t: Int = 0;
     while t < stored_count {
-        let mutable piece: [Int] = [];
-        let mutable b: Int = 0;
-        while b < stream_sizes[t] {
-            push(piece, file[from + b]);
-            b += 1;
-        }
-        push(streams, BhStream { bytes: piece });
+        push(streams, BhStream { bytes: [] });
+        push(starts, from);
         from += stream_sizes[t];
         t += 1;
     }
     let mutable v: Int = 0;
     while v < node_count {
-        let input: [Int] = streams[inputs[v]].bytes;
+        let source: Int = inputs[v];
+        let mutable input: [Int] = file;
+        let mutable lo: Int = 0;
+        let mutable hi: Int = 0;
+        if source < stored_count {
+            lo = starts[source];
+            hi = lo + stream_sizes[source];
+        } else {
+            input = streams[source].bytes;
+            hi = len(input);
+        }
         if blocks[v] == BH_BLOCK_STORED {
-            push(streams, BhStream { bytes: input });
+            let mutable piece: [Int] = [];
+            let mutable b: Int = lo;
+            while b < hi {
+                push(piece, input[b]);
+                b += 1;
+            }
+            push(streams, BhStream { bytes: piece });
         } else {
             let cfg: BhConfig = BhConfig { lc: params[5 * v], lp: params[5 * v + 1], pb: params[5 * v + 2],
                     literal_model: params[5 * v + 3], order2_bits: params[5 * v + 4] };
-            match bh_copy_block(input, 0, len(input), sizes[v], cfg) {
+            match bh_copy_block(input, lo, hi, sizes[v], cfg) {
                 Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
                 Ok(made) => { push(streams, BhStream { bytes: made }); }
             }

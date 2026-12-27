@@ -32,7 +32,8 @@ use "lib/hash.bx";
 | [`crc32_byte`](#crc32-byte) | function | CRC-32/ISO-HDLC — the one in zip, gzip, PNG and Ethernet. Reflected, polynomial 0xEDB88320, initial and final xor 0xFFFF |
 | [`adler32`](#adler32) | function | **Adler-32, RFC 1950** — the checksum a *zlib* stream carries, which is not the one a ZIP entry carries. It is weaker th |
 | [`adler32_text`](#adler32-text) | function | — |
-| [`crc32`](#crc32) | function | — |
+| [`crc32_table`](#crc32-table) | function | The 256 answers of `crc32_byte(i, 0)`: a byte's whole eight steps in one lookup. A `const` cannot be an array, so it is  |
+| [`crc32`](#crc32) | function | **Table-driven above 256 bytes, measured 2026-12-27:** the bit-at-a-time loop checked a megabyte in 7.4 ms, a quarter of |
 | [`crc32_text`](#crc32-text) | function | — |
 | [`fnv1a_32`](#fnv1a-32) | function | The multiply needs no wrapping helper: the hash is under 2^32 and the prime is under 2^25, so the product is under 2^57  |
 | [`fnv1a_32_text`](#fnv1a-32-text) | function | — |
@@ -186,9 +187,9 @@ CRC-32/ISO-HDLC — the one in zip, gzip, PNG and Ethernet. Reflected, polynomia
 
 **Promoted out of `tests/pass/bits.bx`, where it was written in v0.0.199 as proof that the new bit operations were enough to compute a real checksum.** It was correct there and is unchanged here, which is why this is `spec/1.0/ROADMAP-1.0.md` §E4 and the cheapest item on that board: the work was done, in the wrong place. The fixture keeps its own copy, deliberately — it is a demonstration that a reader can build a checksum from `bit_*` alone, and importing the answer from a library would delete the thing it demonstrates.
 
-Bit-at-a-time, no table. A 256-entry table is four times faster and would have to be built per call, since a `const` cannot be an array; when a caller measures this as the bottleneck the table belongs in their loop, built once.
+Bit-at-a-time, no table: the definition, and what `crc32_table` is built from.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L339)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L337)
 
 ### `adler32`
 {: #adler32}
@@ -201,7 +202,7 @@ pure function adler32(data: [Int]) -> Int
 
 **Not cryptographic either**, and weaker than CRC-32 at the job both do: Adler-32 is poor on short inputs, where the first sum barely moves. Fine for what RFC 1950 uses it for — catching a damaged stream — and wrong for anything that needs an adversary to fail.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L360)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L358)
 
 ### `adler32_text`
 {: #adler32-text}
@@ -210,7 +211,18 @@ pure function adler32(data: [Int]) -> Int
 pure function adler32_text(text: String) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L372)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L370)
+
+### `crc32_table`
+{: #crc32-table}
+
+```burxt
+pure function crc32_table() -> [Int] allocates
+```
+
+The 256 answers of `crc32_byte(i, 0)`: a byte's whole eight steps in one lookup. A `const` cannot be an array, so it is built per call — 2,048 steps, which a buffer of a few hundred bytes repays.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L376)
 
 ### `crc32`
 {: #crc32}
@@ -219,7 +231,9 @@ pure function adler32_text(text: String) -> Int
 pure function crc32(data: [Int]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L376)
+**Table-driven above 256 bytes, measured 2026-12-27:** the bit-at-a-time loop checked a megabyte in 7.4 ms, a quarter of all the time Black Hole took to decode one; with the table, 1.6 ms. Below 256 bytes the table costs more than it saves, so short inputs keep the plain loop. Same answers either way — the table is `crc32_byte` evaluated in advance, and a test compares the two.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L388)
 
 ### `crc32_text`
 {: #crc32-text}
@@ -228,7 +242,7 @@ pure function crc32(data: [Int]) -> Int
 pure function crc32_text(text: String) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L385)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L404)
 
 ### `fnv1a_32`
 {: #fnv1a-32}
@@ -239,7 +253,7 @@ pure function fnv1a_32(data: [Int]) -> Int
 
 The multiply needs no wrapping helper: the hash is under 2^32 and the prime is under 2^25, so the product is under 2^57 and `*` cannot trap. Mask after, exactly as SHA-256 does.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L414)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L433)
 
 ### `fnv1a_32_text`
 {: #fnv1a-32-text}
@@ -248,7 +262,7 @@ The multiply needs no wrapping helper: the hash is under 2^32 and the prime is u
 pure function fnv1a_32_text(text: String) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L423)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L442)
 
 ### `fnv1a_64`
 {: #fnv1a-64}
@@ -259,7 +273,7 @@ pure function fnv1a_64(data: [Int]) -> Int
 
 The 64-bit multiply overflows for almost every input, so it goes through the limb multiply. `hash_hex_int(fnv1a_64(...), 8)` is how to print one.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L434)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L453)
 
 ### `fnv1a_64_text`
 {: #fnv1a-64-text}
@@ -268,7 +282,7 @@ The 64-bit multiply overflows for almost every input, so it goes through the lim
 pure function fnv1a_64_text(text: String) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L443)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L462)
 
 ### `sha256_k`
 {: #sha256-k}
@@ -279,7 +293,7 @@ function sha256_k(mutable into: [Int]) -> Int
 
 The sixty-four round constants: the first 32 bits of the fractional part of the cube root of each of the first 64 primes. Filled into an array the caller owns, because a function with no region-carrying parameter cannot return one and a `const` cannot be an array.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L462)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L481)
 
 ### `sha256_block`
 {: #sha256-block}
@@ -294,7 +308,7 @@ One 64-byte block, folded into the eight-word state `h`.
 
 Every `+` in this function is between values under 2^32, in groups of at most five, so the largest intermediate is under 2^35 and none of them can trap. The `hash_mask_32` goes at the end of the sum, never between the terms.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L495)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L514)
 
 ### `sha256`
 {: #sha256}
@@ -311,7 +325,7 @@ Only the final block is built: whole blocks are read out of `data` where they li
 
 (`tail` would have been the name; it is a keyword in this language.)
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L562)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L581)
 
 ### `sha256_text`
 {: #sha256-text}
@@ -320,7 +334,7 @@ Only the final block is built: whole blocks are read out of `data` where they li
 function sha256_text(text: String) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L609)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L628)
 
 ### `sha512_k`
 {: #sha512-k}
@@ -333,7 +347,7 @@ The eighty round constants: the first 64 bits of the fractional part of the cube
 
 Each value above 2^63 is a negative Int holding the right bits. Nothing here compares them.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L627)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L646)
 
 ### `sha512_block`
 {: #sha512-block}
@@ -344,7 +358,7 @@ function sha512_block(mutable h: [Int], mutable w: [Int], message: [Int], at: In
 
 One 128-byte block. Every addition goes through `hash_add_wrapping_64`, because at this width `+` traps — that single difference from `sha256_block` is what 64-bit words cost.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L658)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L677)
 
 ### `sha512`
 {: #sha512}
@@ -357,7 +371,7 @@ SHA-512 of `data`, as 64 bytes.
 
 The length field is **128 bits**, not 64 — eight zero bytes then the eight that carry the bit count. Writing only eight bytes here is the other classic SHA-512 bug: it produces a hash that is right for every input under 112 bytes and wrong for everything above, which the 896-bit fixture catches.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L722)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L741)
 
 ### `sha512_text`
 {: #sha512-text}
@@ -366,7 +380,7 @@ The length field is **128 bits**, not 64 — eight zero bytes then the eight tha
 function sha512_text(text: String) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L771)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L790)
 
 ### `hmac_sha256`
 {: #hmac-sha256}
@@ -375,7 +389,7 @@ function sha512_text(text: String) -> [Int]
 function hmac_sha256(key: [Int], message: [Int]) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L793)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L812)
 
 ### `hmac_sha256_text`
 {: #hmac-sha256-text}
@@ -384,7 +398,7 @@ function hmac_sha256(key: [Int], message: [Int]) -> [Int]
 function hmac_sha256_text(key: String, message: String) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L828)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L847)
 
 ### `hmac_sha512`
 {: #hmac-sha512}
@@ -393,7 +407,7 @@ function hmac_sha256_text(key: String, message: String) -> [Int]
 function hmac_sha512(key: [Int], message: [Int]) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L832)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L851)
 
 ### `hmac_sha512_text`
 {: #hmac-sha512-text}
@@ -402,7 +416,7 @@ function hmac_sha512(key: [Int], message: [Int]) -> [Int]
 function hmac_sha512_text(key: String, message: String) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L867)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L886)
 
 ### `pbkdf2_sha256`
 {: #pbkdf2-sha256}
@@ -411,7 +425,7 @@ function hmac_sha512_text(key: String, message: String) -> [Int]
 function pbkdf2_sha256(password: [Int], salt: [Int], iterations: Int, length: Int) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L902)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L921)
 
 ### `pbkdf2_sha256_text`
 {: #pbkdf2-sha256-text}
@@ -420,7 +434,7 @@ function pbkdf2_sha256(password: [Int], salt: [Int], iterations: Int, length: In
 function pbkdf2_sha256_text(password: String, salt: String, iterations: Int, length: Int) -> [Int]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L949)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/hash.bx#L968)
 
 
 {% endraw %}

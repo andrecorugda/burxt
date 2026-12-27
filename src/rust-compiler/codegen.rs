@@ -84,6 +84,10 @@ pub struct CodeGen<'ctx> {
     /// region mark is an integer and the chunk table is `alloc_fn`'s business alone
     heap: Option<inkwell::values::GlobalValue<'ctx>>,
     alloc_fn: Option<FunctionValue<'ctx>>,
+    /// Every constant string already in the module, by its text, so the same text is one global.
+    /// Without it each function carried its own copy of the stack-overflow message: 37 copies,
+    /// 9 KB of a 65 KB WebAssembly decoder (measured 2026-12-27).
+    strings: std::cell::RefCell<std::collections::HashMap<String, inkwell::values::GlobalValue<'ctx>>>,
     /// M17's two runtime functions and the fingerprint their tags mix in, all lazily made —
     /// a program that never holds a value pays for none of it.
     hold_fn: Option<FunctionValue<'ctx>>,
@@ -243,6 +247,7 @@ impl<'ctx> CodeGen<'ctx> {
             narrow_check_fn: None,
             heap: None,
             alloc_fn: None,
+            strings: std::cell::RefCell::new(std::collections::HashMap::new()),
             hold_fn: None,
             held_fn: None,
             module_fingerprint: None,
@@ -7634,15 +7639,24 @@ impl<'ctx> CodeGen<'ctx> {
     fn global_str(&self, s: &str, name: &str) -> PointerValue<'ctx> {
         let i64t = self.ctx.i64_type();
         let i8t = self.ctx.i8_type();
-        let mut bytes: Vec<inkwell::values::IntValue> =
-            s.bytes().map(|b| i8t.const_int(b as u64, false)).collect();
-        bytes.push(i8t.const_zero());
-        let body = i8t.const_array(&bytes);
-        let whole = self.ctx.const_struct(&[i64t.const_int(s.len() as u64, false).into(), body.into()], false);
-        let gv = self.module.add_global(whole.get_type(), None, name);
-        gv.set_initializer(&whole);
-        gv.set_constant(true);
-        gv.set_linkage(inkwell::module::Linkage::Private);
+        let known = self.strings.borrow().get(s).copied();
+        let gv = match known {
+            Some(gv) => gv,
+            None => {
+                let mut bytes: Vec<inkwell::values::IntValue> =
+                    s.bytes().map(|b| i8t.const_int(b as u64, false)).collect();
+                bytes.push(i8t.const_zero());
+                let body = i8t.const_array(&bytes);
+                let whole =
+                    self.ctx.const_struct(&[i64t.const_int(s.len() as u64, false).into(), body.into()], false);
+                let gv = self.module.add_global(whole.get_type(), None, name);
+                gv.set_initializer(&whole);
+                gv.set_constant(true);
+                gv.set_linkage(inkwell::module::Linkage::Private);
+                self.strings.borrow_mut().insert(s.to_string(), gv);
+                gv
+            }
+        };
         unsafe {
             self.builder
                 .build_gep(

@@ -292,3 +292,45 @@ switching dense to LZMA's literal coding made it fail, 289,693 against 287,723),
 `black_hole_refuses_a_hostile_file_by_name` (seven crafted lies, each refused with its rule named, then
 3,000 seeded mutations, none crashing and none accepted wrongly), and
 `the_black_hole_decoder_builds_to_wasm_under_64_kb`.
+
+## 15. Decode speed, second pass (2026-12-27, Burxt 1.9.1)
+
+§14 recorded fast mode decoding in 30 ms against xz's 9 ms, and the page loading 60 ms later than
+gzip on a fast connection. Profiled rather than guessed — by timing each phase natively, and with
+node's sampling profiler on the wasm build — the time was in four places, none of them the model:
+
+| found | fix | measured effect |
+|---|---|---|
+| `crc32` ran bit by bit: 7.4 ms of 29.5 | table-driven above 256 bytes, in `std/hash.bx` | 1.8 ms; every zip, gzip and PNG check gains too |
+| stored streams were copied out of the file before decoding | blocks read the file in place | about 0.7 ms |
+| `bh_bit` was one call per bit, its state reloaded around each, a third of wasm time | the multi-bit loops keep the coder in locals | native 23 → 20 ms on the old page |
+| the decode was one long call, which a browser's engine never moves to its optimising tier | the copy block runs in 16 KB slices, one call each | Chromium 60 → 47 ms |
+
+**And a compiler defect:** the Rust compiler gave every function its own copy of each runtime
+message — 37 copies of the stack-overflow text, 9 KB of the 65 KB decoder. One constant per text
+now (`a_runtime_message_is_one_constant_however_many_functions_raise_it`); the decoder is 55,732
+bytes, and comet's page module fell 12%, from 1,044,165 to 921,461 bytes.
+
+The page also starts both downloads from `<link rel="preload">` and begins decoding while star's
+driver is still arriving. The parser's chunk is 2,048 bytes rather than 4,096: larger chunks were
+measured WORSE (16 KB: +300 bytes, 64 KB: +1,945), because each chunk is priced from the model as
+it stood when the chunk began, and stale prices cost more than the boundaries do.
+
+**Where it stands**, on the 921,461-byte module:
+
+| | bytes | decode, native |
+|---|---|---|
+| gzip -9 | 242,158 | — |
+| zstd -22 | 176,876 | — |
+| Black Hole, fast | 155,110 | 23 ms (wasm in node: 33 ms) |
+| xz -9e | 152,024 | 10 ms |
+| Black Hole, dense | 149,879 | 62 ms |
+
+**Still missed:** fast mode decodes at 2.3× xz's time, not parity. What remains is the cost of
+the representation, not the coder: the output is an `[Int]` of eight bytes per byte grown by
+`push`, and a megabyte appended costs 6 ms in fresh pages and growth copies where an in-place write
+costs 0.4. Closing it needs a way to allocate an array of known length, a language question.
+
+**The input ablation** (dense mode, each input's weight forced to zero in encoder and decoder):
+without the byte at the last copy distance +3,645 bytes; order 0 +1,654; order 1 +843; order 2
++708; order 3 +207. All five stay.

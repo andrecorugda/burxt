@@ -2920,6 +2920,20 @@
  },
  {
   "kind": "class",
+  "name": "BhCopy",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhcopy",
+  "where": "class BhCopy"
+ },
+ {
+  "kind": "function",
+  "name": "bh_copy_run",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-copy-run",
+  "where": "function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [Int], size: Int, cfg: BhConfig) -> Int"
+ },
+ {
+  "kind": "class",
   "name": "BhEnc",
   "text": "lib/blackhole.bx",
   "url": "/reference/blackhole.html#bhenc",
@@ -3484,6 +3498,13 @@
   "text": "lib/hash.bx",
   "url": "/reference/hash.html#adler32-text",
   "where": "pure function adler32_text(text: String) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "crc32_table",
+  "text": "lib/hash.bx",
+  "url": "/reference/hash.html#crc32-table",
+  "where": "pure function crc32_table() -> [Int] allocates"
  },
  {
   "kind": "function",
