@@ -1,0 +1,5 @@
+// The dividend is past the 64-bit path once scaled, and the quotient is past a Decimal<2>.
+let a: Decimal<2, RoundHalfEven> = 90000000000000000.00;
+let b: Decimal<2, RoundHalfEven> = 0.01;
+let c: Decimal<2, RoundHalfEven> = a / b;
+print(c);

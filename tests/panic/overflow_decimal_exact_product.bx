@@ -1,0 +1,5 @@
+// Nothing is dropped here, so nothing rounds and no contract is asked for. The product is still too
+// large for the type, and that must stop the program rather than keep the low 64 bits.
+let a: Decimal<2> = 10000000000.00;
+let c: Decimal<4> = a * a;
+print(c);

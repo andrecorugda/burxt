@@ -1,0 +1,5 @@
+// The product fits 64 bits on its own; widening it to nine places does not.
+let a: Decimal<1> = 3000000000.0;
+let b: Decimal<1> = 4.0;
+let c: Decimal<9, RoundHalfEven> = a * b;
+print(c);
