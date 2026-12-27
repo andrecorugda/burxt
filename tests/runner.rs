@@ -7418,7 +7418,7 @@ print("round-trip ok " + to_string(good));
              \x20   assert zlib.decompress(dense, -15) == raw, f'{os.path.basename(base)}: zlib gave back other bytes'\n\
              \x20   assert len(dense) <= len(fixed), f'{os.path.basename(base)}: dense {len(dense)} > fixed {len(fixed)}'\n\
              \x20   if base.endswith('words'):\n\
-             \x20       assert len(dense) < 13079, f'words: {len(dense)}, not below the 13,079 greedy matching gave'\n\
+             \x20       assert len(dense) < 12355, f'words: {len(dense)}, not below the 12,355 lazy matching gave, so optimal parsing is not running'\n\
              \x20   if base.endswith('random'):\n\
              \x20       bound = len(raw) + 5 * (len(raw) // 65535 + 1)\n\
              \x20       assert len(dense) <= bound, f'random: {len(dense)} > {bound}, so it was not stored'\n\
@@ -7431,6 +7431,65 @@ print("round-trip ok " + to_string(good));
     let why = String::from_utf8_lossy(&checked.stderr).to_string();
     let _ = fs::remove_dir_all(&scratch);
     assert!(checked.status.success(), "the dense streams failed zlib's check:\n{}{}", verdict, why);
+}
+
+/// **The dense writer beats zlib at its strongest level.** spec/N10-BLACKHOLE.md stage 0's gate:
+/// on every `lib/*.bx` together, `deflate_dense_into` must write fewer bytes than zlib level 9.
+/// Both sides compress the same files in the same run, so the comparison holds whatever the library
+/// holds that day.
+#[test]
+fn the_dense_deflate_beats_zlib_level_nine() {
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus(
+        "gate",
+        r#"use "{LIB}/deflate.bx";
+use "{LIB}/files.bx";
+use "{LIB}/string.bx";
+match file_list_directory("{LIB}") {
+    None => { print("no lib"); }
+    Some(found) => {
+        for f in found {
+            if string_ends_with(f, ".bx") {
+                match file_read_bytes("{LIB}/" + f) {
+                    None => { print("unreadable " + f); }
+                    Some(data) => {
+                        let mutable dense: [Int] = [];
+                        let n: Int = deflate_dense_into(dense, data);
+                        let w: Int = write_bytes(f + ".dense", dense);
+                    }
+                }
+            }
+        }
+    }
+}
+"#,
+    );
+    assert!(ok, "the program did not run:\n{}{}", said, complaint);
+    let checked = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sys, glob, os, zlib\n\
+             into, lib = sys.argv[1], sys.argv[2]\n\
+             dense = zlib9 = files = 0\n\
+             for path in sorted(glob.glob(os.path.join(lib, '*.bx'))):\n\
+             \x20   raw = open(path, 'rb').read()\n\
+             \x20   co = zlib.compressobj(9, zlib.DEFLATED, -15)\n\
+             \x20   zlib9 += len(co.compress(raw) + co.flush())\n\
+             \x20   ours = open(os.path.join(into, os.path.basename(path) + '.dense'), 'rb').read()\n\
+             \x20   assert zlib.decompress(ours, -15) == raw, path\n\
+             \x20   dense += len(ours)\n\
+             \x20   files += 1\n\
+             print(files, dense, zlib9)\n\
+             assert files >= 30, f'only {files} files'\n\
+             assert dense < zlib9, f'dense {dense} is not below zlib level 9 {zlib9}'\n",
+        )
+        .arg(&scratch)
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("lib"))
+        .output()
+        .expect("python3");
+    let verdict = String::from_utf8_lossy(&checked.stdout).trim().to_string();
+    let why = String::from_utf8_lossy(&checked.stderr).to_string();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(checked.status.success(), "files, dense bytes, zlib 9 bytes: {}\n{}", verdict, why);
 }
 
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**

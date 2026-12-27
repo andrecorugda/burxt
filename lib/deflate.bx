@@ -632,6 +632,174 @@ function deflate_tokens(data: [Int], chain: Int, lazy: Bool) -> [Int] {
     return tokens;
 }
 
+// What each symbol costs, in bits, under the codes a token list would get: one table for the
+// literal/length alphabet (286) and one for distances (30), from the whole list's counts. A symbol
+// the list never used gets 15 bits, the most a code can take, so the search may still choose it.
+function deflate_costs(state: Deflater, tokens: [Int]) -> [Int] {
+    let mutable lit_counts: [Int] = [];
+    let mutable dist_counts: [Int] = [];
+    let mutable s: Int = 0;
+    while s < 286 { push(lit_counts, 0); s = s + 1; }
+    let mutable z: Int = 0;
+    while z < 30 { push(dist_counts, 0); z = z + 1; }
+    lit_counts[256] = 1;
+    let mutable i: Int = 0;
+    while i < len(tokens) {
+        let t: Int = tokens[i];
+        if t >= 259 {
+            let slot: Int = deflate_length_slot(state, t - 256);
+            lit_counts[257 + slot] = lit_counts[257 + slot] + 1;
+            let ds: Int = deflate_distance_slot(state, tokens[i + 1]);
+            dist_counts[ds] = dist_counts[ds] + 1;
+            i = i + 2;
+        } else {
+            lit_counts[t] = lit_counts[t] + 1;
+            i = i + 1;
+        }
+    }
+    let lit_lengths: [Int] = deflate_code_lengths(lit_counts, 15);
+    let dist_lengths: [Int] = deflate_code_lengths(dist_counts, 15);
+    let mutable costs: [Int] = [];
+    for l in lit_lengths {
+        if l == 0 { push(costs, 15); } else { push(costs, l); }
+    }
+    for l in dist_lengths {
+        if l == 0 { push(costs, 15); } else { push(costs, l); }
+    }
+    return costs;
+}
+
+// **Optimal parsing.** Greedy and lazy matching decide one position at a time; this finds the
+// cheapest sequence of literals and matches for the whole input under a bit-cost model, by dynamic
+// programming over positions (Zopfli's approach, kept to DEFLATE's own format). For every position
+// the chain search records, for each match length, the nearest distance that reaches it; every
+// length 3..longest is then a way forward, at its cost. The model starts from the lazy tokens and
+// is rebuilt from each round's result, `rounds` times.
+function deflate_optimal_tokens(data: [Int], chain: Int, rounds: Int) -> [Int] {
+    let mutable tables: Deflater = Deflater {
+        bits: 0, nbits: 0,
+        length_base: [], length_extra: [], dist_base: [], dist_extra: [],
+        head: [], prev: [],
+    };
+    let _t: Int = deflate_fill_tables(tables);
+    let count: Int = len(data);
+    let mutable tokens: [Int] = deflate_tokens(data, chain, true);
+    let mutable round: Int = 0;
+    while round < rounds {
+        let costs: [Int] = deflate_costs(tables, tokens);
+        // The cost of each length (3..258) and each distance slot, extra bits included.
+        let mutable length_cost: [Int] = [];
+        let mutable l: Int = 0;
+        while l <= 258 {
+            if l < 3 {
+                push(length_cost, 0);
+            } else {
+                let slot: Int = deflate_length_slot(tables, l);
+                push(length_cost, costs[257 + slot] + tables.length_extra[slot]);
+            }
+            l = l + 1;
+        }
+        let mutable d: Deflater = Deflater {
+            bits: 0, nbits: 0,
+            length_base: [], length_extra: [], dist_base: [], dist_extra: [],
+            head: [], prev: [],
+        };
+        let _h: Int = deflate_start_hash(d, count);
+        let big: Int = 1000000000000;
+        let mutable best: [Int] = [];
+        let mutable step_length: [Int] = [];
+        let mutable step_distance: [Int] = [];
+        let mutable p: Int = 0;
+        while p <= count {
+            push(best, big);
+            push(step_length, 0);
+            push(step_distance, 0);
+            p = p + 1;
+        }
+        best[0] = 0;
+        let mutable nearest: [Int] = [];
+        let mutable q: Int = 0;
+        while q <= 258 { push(nearest, 0); q = q + 1; }
+        let mutable at: Int = 0;
+        while at < count {
+            // A literal is always a way forward.
+            let lit: Int = best[at] + costs[data[at]];
+            if lit < best[at + 1] {
+                best[at + 1] = lit;
+                step_length[at + 1] = 1;
+                step_distance[at + 1] = 0;
+            }
+            if at + 2 < count {
+                let mutable room: Int = count - at;
+                if room > 258 { room = 258; }
+                let mutable reach: Int = 0;
+                let mutable candidate: Int = d.head[deflate_hash(data, at)];
+                let mutable tries: Int = 0;
+                while candidate >= 0 && tries < chain && reach < room {
+                    let distance: Int = at - candidate;
+                    if distance > 32768 {
+                        break;
+                    }
+                    if data[candidate + reach] == data[at + reach] || reach == 0 {
+                        let mutable length: Int = 0;
+                        while length < room {
+                            if data[candidate + length] != data[at + length] {
+                                break;
+                            }
+                            length = length + 1;
+                        }
+                        while reach < length {
+                            reach = reach + 1;
+                            nearest[reach] = distance;
+                        }
+                    }
+                    tries = tries + 1;
+                    candidate = d.prev[candidate];
+                }
+                let mutable m: Int = 3;
+                while m <= reach {
+                    let dist: Int = nearest[m];
+                    if !(m == 3 && dist > 4096) {
+                        let ds: Int = deflate_distance_slot(tables, dist);
+                        let cost: Int = best[at] + length_cost[m] + costs[286 + ds] + tables.dist_extra[ds];
+                        if cost < best[at + m] {
+                            best[at + m] = cost;
+                            step_length[at + m] = m;
+                            step_distance[at + m] = dist;
+                        }
+                    }
+                    m = m + 1;
+                }
+                let _r: Int = deflate_remember(d, data, at);
+            }
+            at = at + 1;
+        }
+        // Walk back from the end, then lay the steps out forwards.
+        let mutable steps: [Int] = [];
+        let mutable back: Int = count;
+        while back > 0 {
+            push(steps, back);
+            back = back - step_length[back];
+        }
+        let mutable next: [Int] = [];
+        let mutable k: Int = len(steps) - 1;
+        while k >= 0 {
+            let end: Int = steps[k];
+            let size: Int = step_length[end];
+            if size == 1 {
+                push(next, data[end - 1]);
+            } else {
+                push(next, 256 + size);
+                push(next, step_distance[end]);
+            }
+            k = k - 1;
+        }
+        tokens = next;
+        round = round + 1;
+    }
+    return tokens;
+}
+
 // A sequence of code lengths as RFC 1951's code-length alphabet (§3.2.7), as pairs: the symbol, then
 // the value of its extra bits. 16 repeats the previous length 3..6 times, 17 writes 3..10 zeros, 18
 // writes 11..138 zeros.
@@ -884,7 +1052,7 @@ function deflate_write_block(mutable state: Deflater, mutable out: [Int], tokens
 // **The dense door.** A raw DEFLATE stream, as `deflate_into` writes, smaller: blocks of at most
 // 16,384 tokens, each in its cheapest form. Answers the length of `out`.
 function deflate_dense_into(mutable out: [Int], data: [Int]) -> Int {
-    let tokens: [Int] = deflate_tokens(data, 4096, true);
+    let tokens: [Int] = deflate_optimal_tokens(data, 4096, 5);
     let mutable d: Deflater = Deflater {
         bits: 0, nbits: 0,
         length_base: [], length_extra: [], dist_base: [], dist_extra: [],
