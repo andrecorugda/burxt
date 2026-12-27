@@ -40,6 +40,25 @@
 // near level 1, which is where the artefact this replaces already sits.
 //
 // ============================================================================
+// THE DENSE WRITER, AND WHAT IT MEASURED (2026-12-27)
+// ============================================================================
+//
+// The paragraph above was right that Huffman coding is the small half — and wrong that the rest was
+// a few percent. `deflate_dense_into`, at the bottom of this file, is the second door: dynamic codes
+// per block, the cheapest of stored, fixed and dynamic for each, lazy matching over a 4,096-long
+// chain, then optimal parsing. It is Black Hole's stage 0 (spec/N10-BLACKHOLE.md). Measured:
+//
+//                                     lib/*.bx (31 files)   comet's playground.wasm
+//     deflate_into (fixed codes)          305,180              —
+//     dense, greedy matching              257,246              —
+//     dense, lazy matching                249,441              255,348
+//     dense, optimal parsing (5 rounds)   242,423              245,252
+//     zlib level 9 / gzip -9              250,676              253,860
+//
+// `deflate_into` keeps its bytes: zip, png and the .vsix packer depend on them, and a test pins them.
+// Dense is the slower door — 6.2 s for that 1 MB module — and the smaller one.
+//
+// ============================================================================
 // THE TWO BIT ORDERS, WHICH IS THE CLASSIC WAY TO GET THIS WRONG
 // ============================================================================
 //
@@ -437,7 +456,7 @@ function deflate_into(mutable out: [Int], data: [Int]) -> Int {
             //
             // Sixteen times the search buys **0.1%**, so the cap is not what stands between this and
             // zlib — dynamic Huffman is. Anyone tempted to tune this number should read that table
-            // first and go build the dynamic encoder instead.
+            // first and go build the dynamic encoder instead. (It exists now: `deflate_dense_into`.)
             let mutable tries: Int = 0;
             while candidate >= 0 {
                 if tries >= 64 {
@@ -635,7 +654,7 @@ function deflate_tokens(data: [Int], chain: Int, lazy: Bool) -> [Int] {
 // What each symbol costs, in bits, under the codes a token list would get: one table for the
 // literal/length alphabet (286) and one for distances (30), from the whole list's counts. A symbol
 // the list never used gets 15 bits, the most a code can take, so the search may still choose it.
-function deflate_costs(state: Deflater, tokens: [Int]) -> [Int] {
+pure function deflate_costs(state: Deflater, tokens: [Int]) -> [Int] allocates {
     let mutable lit_counts: [Int] = [];
     let mutable dist_counts: [Int] = [];
     let mutable s: Int = 0;
@@ -1039,14 +1058,14 @@ function deflate_write_block(mutable state: Deflater, mutable out: [Int], tokens
             y = y + 2;
         }
         return deflate_write_tokens(state, out, tokens, from, to,
-            deflate_canonical_codes(lit_lengths), lit_lengths, deflate_canonical_codes(dist_lengths), dist_lengths);
+                deflate_canonical_codes(lit_lengths), lit_lengths, deflate_canonical_codes(dist_lengths), dist_lengths);
     }
     let _t: Int = deflate_put_bits(state, out, 1, 2);
     let mutable fixed_dist: [Int] = [];
     let mutable g: Int = 0;
     while g < 30 { push(fixed_dist, 5); g = g + 1; }
     return deflate_write_tokens(state, out, tokens, from, to,
-        deflate_canonical_codes(fixed), fixed, deflate_canonical_codes(fixed_dist), fixed_dist);
+            deflate_canonical_codes(fixed), fixed, deflate_canonical_codes(fixed_dist), fixed_dist);
 }
 
 // **The dense door.** A raw DEFLATE stream, as `deflate_into` writes, smaller: blocks of at most

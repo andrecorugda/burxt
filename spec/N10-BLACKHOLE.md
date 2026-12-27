@@ -1,7 +1,11 @@
 # Burxt — Black Hole, a compressor (N10)
 
-> Status: **specified 2026-12-27, not built.** Named and scoped with Andre in one conversation; every
-> number below was measured that day, on this machine, against comet's `web/playground.wasm`.
+> Status: **specified 2026-12-27; stage 0 DONE the same day.** `deflate_dense_into` in
+> `lib/deflate.bx` writes standard DEFLATE **3.4% smaller than gzip -9** on comet's
+> `web/playground.wasm` (245,252 bytes against 253,860, module 1,043,949 bytes) and **3.3% smaller than
+> zlib level 9** on all of `lib/*.bx` (242,423 against 250,676), by dynamic codes per block, lazy
+> matching and optimal parsing; `gunzip` returns the exact module. Stage 1 — the `.bh` format — is next.
+> Every number below was measured that day, on this machine.
 
 ## 0. The claim
 

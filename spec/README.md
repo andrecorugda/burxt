@@ -26,7 +26,7 @@ of thirty "plans" cannot tell which describe a language that exists.
 | [`NOVELTY.md`](NOVELTY.md) | **ambition**: what Burxt exists to solve that other languages do not |
 | [`FAR-HORIZON-ROADMAP.md`](FAR-HORIZON-ROADMAP.md) | direction only, deliberately not a plan |
 | [`N9-VECTORS-EXACTLY.md`](N9-VECTORS-EXACTLY.md) | rows 1–5 shipped; 6–9 are open |
-| [`N10-BLACKHOLE.md`](N10-BLACKHOLE.md) | **Black Hole, Burxt's own lossless compressor** (`.bh`, `std/blackhole.bx`) — smaller than xz, a hostile file refused before a byte is unpacked, a decoder under 64 KB. Specified and approved 2026-12-27, **not built**; stage 0 is next |
+| [`N10-BLACKHOLE.md`](N10-BLACKHOLE.md) | **Black Hole, Burxt's own lossless compressor** (`.bh`, `std/blackhole.bx`) — smaller than xz, a hostile file refused before a byte is unpacked, a decoder under 64 KB. Specified and approved 2026-12-27; **stage 0 DONE** the same day (`deflate_dense_into`, 3.4% under gzip -9); stage 1, the `.bh` format, is next |
 | [`A8.0-RECORD-UPDATE.md`](A8.0-RECORD-UPDATE.md) | specified, **undecided** — Andre's call |
 | [`A9.0-PROMISES-HELD.md`](A9.0-PROMISES-HELD.md) | **the compiler refuses a weakened promise** unless `burxt.promises` records it with a reason — specified 2026-12-26, **undecided**, Andre's call |
 | [`M16-NETWORK.md`](1.1/M16-NETWORK.md) | **sockets and processes, DONE** after 1.0.0 — and the wall that was one builtin |

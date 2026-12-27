@@ -2549,6 +2549,20 @@
  },
  {
   "kind": "function",
+  "name": "deflate_code_lengths",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-code-lengths",
+  "where": "pure function deflate_code_lengths(counts: [Int], limit: Int) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_canonical_codes",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-canonical-codes",
+  "where": "pure function deflate_canonical_codes(lengths: [Int]) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
   "name": "deflate_put_length",
   "text": "lib/deflate.bx",
   "url": "/reference/deflate.html#deflate-put-length",
@@ -2588,6 +2602,97 @@
   "text": "lib/deflate.bx",
   "url": "/reference/deflate.html#deflate-into",
   "where": "function deflate_into(mutable out: [Int], data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_length_slot",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-length-slot",
+  "where": "pure function deflate_length_slot(state: Deflater, length: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_distance_slot",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-distance-slot",
+  "where": "pure function deflate_distance_slot(state: Deflater, distance: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_longest",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-longest",
+  "where": "pure function deflate_longest(state: Deflater, data: [Int], at: Int, chain: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_enter",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-enter",
+  "where": "function deflate_enter(mutable state: Deflater, data: [Int], from: Int, to: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_tokens",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-tokens",
+  "where": "function deflate_tokens(data: [Int], chain: Int, lazy: Bool) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_costs",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-costs",
+  "where": "pure function deflate_costs(state: Deflater, tokens: [Int]) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_optimal_tokens",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-optimal-tokens",
+  "where": "function deflate_optimal_tokens(data: [Int], chain: Int, rounds: Int) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_run_lengths",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-run-lengths",
+  "where": "pure function deflate_run_lengths(lengths: [Int]) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_run_extra",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-run-extra",
+  "where": "pure function deflate_run_extra(symbol: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_fixed_lengths",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-fixed-lengths",
+  "where": "pure function deflate_fixed_lengths() -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_write_tokens",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-write-tokens",
+  "where": "function deflate_write_tokens(mutable state: Deflater, mutable out: [Int], tokens: [Int], from: Int, to: Int,"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_write_block",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-write-block",
+  "where": "function deflate_write_block(mutable state: Deflater, mutable out: [Int], tokens: [Int], from: Int, to: Int,"
+ },
+ {
+  "kind": "function",
+  "name": "deflate_dense_into",
+  "text": "lib/deflate.bx",
+  "url": "/reference/deflate.html#deflate-dense-into",
+  "where": "function deflate_dense_into(mutable out: [Int], data: [Int]) -> Int"
  },
  {
   "kind": "class",
