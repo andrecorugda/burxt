@@ -1,0 +1,195 @@
+// The bounds on a persistent connection, and the rule that an idle one is given up when somebody else
+// is waiting: `http_serve_on_keeping` with its own `HttpKeepAlive`. The companion of
+// `http_keep_alive.bx`, which covers the protocol.
+use "../../lib/http.bx";
+use "../../lib/os.bx";
+use "../../lib/time.bx";
+use "../../lib/option.bx";
+
+class Pages { name: String }
+implement Handler for Pages {
+    function (self) handle(request: HttpRequest) -> HttpResponse allocates {
+        if request.path == "/stop" { exit(0); }
+        if request.path == "/bye" {
+            return http_with_header(http_text("bye\n"), "Connection", "close");
+        }
+        return http_text(self.name + " at " + request.path + "\n");
+    }
+}
+
+// One response off a connection, and whatever arrived after it.
+class Got { head: String, body: String, rest: String }
+
+function take(fd: Int, carried: String, bodiless: Bool) -> Got allocates touches network {
+    let mutable text: String = carried;
+    while true {
+        let at: Int = string_find(text, "\r\n\r\n");
+        if at >= 0 {
+            let head: String = substring(text, 0, at + 2);
+            let mutable want: Int = 0;
+            let marker: Int = string_find(head, "Content-Length: ");
+            if marker >= 0 && !bodiless {
+                let after: String = substring(head, marker + 16, len(head) - marker - 16);
+                let digits: String = substring(after, 0, string_find(after, "\r\n"));
+                want = string_to_int(digits, 0);
+            }
+            if len(text) >= at + 4 + want {
+                return Got { head: head, body: substring(text, at + 4, want),
+                        rest: substring(text, at + 4 + want, len(text) - at - 4 - want) };
+            }
+        }
+        match net_read(fd, 4096) {
+            None => { return Got { head: "", body: "", rest: text }; }
+            Some(chunk) => {
+                if len(chunk) == 0 { return Got { head: "", body: "", rest: text }; }
+                text = text + chunk;
+            }
+        }
+    }
+    return Got { head: "", body: "", rest: text };
+}
+
+// The server closed its end: the next read is an end of stream, not data and not a timeout.
+function closed(fd: Int) -> Bool allocates touches network {
+    match net_read(fd, 4096) {
+        None => { return false; }
+        Some(chunk) => { return len(chunk) == 0; }
+    }
+}
+
+function status(got: Got) -> String allocates {
+    if len(got.head) == 0 { return "nothing"; }
+    return substring(got.head, 9, 3);
+}
+
+function says(got: Got, what: String) -> Bool {
+    return string_contains(got.head, what);
+}
+
+function answer(label: String, got: Got) -> Bool allocates touches input {
+    print(label + ": " + status(got) + " " + string_trim(got.body));
+    return os_flush();
+}
+
+function fact(label: String, holds: Bool) -> Bool touches input {
+    print(label + ": " + to_string(holds));
+    return os_flush();
+}
+
+function open(port: Int) -> Int allocates touches network, input {
+    match net_connect_ipv4(127, 0, 0, 1, port) {
+        None => { print("could not connect"); exit(1); }
+        Some(fd) => {
+            let bounded: Bool = net_set_timeouts(fd, 12);
+            return fd;
+        }
+    }
+    return 0 - 1;
+}
+
+function send_text(fd: Int, text: String) -> Bool allocates touches network {
+    match net_write(fd, text) {
+        None => { return false; }
+        Some(n) => { return true; }
+    }
+}
+
+function get(fd: Int, path: String, carried: String) -> Got allocates touches network {
+    let sent: Bool = send_text(fd, "GET " + path + " HTTP/1.1\r\nHost: x\r\n\r\n");
+    return take(fd, carried, false);
+}
+
+function since(started: Int) -> Int touches clock {
+    return divide_floor(option_or(time_since_micros(started), 0), 1000);
+}
+
+// A server of its own for each set of bounds, asked to leave with `/stop`.
+function serve(pages: Pages, keep: HttpKeepAlive) -> Int allocates touches network, commands, input, clock {
+    match net_listen_any_port(16) {
+        None => { print("could not listen"); exit(1); }
+        Some(server) => {
+            match net_port_of(server) {
+                None => { print("no port"); exit(1); }
+                Some(port) => {
+                    if os_fork() == 0 {
+                        let mine: Int = alarm(40);
+                        let served: Int = http_serve_on_keeping(server, pages, 4096, keep);
+                        exit(0);
+                    }
+                    let done: Bool = net_close(server);
+                    return port;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+function stop(port: Int) -> Int allocates touches network, commands, input {
+    match http_get(127, 0, 0, 1, port, "localhost", "/stop") {
+        Ok(r) => { }
+        Error(why) => { }
+    }
+    return os_wait_for_child();
+}
+
+function talk() -> Int allocates touches network, commands, input, clock {
+    let pages: Pages = Pages { name: "galactic" };
+    let own: Int = alarm(40);
+
+    // Three requests to a connection, then `close` on the last.
+    let few: Int = serve(pages, HttpKeepAlive { idle_seconds: 2, max_requests: 3 });
+    let fd: Int = open(few);
+    let one: Got = get(fd, "/1", "");
+    let a: Bool = fact("first of three says max=2", says(one, "Keep-Alive: timeout=2, max=2"));
+    let two: Got = get(fd, "/2", one.rest);
+    let b: Bool = fact("second of three stays", says(two, "Connection: keep-alive"));
+    let three: Got = get(fd, "/3", two.rest);
+    let c: Bool = answer("third of three", three);
+    let d: Bool = fact("the third says close and closes", says(three, "Connection: close") && closed(fd));
+    let e: Bool = net_close(fd);
+
+    let asks: Int = open(few);
+    let bye: Got = get(asks, "/bye", "");
+    let f: Bool = fact("a handler's `Connection: close` closes",
+            says(bye, "Connection: close") && !says(bye, "keep-alive") && closed(asks));
+    let g: Bool = net_close(asks);
+
+    let quiet: Int = open(few);
+    let first: Got = get(quiet, "/q", "");
+    let started: Int = option_or(time_wall_micros(), 0);
+    let gone: Bool = closed(quiet);
+    let ms: Int = since(started);
+    let h: Bool = fact("a 2 second idle limit is the one used", gone && ms >= 1200 && ms < 4500);
+    let i: Bool = net_close(quiet);
+    let reaped: Int = stop(few);
+
+    // One request per connection.
+    let off: Int = serve(pages, HttpKeepAlive { idle_seconds: 2, max_requests: 1 });
+    let single: Int = open(off);
+    let only: Got = get(single, "/only", "");
+    let j: Bool = fact("`max_requests: 1` turns it off", says(only, "Connection: close") && closed(single));
+    let k: Bool = net_close(single);
+    let reaped_off: Int = stop(off);
+
+    // One connection at a time and a ten second limit: a quiet visitor must not make the next wait.
+    let patient: Int = serve(pages, HttpKeepAlive { idle_seconds: 10, max_requests: 100 });
+    let holder: Int = open(patient);
+    let held: Got = get(holder, "/held", "");
+    let l: Bool = fact("the quiet one was told it may stay", says(held, "Connection: keep-alive"));
+    let paused: Bool = os_sleep(1200);
+    let again: Got = get(holder, "/again", held.rest);
+    let m: Bool = answer("quiet for a second, alone, and still there", again);
+    let other: Int = open(patient);
+    let asked: Int = option_or(time_wall_micros(), 0);
+    let next: Got = get(other, "/next", "");
+    let waited: Int = since(asked);
+    let n: Bool = answer("a newcomer", next);
+    let o: Bool = fact("answered without waiting out the limit", waited < 3000);
+    let p: Bool = fact("the quiet one was closed for it", closed(holder));
+    let q: Bool = net_close(holder);
+    let r: Bool = net_close(other);
+    let reaped_patient: Int = stop(patient);
+    return 0;
+}
+let r: Int = talk();

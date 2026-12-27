@@ -360,6 +360,39 @@ function net_write(fd: Int, text: String) -> Option<Int> touches network {
     return Option.Some(sent);
 }
 
+external function poll(fds: CPointer, count: Int, timeout_ms: i32) -> CInt touches network;
+
+// Waits up to `ms` milliseconds for either of two sockets to have something to read — data, a new
+// connection on a listener, or the peer's close. Answers 1 for `first`, 2 for `second`, 3 for both,
+// 0 for neither. Pass -1 as `second` to watch one socket.
+function net_wait_readable(first: Int, second: Int, ms: Int) -> Int allocates touches network {
+    // Two `struct pollfd { int fd; short events; short revents; }`, POLLIN = 1, little-endian. The
+    // layout and the number are the same on Linux and the BSDs.
+    let mutable bytes: [Int] = [0, 0, 0, 0, 1, 0, 0, 0, 255, 255, 255, 255, 1, 0, 0, 0];
+    let mutable a: Int = first;
+    let mutable b: Int = second;
+    let mutable i: Int = 0;
+    while i < 4 {
+        bytes[i] = remainder(a, 256);
+        a = divide_floor(a, 256);
+        if second >= 0 {
+            bytes[8 + i] = remainder(b, 256);
+            b = divide_floor(b, 256);
+        }
+        i += 1;
+    }
+    let where: CPointer = malloc(16);
+    let wrote: Int = c_bytes_to(where, bytes);
+    let mutable ready: Int = 0;
+    if poll(where, 2, ms) > 0 {
+        let seen: [Int] = c_bytes_at(where, 16);
+        if seen[6] != 0 || seen[7] != 0 { ready = 1; }
+        if second >= 0 && (seen[14] != 0 || seen[15] != 0) { ready = ready + 2; }
+    }
+    let gone: Int = free(where);
+    return ready;
+}
+
 // Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where
 // a failing close can mean data the kernel never managed to send.
 function net_close(fd: Int) -> Bool touches network {

@@ -23,7 +23,27 @@
 //     program; what is missing is one builtin to read a pointer back out of C memory. See
 //     `docs/limitations.md`.
 //   * **No TLS here.** `lib/tls.bx` wraps that, and an https client goes through it.
-//   * **No keep-alive.** One request, one response, one connection. `Connection: close` is sent.
+//
+// ---- persistent connections (keep-alive) ------------------------------------------------------
+//
+// **A server here keeps a connection open for the next request**, because over TLS and a long road
+// a new connection costs two or three round trips before the server hears a word. `http_serve`,
+// `http_serve_on`, `http_serve_one` and their `tls_serve_one` counterpart do it by default;
+// `http_answer` answers ONE request, as it always did, because it is given no listener to watch.
+//
+//   * **HTTP/1.1 stays open** unless the client says `Connection: close`; HTTP/1.0 closes unless it
+//     says `Connection: keep-alive`. A head written with bare newlines is answered and closed.
+//   * **Bounded**: 5 seconds of quiet between requests, 100 requests on one connection. Change them
+//     with `HttpKeepAlive`; `max_requests: 1` turns it off.
+//   * **An idle connection is given up as soon as somebody else is waiting.** A server answering one
+//     connection at a time, or a pool whose workers are all holding quiet browsers, would otherwise
+//     make each new visitor wait out the timeout. While waiting, the server watches its listener
+//     too, and closes the quiet connection if a new one is still unclaimed after 20 ms.
+//   * **A request whose end is in doubt is refused and the connection closed**: a `Content-Length`
+//     that is not digits, two that differ, any `Transfer-Encoding`, a space before a header's colon,
+//     a folded header line. Two programs that disagree about where a request ends are how one
+//     visitor's bytes become another request ("request smuggling").
+//   * **The client half does not keep connections**: it sends `Connection: close` and reads to the end.
 use "option.bx";
 use "result.bx";
 use "string.bx";
@@ -104,8 +124,16 @@ pure function http_parse_request(text: String) -> Result<HttpRequest, String> al
     while i < len(lines) {
         let line: String = string_trim(lines[i]);
         if len(line) > 0 {
+            if byte_at(lines[i], 0) == 32 || byte_at(lines[i], 0) == 9 {
+                return Result.Error("a header line starts at the left margin — one that begins with a "
+                        + "space is a folded header, which HTTP/1.1 no longer allows: " + line);
+            }
             match string_split_once(line, ":") {
                 Some(halves) => {
+                    if len(string_trim(halves.0)) != len(halves.0) {
+                        return Result.Error("a header is `Name: value` with no space before the colon: "
+                                + line);
+                    }
                     let added: Int = push(headers, HttpHeader {
                             name: string_trim(halves.0),
                             value: string_trim(halves.1)
@@ -128,16 +156,66 @@ pure function http_parse_request(text: String) -> Result<HttpRequest, String> al
         body: body
             };
     // A body this cannot read is refused rather than truncated. See the header comment.
-    match http_header(request, "transfer-encoding") {
-        Some(coding) => {
-            if string_contains(string_to_lower_ascii(coding), "chunked") {
-                return Result.Error("`Transfer-Encoding: chunked` is not read yet, and a body read "
-                        + "partly would be worse than one refused. Send `Content-Length` instead");
-            }
-        }
-        None => { }
+    let doubt: String = http_framing_doubt(request);
+    if len(doubt) > 0 {
+        return Result.Error(doubt);
     }
     return Result.Ok(request);
+}
+
+// Why the end of this request's body cannot be known, or "" when it can. Each of these is a request
+// two readers could cut in different places, and on a connection that carries the next request after
+// it, the bytes between those two places would be read as a request of their own.
+pure function http_framing_doubt(request: HttpRequest) -> String allocates {
+    let mutable length: String = "";
+    let mutable counted: Bool = false;
+    let mutable coding: String = "";
+    let mutable coded: Bool = false;
+    let mutable i: Int = 0;
+    while i < len(request.headers) {
+        let name: String = request.headers[i].name;
+        if string_equals_ignore_case(name, "content-length") {
+            let value: String = request.headers[i].value;
+            if !http_all_digits(value) {
+                return "`Content-Length` is a number of bytes written in digits, and this one is `"
+                        + value + "`";
+            }
+            if counted && value != length {
+                return "two `Content-Length` headers disagree — send exactly one";
+            }
+            length = value;
+            counted = true;
+        }
+        if string_equals_ignore_case(name, "transfer-encoding") {
+            coding = coding + request.headers[i].value + " ";
+            coded = true;
+        }
+        i += 1;
+    }
+    if coded && counted {
+        return "`Content-Length` and `Transfer-Encoding` together say two different things about where "
+                + "the body ends — send `Content-Length` alone";
+    }
+    if coded && string_contains(string_to_lower_ascii(coding), "chunked") {
+        return "`Transfer-Encoding: chunked` is not read yet, and a body read partly would be worse "
+                + "than one refused. Send `Content-Length` instead";
+    }
+    if coded {
+        return "`Transfer-Encoding` is not read, so where this body ends is not knowable. Send "
+                + "`Content-Length` instead";
+    }
+    return "";
+}
+
+pure function http_all_digits(text: String) -> Bool {
+    if len(text) == 0 || len(text) > 15 { return false; }
+    let mutable i: Int = 0;
+    while i < len(text) {
+        let b: Int = byte_at(text, i);
+        if b < 48 || b > 57 { return false; }
+        i += 1;
+    }
+    return true;
 }
 
 // A header by name, case-insensitively, because the wire does not agree on capitalisation and a
@@ -179,8 +257,8 @@ pure function http_response(status: Int, content_type: String, body: String) -> 
     let mutable headers: [HttpHeader] = [];
     let typed: Int = push(headers, HttpHeader { name: "Content-Type", value: content_type });
     let sized: Int = push(headers, HttpHeader { name: "Content-Length", value: to_string(len(body)) });
-    // One request per connection in this slice, so say so rather than let a client wait.
-    let closed: Int = push(headers, HttpHeader { name: "Connection", value: "close" });
+    // No `Connection` header: whether the connection stays open is the server's to say, when it
+    // sends. A handler that wants this one closed adds `Connection: close` with `http_with_header`.
     return HttpResponse { status: status, headers: headers, body: body };
 }
 
@@ -231,6 +309,152 @@ pure function http_render_response(response: HttpResponse) -> String allocates {
     let blank: Int = push(chunks, "\r\n");
     let body: Int = push(chunks, response.body);
     return string_join_chunks(chunks);
+}
+
+// ---- staying open ------------------------------------------------------------------------------
+
+const HTTP_KEEP_IDLE_SECONDS: Int = 5;
+const HTTP_KEEP_MAX_REQUESTS: Int = 100;
+
+// How long a connection may sit quiet between requests, and how many requests one may carry.
+// `max_requests: 1` is one request per connection.
+class HttpKeepAlive { idle_seconds: Int, max_requests: Int }
+
+pure function http_keep_alive_defaults() -> HttpKeepAlive allocates {
+    return HttpKeepAlive { idle_seconds: HTTP_KEEP_IDLE_SECONDS, max_requests: HTTP_KEEP_MAX_REQUESTS };
+}
+
+// Whether `token` is one of the comma-separated words of any header called `name`.
+pure function http_header_lists(headers: [HttpHeader], name: String, token: String) -> Bool allocates {
+    let mutable i: Int = 0;
+    while i < len(headers) {
+        if string_equals_ignore_case(headers[i].name, name) {
+            let words: [String] = string_split(headers[i].value, ",");
+            let mutable w: Int = 0;
+            while w < len(words) {
+                if string_equals_ignore_case(string_trim(words[w]), token) { return true; }
+                w += 1;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// What the CLIENT asked for: another request on this connection, or not.
+pure function http_wants_keep_alive(request: HttpRequest) -> Bool allocates {
+    if http_header_lists(request.headers, "connection", "close") { return false; }
+    if request.version == "HTTP/1.1" { return true; }
+    return request.version == "HTTP/1.0"
+            && http_header_lists(request.headers, "connection", "keep-alive");
+}
+
+// Whether the request at the start of `text` has a head written exactly as the wire says: every line
+// ending in CRLF. Bare newlines are read (see `http_parse_request`), but a connection is not kept
+// after them, since another reader may cut such a head elsewhere.
+pure function http_head_is_strict(text: String) -> Bool {
+    let end: Int = string_find(text, "\r\n\r\n");
+    if end < 0 { return false; }
+    let mutable i: Int = 0;
+    while i < end {
+        if byte_at(text, i) == 10 && (i == 0 || byte_at(text, i - 1) != 13) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The bytes to send for one request on a connection that may carry another, and whether it does.
+class HttpFramed { bytes: String, keep: Bool }
+
+// `keep` is what the server would like; the answer's `keep` is what is true once the response is
+// looked at. It closes when the handler asked (`Connection: close`), or when the client could not
+// find the end: a `Transfer-Encoding`, or a `Content-Length` that does not match the body.
+// `Content-Length` is added when absent. A `HEAD` request and a 204 or 304 get the headers and no
+// body. `left` is how many more requests the connection will carry after this one.
+pure function http_frame_response(method: String, response: HttpResponse, keep: Bool,
+        idle_seconds: Int, left: Int) -> HttpFramed allocates {
+    let bodiless_status: Bool = response.status < 200 || response.status == 204 || response.status == 304;
+    let head_only: Bool = method == "HEAD";
+    let mutable stays: Bool = keep && left >= 1
+            && !http_header_lists(response.headers, "connection", "close");
+    let mutable headers: [HttpHeader] = [];
+    let mutable sized: Bool = false;
+    let mutable i: Int = 0;
+    while i < len(response.headers) {
+        let name: String = response.headers[i].name;
+        if !string_equals_ignore_case(name, "connection") && !string_equals_ignore_case(name, "keep-alive") {
+            let kept: Int = push(headers, response.headers[i]);
+        }
+        if string_equals_ignore_case(name, "transfer-encoding") { stays = false; }
+        if string_equals_ignore_case(name, "content-length") {
+            sized = true;
+            if !head_only && !bodiless_status && response.headers[i].value != to_string(len(response.body)) {
+                stays = false;
+            }
+        }
+        i += 1;
+    }
+    if !sized && !bodiless_status {
+        let added: Int = push(headers, HttpHeader { name: "Content-Length", value: to_string(len(response.body)) });
+    }
+    if stays {
+        let a: Int = push(headers, HttpHeader { name: "Connection", value: "keep-alive" });
+        let b: Int = push(headers, HttpHeader { name: "Keep-Alive",
+                value: "timeout=" + to_string(idle_seconds) + ", max=" + to_string(left) });
+    } else {
+        let c: Int = push(headers, HttpHeader { name: "Connection", value: "close" });
+    }
+    let mutable body: String = response.body;
+    if head_only || bodiless_status { body = ""; }
+    return HttpFramed { bytes: http_render_response(HttpResponse {
+    status: response.status, headers: headers, body: body }), keep: stays };
+}
+
+// `response` with `Connection: close` unless it already says something about the connection: what a
+// caller who sends one response and closes should put on the wire.
+pure function http_closing(response: HttpResponse) -> HttpResponse allocates {
+    match http_response_header(response, "connection") {
+        Some(said) => { return response; }
+        None => { return http_with_header(response, "Connection", "close"); }
+    }
+}
+
+// Between two requests: true when the next one has begun to arrive on `fd`, false when the
+// connection should be closed — it was quiet for `idle_seconds`, or somebody else is waiting on
+// `listener` and nobody has taken them. Pass -1 for `listener` to watch the connection alone.
+function http_await_next(fd: Int, listener: Int, idle_seconds: Int) -> Bool allocates touches network {
+    let mutable spent: Int = 0;
+    while spent < idle_seconds * 1000 {
+        let ready: Int = net_wait_readable(fd, listener, 100);
+        if remainder(ready, 2) == 1 { return true; }
+        if ready == 2 {
+            // A free worker takes a waiting connection in microseconds. Give it 20 ms.
+            if net_wait_readable(fd, 0 - 1, 20) == 1 { return true; }
+            if net_wait_readable(listener, 0 - 1, 0) == 1 { return false; }
+        }
+        // A wake is charged as a whole slice, so a busy listener shortens the wait and never
+        // lengthens it.
+        spent += 100;
+    }
+    return false;
+}
+
+// `text` without the empty lines a client may put between two requests.
+pure function http_skip_blank_lines(text: String) -> String allocates {
+    let mutable at: Int = 0;
+    while at + 1 < len(text) && byte_at(text, at) == 13 && byte_at(text, at + 1) == 10 {
+        at += 2;
+    }
+    if at == 0 { return text; }
+    return substring(text, at, len(text) - at);
+}
+
+// The first `count` bytes of a request's body as that request's own, on a connection that goes on.
+pure function http_with_body(request: HttpRequest, count: Int) -> HttpRequest allocates {
+    return HttpRequest {
+        method: request.method, target: request.target, path: request.path, query: request.query,
+        version: request.version, headers: request.headers, body: substring(request.body, 0, count)
+            };
 }
 
 // A response read back from a server, for the client half.
@@ -380,15 +604,18 @@ function http_read_request(fd: Int, limit: Int) -> Result<HttpRequest, String>
     return http_request_from(text);
 }
 
+// One response, on a connection the caller is about to close: it says `Connection: close` unless the
+// response already says something about the connection.
 function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates touches network {
-    match net_write(fd, http_render_response(response)) {
+    match net_write(fd, http_render_response(http_closing(response))) {
         None => { return false; }
         Some(written) => { return written > 0; }
     }
 }
 
-// Serve one connection: read, hand to the handler, answer, close. Answers whether a response was
-// written, so a caller's loop can count failures rather than guess.
+// Serve one connection: accept, then answer its requests until it closes (see "persistent
+// connections" above). Answers whether a response was written, so a caller's loop can count failures
+// rather than guess.
 //
 // **A malformed request is answered with 400 rather than dropped.** A client that gets nothing back
 // cannot tell a rejection from a hang, and "the server closed on me" is the least actionable thing
@@ -397,11 +624,12 @@ function http_serve_one(server: Int, handler: dynamic Handler, limit: Int) -> Bo
         allocates touches network, input {
     match net_accept(server) {
         None => { return false; }
-        Some(fd) => { return http_answer(fd, handler, limit); }
+        Some(fd) => { return http_converse(fd, server, handler, limit, http_keep_alive_defaults()); }
     }
 }
 
-// How long one connection may sit silent, in seconds, before it is answered 400 and closed.
+// How long one connection may sit silent, in seconds, while a request is being read, before it is
+// answered 400 and closed. Between requests the shorter `HttpKeepAlive.idle_seconds` applies.
 //
 // **Without it one idle connection stopped a server.** A browser opens spare connections ahead of
 // need and may never send a byte on one; `net_read` then blocks forever, and a server that handles
@@ -410,18 +638,76 @@ function http_serve_one(server: Int, handler: dynamic Handler, limit: Int) -> Bo
 // for a visitor waiting behind a silent peer.
 const HTTP_IDLE_SECONDS: Int = 10;
 
-// Answer one accepted connection and close it. Whether a response was written.
+// Answer ONE request on an accepted connection and close it. Whether a response was written.
 function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
         allocates touches network, input {
+    return http_converse(fd, 0 - 1, handler, limit,
+            HttpKeepAlive { idle_seconds: HTTP_KEEP_IDLE_SECONDS, max_requests: 1 });
+}
+
+// Answer the requests of an accepted connection, one after another, then close it. Whether at least
+// one response was written. `listener` is the socket new visitors arrive on, watched while the
+// connection is quiet so they are not kept waiting; -1 when there is none to watch.
+function http_converse(fd: Int, listener: Int, handler: dynamic Handler, limit: Int,
+        keep: HttpKeepAlive) -> Bool allocates touches network, input {
     let bounded: Bool = net_set_timeouts(fd, HTTP_IDLE_SECONDS);
+    let mutable carried: String = "";
+    let mutable left: Int = keep.max_requests;
     let mutable answered: Bool = false;
-    match http_read_request(fd, limit) {
-        Error(why) => {
-            answered = http_send_response(fd, http_response(400,
-                    "text/plain; charset=utf-8", why + "\n"));
-        }
-        Ok(request) => {
-            answered = http_send_response(fd, handler.handle(request));
+    let mutable open: Bool = true;
+    while open {
+        open = false;
+        if !answered || len(carried) > 0 || http_await_next(fd, listener, keep.idle_seconds) {
+            let mutable text: String = carried;
+            let mutable reading: Bool = http_request_wanted(text) != 0;
+            while reading {
+                match net_read(fd, limit) {
+                    None => { reading = false; }
+                    Some(chunk) => {
+                        if len(chunk) == 0 {
+                            reading = false;
+                        } else {
+                            text = text + chunk;
+                            if answered { text = http_skip_blank_lines(text); }
+                            reading = http_request_wanted(text) != 0;
+                        }
+                    }
+                }
+            }
+            // A connection that ends between two requests has nothing left to be told.
+            if len(text) > 0 || !answered {
+                match http_request_from(text) {
+                    Error(why) => {
+                        if http_send_response(fd, http_response(400,
+                                "text/plain; charset=utf-8", why + "\n")) {
+                            answered = true;
+                        }
+                    }
+                    Ok(request) => {
+                        left -= 1;
+                        let persistent: Bool = left > 0 && http_head_is_strict(text)
+                                && http_wants_keep_alive(request);
+                        let mutable one: HttpRequest = request;
+                        carried = "";
+                        if persistent {
+                            // What follows the body belongs to the next request.
+                            let want: Int = option_or(http_content_length(request), 0);
+                            carried = http_skip_blank_lines(
+                                    substring(request.body, want, len(request.body) - want));
+                            one = http_with_body(request, want);
+                        }
+                        let framed: HttpFramed = http_frame_response(one.method, handler.handle(one),
+                                persistent, keep.idle_seconds, left);
+                        match net_write(fd, framed.bytes) {
+                            None => { }
+                            Some(written) => {
+                                answered = true;
+                                open = framed.keep;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     let shut: Bool = net_close(fd);
@@ -466,6 +752,12 @@ const HTTP_ACCEPT_FAILURES_MAX: Int = 1000;
 // bounds it from its handler or with `os_die_after`. The listener stays open: it is the caller's.
 function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
         allocates touches network, input {
+    return http_serve_on_keeping(server, handler, limit, http_keep_alive_defaults());
+}
+
+// `http_serve_on` with the persistent-connection bounds chosen by the caller.
+function http_serve_on_keeping(server: Int, handler: dynamic Handler, limit: Int,
+        keep: HttpKeepAlive) -> Int allocates touches network, input {
     let mutable served: Int = 0;
     let mutable failures: Int = 0;
     while failures < HTTP_ACCEPT_FAILURES_MAX {
@@ -473,7 +765,7 @@ function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
             None => { failures += 1; }
             Some(fd) => {
                 failures = 0;
-                if http_answer(fd, handler, limit) {
+                if http_converse(fd, server, handler, limit, keep) {
                     served += 1;
                 }
             }
@@ -523,7 +815,7 @@ function http_send_request(a: Int, b: Int, c: Int, d: Int, port: Int, host: Stri
                 Some(written) => { }
             }
             // Read to close. `Connection: close` is what makes this terminate, and it is why this
-            // slice sends it rather than offering keep-alive.
+            // client sends it rather than keeping the connection.
             let mutable text: String = "";
             let mutable reading: Bool = true;
             while reading {

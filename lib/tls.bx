@@ -92,6 +92,7 @@ external function SSL_get_version(ssl: CPointer) -> CPointer;
 external function SSL_write(ssl: CPointer, buffer: String, length: i32) -> CInt touches network;
 external function SSL_read(ssl: CPointer, buffer: CPointer, length: i32) -> CInt touches network;
 external function SSL_shutdown(ssl: CPointer) -> CInt touches network;
+external function SSL_pending(ssl: CPointer) -> CInt;
 external function malloc(size: Int) -> CPointer;
 external function free(p: CPointer) -> Int;
 // The server half.
@@ -479,14 +480,89 @@ function tls_read_request(link: TlsLink, limit: Int) -> Result<HttpRequest, Stri
     return http_request_from(text);
 }
 
+// One response, on a connection the caller is about to close: see `http_send_response`.
 function tls_send_response(link: TlsLink, response: HttpResponse) -> Bool allocates touches network {
-    match tls_write(link, http_render_response(response)) {
+    match tls_write(link, http_render_response(http_closing(response))) {
         None => { return false; }
         Some(written) => { return written > 0; }
     }
 }
 
-// `http_serve_one` over TLS: accept, handshake, read, hand to the handler, answer, close.
+// `http_await_next` over TLS: OpenSSL may already hold the next request, decrypted, with nothing
+// left on the socket to wake a wait.
+function tls_await_next(link: TlsLink, listener: Int, idle_seconds: Int) -> Bool
+        allocates touches network {
+    if SSL_pending(link.ssl) > 0 { return true; }
+    return http_await_next(link.fd, listener, idle_seconds);
+}
+
+// `http_converse` over TLS: the requests of one handshaken link, one after another, then close.
+// Whether at least one response was written.
+function tls_converse(link: TlsLink, listener: Int, handler: dynamic Handler, limit: Int,
+        keep: HttpKeepAlive) -> Bool allocates touches network, input {
+    let mutable carried: String = "";
+    let mutable left: Int = keep.max_requests;
+    let mutable answered: Bool = false;
+    let mutable open: Bool = true;
+    while open {
+        open = false;
+        if !answered || len(carried) > 0 || tls_await_next(link, listener, keep.idle_seconds) {
+            let mutable text: String = carried;
+            let mutable reading: Bool = http_request_wanted(text) != 0;
+            while reading {
+                match tls_read(link, limit) {
+                    None => { reading = false; }
+                    Some(chunk) => {
+                        if len(chunk) == 0 {
+                            reading = false;
+                        } else {
+                            text = text + chunk;
+                            if answered { text = http_skip_blank_lines(text); }
+                            reading = http_request_wanted(text) != 0;
+                        }
+                    }
+                }
+            }
+            if len(text) > 0 || !answered {
+                match http_request_from(text) {
+                    Error(why) => {
+                        if tls_send_response(link, http_response(400,
+                                "text/plain; charset=utf-8", why + "\n")) {
+                            answered = true;
+                        }
+                    }
+                    Ok(request) => {
+                        left -= 1;
+                        let persistent: Bool = left > 0 && http_head_is_strict(text)
+                                && http_wants_keep_alive(request);
+                        let mutable one: HttpRequest = request;
+                        carried = "";
+                        if persistent {
+                            let want: Int = option_or(http_content_length(request), 0);
+                            carried = http_skip_blank_lines(
+                                    substring(request.body, want, len(request.body) - want));
+                            one = http_with_body(request, want);
+                        }
+                        let framed: HttpFramed = http_frame_response(one.method, handler.handle(one),
+                                persistent, keep.idle_seconds, left);
+                        match tls_write(link, framed.bytes) {
+                            None => { }
+                            Some(written) => {
+                                answered = true;
+                                open = framed.keep;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let shut: Bool = tls_close(link);
+    return answered;
+}
+
+// `http_serve_one` over TLS: accept, handshake, then answer the connection's requests until it
+// closes — persistent connections, with `http.bx`'s defaults and rules.
 //
 // Answers an `Int` rather than `http_serve_one`'s `Bool`, because over TLS a loop needs to tell two
 // failures apart that HTTP did not have: `1` a response was written; `0` nothing arrived — the
@@ -496,24 +572,19 @@ function tls_send_response(link: TlsLink, response: HttpResponse) -> Bool alloca
 // is answered with 400, as over HTTP.
 function tls_serve_one(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int) -> Int
         allocates touches network, input {
+    return tls_serve_one_keeping(server, listener, handler, limit, http_keep_alive_defaults());
+}
+
+// `tls_serve_one` with the persistent-connection bounds chosen by the caller.
+function tls_serve_one_keeping(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int,
+        keep: HttpKeepAlive) -> Int allocates touches network, input {
     match net_accept(listener) {
         None => { return 0; }
         Some(fd) => {
             match tls_accept(server, fd) {
                 None => { return 0 - 1; }
                 Some(link) => {
-                    let mutable answered: Bool = false;
-                    match tls_read_request(link, limit) {
-                        Error(why) => {
-                            answered = tls_send_response(link, http_response(400,
-                                    "text/plain; charset=utf-8", why + "\n"));
-                        }
-                        Ok(request) => {
-                            answered = tls_send_response(link, handler.handle(request));
-                        }
-                    }
-                    let shut: Bool = tls_close(link);
-                    if answered { return 1; }
+                    if tls_converse(link, listener, handler, limit, keep) { return 1; }
                     return 0 - 1;
                 }
             }

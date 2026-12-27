@@ -1,0 +1,12 @@
+first of three says max=2: true
+second of three stays: true
+third of three: 200 galactic at /3
+the third says close and closes: true
+a handler's `Connection: close` closes: true
+a 2 second idle limit is the one used: true
+`max_requests: 1` turns it off: true
+the quiet one was told it may stay: true
+quiet for a second, alone, and still there: 200 galactic at /again
+a newcomer: 200 galactic at /next
+answered without waiting out the limit: true
+the quiet one was closed for it: true

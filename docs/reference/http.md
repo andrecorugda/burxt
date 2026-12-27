@@ -35,7 +35,41 @@ use "lib/http.bx";
  `docs/limitations.md`.
 ```
 
-* **No TLS here.** `lib/tls.bx` wraps that, and an https client goes through it. * **No keep-alive.** One request, one response, one connection. `Connection: close` is sent.
+* **No TLS here.** `lib/tls.bx` wraps that, and an https client goes through it.
+
+---- persistent connections (keep-alive) ------------------------------------------------------
+
+**A server here keeps a connection open for the next request**, because over TLS and a long road a new connection costs two or three round trips before the server hears a word. `http_serve`, `http_serve_on`, `http_serve_one` and their `tls_serve_one` counterpart do it by default; `http_answer` answers ONE request, as it always did, because it is given no listener to watch.
+
+* **HTTP/1.1 stays open** unless the client says `Connection: close`; HTTP/1.0 closes unless it
+
+```burxt
+ says `Connection: keep-alive`. A head written with bare newlines is answered and closed.
+```
+
+* **Bounded**: 5 seconds of quiet between requests, 100 requests on one connection. Change them
+
+```burxt
+ with `HttpKeepAlive`; `max_requests: 1` turns it off.
+```
+
+* **An idle connection is given up as soon as somebody else is waiting.** A server answering one
+
+```burxt
+ connection at a time, or a pool whose workers are all holding quiet browsers, would otherwise
+ make each new visitor wait out the timeout. While waiting, the server watches its listener
+ too, and closes the quiet connection if a new one is still unclaimed after 20 ms.
+```
+
+* **A request whose end is in doubt is refused and the connection closed**: a `Content-Length`
+
+```burxt
+ that is not digits, two that differ, any `Transfer-Encoding`, a space before a header's colon,
+ a folded header line. Two programs that disagree about where a request ends are how one
+ visitor's bytes become another request ("request smuggling").
+```
+
+* **The client half does not keep connections**: it sends `Connection: close` and reads to the end.
 
 ## What is in it
 {: #what-is-in-it}
@@ -45,8 +79,12 @@ use "lib/http.bx";
 | [`HttpHeader`](#httpheader) | class | Prefixed by hand, like every other name in this library. `cgi.bx` already has a `Request` and `use` concatenates sources |
 | [`HttpRequest`](#httprequest) | class | A request, parsed. `target` is what arrived on the wire; `path` and `query` are it split, with the path percent-decoded  |
 | [`HttpResponse`](#httpresponse) | class | — |
+| [`HttpKeepAlive`](#httpkeepalive) | class | How long a connection may sit quiet between requests, and how many requests one may carry. `max_requests: 1` is one requ |
+| [`HttpFramed`](#httpframed) | class | The bytes to send for one request on a connection that may carry another, and whether it does. |
 | [`Handler`](#handler) | interface | What a server does with a request. The interface IS the handler, because Burxt has no function values — and `dynamic Han |
 | [`http_parse_request`](#http-parse-request) | function | The wire format, or a refusal that says which part was wrong. |
+| [`http_framing_doubt`](#http-framing-doubt) | function | Why the end of this request's body cannot be known, or "" when it can. Each of these is a request two readers could cut  |
+| [`http_all_digits`](#http-all-digits) | function | — |
 | [`http_header`](#http-header) | function | A header by name, case-insensitively, because the wire does not agree on capitalisation and a lookup that did would find |
 | [`http_content_length`](#http-content-length) | function | How many bytes of body the headers say to expect. `None` when the header is absent or is not a number — the caller decid |
 | [`http_query_params`](#http-query-params) | function | The query string, decoded into name/value pairs. Uses `cgi.bx`'s decoder rather than a second one: two percent-decoders  |
@@ -58,16 +96,27 @@ use "lib/http.bx";
 | [`http_not_found`](#http-not-found) | function | — |
 | [`http_with_header`](#http-with-header) | function | One more header on a response. Answers a NEW response rather than mutating, so a handler can build one from another with |
 | [`http_render_response`](#http-render-response) | function | The bytes to put on the socket. |
+| [`http_keep_alive_defaults`](#http-keep-alive-defaults) | function | — |
+| [`http_header_lists`](#http-header-lists) | function | Whether `token` is one of the comma-separated words of any header called `name`. |
+| [`http_wants_keep_alive`](#http-wants-keep-alive) | function | What the CLIENT asked for: another request on this connection, or not. |
+| [`http_head_is_strict`](#http-head-is-strict) | function | Whether the request at the start of `text` has a head written exactly as the wire says: every line ending in CRLF. Bare  |
+| [`http_frame_response`](#http-frame-response) | function | `keep` is what the server would like; the answer's `keep` is what is true once the response is looked at. It closes when |
+| [`http_closing`](#http-closing) | function | `response` with `Connection: close` unless it already says something about the connection: what a caller who sends one r |
+| [`http_await_next`](#http-await-next) | function | Between two requests: true when the next one has begun to arrive on `fd`, false when the connection should be closed — i |
+| [`http_skip_blank_lines`](#http-skip-blank-lines) | function | `text` without the empty lines a client may put between two requests. |
+| [`http_with_body`](#http-with-body) | function | The first `count` bytes of a request's body as that request's own, on a connection that goes on. |
 | [`http_parse_response`](#http-parse-response) | function | A response read back from a server, for the client half. |
 | [`http_response_header`](#http-response-header) | function | — |
 | [`http_request_wanted`](#http-request-wanted) | function | How many more bytes a request read so far is waiting for — the framing decision, with no socket in it, so that every tra |
 | [`http_request_from`](#http-request-from) | function | The request in `text`, once a transport has stopped reading — or the refusal that says which part was missing. A body sh |
 | [`http_read_request`](#http-read-request) | function | Read one request off an accepted connection. |
-| [`http_send_response`](#http-send-response) | function | — |
-| [`http_serve_one`](#http-serve-one) | function | Serve one connection: read, hand to the handler, answer, close. Answers whether a response was written, so a caller's lo |
-| [`http_answer`](#http-answer) | function | Answer one accepted connection and close it. Whether a response was written. |
+| [`http_send_response`](#http-send-response) | function | One response, on a connection the caller is about to close: it says `Connection: close` unless the response already says |
+| [`http_serve_one`](#http-serve-one) | function | Serve one connection: accept, then answer its requests until it closes (see "persistent connections" above). Answers whe |
+| [`http_answer`](#http-answer) | function | Answer ONE request on an accepted connection and close it. Whether a response was written. |
+| [`http_converse`](#http-converse) | function | Answer the requests of an accepted connection, one after another, then close it. Whether at least one response was writt |
 | [`http_serve`](#http-serve) | function | Listen, then serve until the listening socket itself fails. `None` when the port could not be taken — which is the one f |
 | [`http_serve_on`](#http-serve-on) | function | `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers |
+| [`http_serve_on_keeping`](#http-serve-on-keeping) | function | `http_serve_on` with the persistent-connection bounds chosen by the caller. |
 | [`http_send_request`](#http-send-request) | function | One request to a server at a known address, and the response. |
 | [`http_get`](#http-get) | function | The common case. |
 | [`http_post`](#http-post) | function | A POST with a body and a content type. |
@@ -84,7 +133,7 @@ class HttpHeader { name: String, value: String }
 
 Prefixed by hand, like every other name in this library. `cgi.bx` already has a `Request` and `use` concatenates sources into one buffer, so there is nothing to be namespaced apart — see `docs/limitations.md` on the absence of a registry and of namespacing. `Param` is deliberately NOT redefined here: it comes from `cgi.bx` and one decoded name/value pair should be one type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L37)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L57)
 
 ### `HttpRequest`
 {: #httprequest}
@@ -95,7 +144,7 @@ class HttpRequest
 
 A request, parsed. `target` is what arrived on the wire; `path` and `query` are it split, with the path percent-decoded and the query left encoded because `http_query` is what decodes it — decoding before splitting is how a `%3D` in a value becomes an extra `=`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L42)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L62)
 
 ### `HttpResponse`
 {: #httpresponse}
@@ -104,7 +153,29 @@ A request, parsed. `target` is what arrived on the wire; `path` and `query` are 
 class HttpResponse
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L52)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L72)
+
+### `HttpKeepAlive`
+{: #httpkeepalive}
+
+```burxt
+class HttpKeepAlive { idle_seconds: Int, max_requests: Int }
+```
+
+How long a connection may sit quiet between requests, and how many requests one may carry. `max_requests: 1` is one request per connection.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L321)
+
+### `HttpFramed`
+{: #httpframed}
+
+```burxt
+class HttpFramed { bytes: String, keep: Bool }
+```
+
+The bytes to send for one request on a connection that may carry another, and whether it does.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L367)
 
 ### `Handler`
 {: #handler}
@@ -117,7 +188,7 @@ What a server does with a request. The interface IS the handler, because Burxt h
 
 A caller binds its handler to a variable before passing it: an interface object borrows the storage it refers to, so a literal has nowhere to be borrowed from, and the compiler says so.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L299)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L523)
 
 ## Functions
 {: #functions}
@@ -133,7 +204,27 @@ The wire format, or a refusal that says which part was wrong.
 
 Every failure names the part rather than the whole: a reader who gets "no request line" and a reader who gets "no blank line after the headers" have different problems, and one message for both sends one of them to the wrong place.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L65)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L85)
+
+### `http_framing_doubt`
+{: #http-framing-doubt}
+
+```burxt
+pure function http_framing_doubt(request: HttpRequest) -> String allocates
+```
+
+Why the end of this request's body cannot be known, or "" when it can. Each of these is a request two readers could cut in different places, and on a connection that carries the next request after it, the bytes between those two places would be read as a request of their own.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L169)
+
+### `http_all_digits`
+{: #http-all-digits}
+
+```burxt
+pure function http_all_digits(text: String) -> Bool
+```
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L210)
 
 ### `http_header`
 {: #http-header}
@@ -144,7 +235,7 @@ pure function http_header(request: HttpRequest, name: String) -> Option<String>
 
 A header by name, case-insensitively, because the wire does not agree on capitalisation and a lookup that did would find `Content-Length` and miss `content-length`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L145)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L223)
 
 ### `http_content_length`
 {: #http-content-length}
@@ -155,7 +246,7 @@ pure function http_content_length(request: HttpRequest) -> Option<Int>
 
 How many bytes of body the headers say to expect. `None` when the header is absent or is not a number — the caller decides whether that means zero or means refuse.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L158)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L236)
 
 ### `http_query_params`
 {: #http-query-params}
@@ -166,7 +257,7 @@ pure function http_query_params(request: HttpRequest) -> Option<[Param]> allocat
 
 The query string, decoded into name/value pairs. Uses `cgi.bx`'s decoder rather than a second one: two percent-decoders is two chances to disagree about `+`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L167)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L245)
 
 ### `http_form_params`
 {: #http-form-params}
@@ -177,7 +268,7 @@ pure function http_form_params(request: HttpRequest) -> Option<[Param]> allocate
 
 A form-encoded body, decoded the same way.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L172)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L250)
 
 ### `http_response`
 {: #http-response}
@@ -186,7 +277,7 @@ A form-encoded body, decoded the same way.
 pure function http_response(status: Int, content_type: String, body: String) -> HttpResponse allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L178)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L256)
 
 ### `http_html`
 {: #http-html}
@@ -195,7 +286,7 @@ pure function http_response(status: Int, content_type: String, body: String) -> 
 pure function http_html(body: String) -> HttpResponse allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L187)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L265)
 
 ### `http_text`
 {: #http-text}
@@ -204,7 +295,7 @@ pure function http_html(body: String) -> HttpResponse allocates
 pure function http_text(body: String) -> HttpResponse allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L191)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L269)
 
 ### `http_json`
 {: #http-json}
@@ -213,7 +304,7 @@ pure function http_text(body: String) -> HttpResponse allocates
 pure function http_json(body: String) -> HttpResponse allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L195)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L273)
 
 ### `http_not_found`
 {: #http-not-found}
@@ -222,7 +313,7 @@ pure function http_json(body: String) -> HttpResponse allocates
 pure function http_not_found() -> HttpResponse allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L199)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L277)
 
 ### `http_with_header`
 {: #http-with-header}
@@ -233,7 +324,7 @@ pure function http_with_header(response: HttpResponse, name: String, value: Stri
 
 One more header on a response. Answers a NEW response rather than mutating, so a handler can build one from another without the caller wondering which of the two changed.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L205)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L283)
 
 ### `http_render_response`
 {: #http-render-response}
@@ -246,7 +337,104 @@ The bytes to put on the socket.
 
 `cgi_status_text` supplies **the code AND the reason** — it answers `"200 OK"`, not `"OK"` — which is right for CGI's `Status:` header and is the whole line here. Writing the code again in front of it produced `HTTP/1.1 200 200 OK`, and it was invisible until the bytes were printed: both halves were correct and the composition was not. Reusing it keeps the two transports from disagreeing about what 404 is called, which is worth the sharp edge as long as it is named.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L223)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L301)
+
+### `http_keep_alive_defaults`
+{: #http-keep-alive-defaults}
+
+```burxt
+pure function http_keep_alive_defaults() -> HttpKeepAlive allocates
+```
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L323)
+
+### `http_header_lists`
+{: #http-header-lists}
+
+```burxt
+pure function http_header_lists(headers: [HttpHeader], name: String, token: String) -> Bool allocates
+```
+
+Whether `token` is one of the comma-separated words of any header called `name`.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L328)
+
+### `http_wants_keep_alive`
+{: #http-wants-keep-alive}
+
+```burxt
+pure function http_wants_keep_alive(request: HttpRequest) -> Bool allocates
+```
+
+What the CLIENT asked for: another request on this connection, or not.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L345)
+
+### `http_head_is_strict`
+{: #http-head-is-strict}
+
+```burxt
+pure function http_head_is_strict(text: String) -> Bool
+```
+
+Whether the request at the start of `text` has a head written exactly as the wire says: every line ending in CRLF. Bare newlines are read (see `http_parse_request`), but a connection is not kept after them, since another reader may cut such a head elsewhere.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L355)
+
+### `http_frame_response`
+{: #http-frame-response}
+
+```burxt
+pure function http_frame_response(method: String, response: HttpResponse, keep: Bool,
+```
+
+`keep` is what the server would like; the answer's `keep` is what is true once the response is looked at. It closes when the handler asked (`Connection: close`), or when the client could not find the end: a `Transfer-Encoding`, or a `Content-Length` that does not match the body. `Content-Length` is added when absent. A `HEAD` request and a 204 or 304 get the headers and no body. `left` is how many more requests the connection will carry after this one.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L374)
+
+### `http_closing`
+{: #http-closing}
+
+```burxt
+pure function http_closing(response: HttpResponse) -> HttpResponse allocates
+```
+
+`response` with `Connection: close` unless it already says something about the connection: what a caller who sends one response and closes should put on the wire.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L415)
+
+### `http_await_next`
+{: #http-await-next}
+
+```burxt
+function http_await_next(fd: Int, listener: Int, idle_seconds: Int) -> Bool allocates touches network
+```
+
+Between two requests: true when the next one has begun to arrive on `fd`, false when the connection should be closed — it was quiet for `idle_seconds`, or somebody else is waiting on `listener` and nobody has taken them. Pass -1 for `listener` to watch the connection alone.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L425)
+
+### `http_skip_blank_lines`
+{: #http-skip-blank-lines}
+
+```burxt
+pure function http_skip_blank_lines(text: String) -> String allocates
+```
+
+`text` without the empty lines a client may put between two requests.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L443)
+
+### `http_with_body`
+{: #http-with-body}
+
+```burxt
+pure function http_with_body(request: HttpRequest, count: Int) -> HttpRequest allocates
+```
+
+The first `count` bytes of a request's body as that request's own, on a connection that goes on.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L453)
 
 ### `http_parse_response`
 {: #http-parse-response}
@@ -257,7 +445,7 @@ pure function http_parse_response(text: String) -> Result<HttpResponse, String> 
 
 A response read back from a server, for the client half.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L237)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L461)
 
 ### `http_response_header`
 {: #http-response-header}
@@ -266,7 +454,7 @@ A response read back from a server, for the client half.
 pure function http_response_header(response: HttpResponse, name: String) -> Option<String>
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L279)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L503)
 
 ### `http_request_wanted`
 {: #http-request-wanted}
@@ -285,7 +473,7 @@ How many more bytes a request read so far is waiting for — the framing decisio
 
 * `n`  — the head is in and says `Content-Length`; `n` more body bytes are owed.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L313)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L537)
 
 ### `http_request_from`
 {: #http-request-from}
@@ -296,7 +484,7 @@ pure function http_request_from(text: String) -> Result<HttpRequest, String> all
 
 The request in `text`, once a transport has stopped reading — or the refusal that says which part was missing. A body shorter than its `Content-Length` is refused rather than handed on short.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L333)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L557)
 
 ### `http_read_request`
 {: #http-read-request}
@@ -309,7 +497,7 @@ Read one request off an accepted connection.
 
 **Reading continues past the head, and that is what makes a body arrive.** `net_read` answers what one `recv` gave, which for a request with a body is usually the head and some of it. So: read until the blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A server that read once and parsed would work on every hand-typed request and truncate every real POST — the class of bug that passes a demo and fails a form. `http_request_wanted` is the decision and `tls_read_request` asks it too.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L363)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L587)
 
 ### `http_send_response`
 {: #http-send-response}
@@ -318,7 +506,9 @@ Read one request off an accepted connection.
 function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates touches network
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L383)
+One response, on a connection the caller is about to close: it says `Connection: close` unless the response already says something about the connection.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L609)
 
 ### `http_serve_one`
 {: #http-serve-one}
@@ -327,11 +517,11 @@ function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates t
 function http_serve_one(server: Int, handler: dynamic Handler, limit: Int) -> Bool
 ```
 
-Serve one connection: read, hand to the handler, answer, close. Answers whether a response was written, so a caller's loop can count failures rather than guess.
+Serve one connection: accept, then answer its requests until it closes (see "persistent connections" above). Answers whether a response was written, so a caller's loop can count failures rather than guess.
 
 **A malformed request is answered with 400 rather than dropped.** A client that gets nothing back cannot tell a rejection from a hang, and "the server closed on me" is the least actionable thing a server can say.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L396)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L623)
 
 ### `http_answer`
 {: #http-answer}
@@ -340,9 +530,20 @@ Serve one connection: read, hand to the handler, answer, close. Answers whether 
 function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
 ```
 
-Answer one accepted connection and close it. Whether a response was written.
+Answer ONE request on an accepted connection and close it. Whether a response was written.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L414)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L642)
+
+### `http_converse`
+{: #http-converse}
+
+```burxt
+function http_converse(fd: Int, listener: Int, handler: dynamic Handler, limit: Int,
+```
+
+Answer the requests of an accepted connection, one after another, then close it. Whether at least one response was written. `listener` is the socket new visitors arrive on, watched while the connection is quiet so they are not kept waiting; -1 when there is none to watch.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L651)
 
 ### `http_serve`
 {: #http-serve}
@@ -357,7 +558,7 @@ Listen, then serve until the listening socket itself fails. `None` when the port
 
 **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how many workers and how they are supervised is an application's decision, not a protocol's. This serves one connection at a time and says so; `http_serve_one` is what a forking loop calls.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L442)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L728)
 
 ### `http_serve_on`
 {: #http-serve-on}
@@ -368,7 +569,18 @@ function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
 
 `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers. Serves until the listener itself is broken (`HTTP_ACCEPT_FAILURES_MAX` failures in a row) and answers how many connections got a response. **A timeout on the listener does not end it** — one timed-out `accept` is one failure, and the next succeeds — so a caller bounds it from its handler or with `os_die_after`. The listener stays open: it is the caller's.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L467)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L753)
+
+### `http_serve_on_keeping`
+{: #http-serve-on-keeping}
+
+```burxt
+function http_serve_on_keeping(server: Int, handler: dynamic Handler, limit: Int,
+```
+
+`http_serve_on` with the persistent-connection bounds chosen by the caller.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L759)
 
 ### `http_send_request`
 {: #http-send-request}
@@ -383,7 +595,7 @@ One request to a server at a known address, and the response.
 
 `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by it — so the name travels even when the address does not come from it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L497)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L789)
 
 ### `http_get`
 {: #http-get}
@@ -394,7 +606,7 @@ function http_get(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path:
 
 The common case.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L547)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L839)
 
 ### `http_post`
 {: #http-post}
@@ -405,7 +617,7 @@ function http_post(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path
 
 A POST with a body and a content type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L554)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L846)
 
 
 {% endraw %}

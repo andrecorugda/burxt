@@ -40,6 +40,7 @@ One thing was genuinely missing, and it was one builtin: **`bind()` wants sixtee
 | [`net_connect_ipv4`](#net-connect-ipv4) | function | Connects to an IPv4 address given as four octets. **No hostname**, and the name says so. |
 | [`net_read`](#net-read) | function | Reads up to `limit` bytes. Answers `None` on error and `Some("")` when the peer hung up. |
 | [`net_write`](#net-write) | function | Writes every byte of `text`, or answers `None`. |
+| [`net_wait_readable`](#net-wait-readable) | function | Waits up to `ms` milliseconds for either of two sockets to have something to read — data, a new connection on a listener |
 | [`net_close`](#net-close) | function | Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where a failing close can mean |
 | [`net_set_timeouts`](#net-set-timeouts) | function | Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SNDTIMEO`. A read that waits longer answer |
 | [`net_listen_any_port`](#net-listen-any-port) | function | A socket on a port the KERNEL picks, and the port it picked. |
@@ -191,6 +192,17 @@ Writes every byte of `text`, or answers `None`.
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L346)
 
+### `net_wait_readable`
+{: #net-wait-readable}
+
+```burxt
+function net_wait_readable(first: Int, second: Int, ms: Int) -> Int allocates touches network
+```
+
+Waits up to `ms` milliseconds for either of two sockets to have something to read — data, a new connection on a listener, or the peer's close. Answers 1 for `first`, 2 for `second`, 3 for both, 0 for neither. Pass -1 as `second` to watch one socket.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L368)
+
 ### `net_close`
 {: #net-close}
 
@@ -200,7 +212,7 @@ function net_close(fd: Int) -> Bool touches network
 
 Closes a socket. Answers whether the close itself succeeded — worth checking on a socket, where a failing close can mean data the kernel never managed to send.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L365)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L398)
 
 ### `net_set_timeouts`
 {: #net-set-timeouts}
@@ -215,7 +227,7 @@ Bounds every later read and write on `fd` to `seconds`: `SO_RCVTIMEO` and `SO_SN
 
 On a LISTENING socket the receive timeout bounds `accept`, which is how a pre-forked worker gets a moment to look up between connections. Answers whether both options were set. The option numbers and `struct timeval`'s place in them differ between Linux and the BSDs, and the kernel is asked which it is the same way `write_sockaddr_in` asks.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L381)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L414)
 
 ### `net_listen_any_port`
 {: #net-listen-any-port}
@@ -232,7 +244,7 @@ A socket on a port the KERNEL picks, and the port it picked.
 
 The fixture that made this necessary is the honest story: `tests/pass/net_loopback.bx` bound a fixed 18099, passed alone, and failed the moment two of the suite's tests ran it at once. The comment in that fixture predicted it and the fixed port was kept anyway, because the alternative looked bigger than the test. It was about twenty lines.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L424)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L457)
 
 ### `net_port_of`
 {: #net-port-of}
@@ -245,7 +257,7 @@ The port a socket is actually bound to. `None` if it is not bound, or is not an 
 
 The size argument is in-out: it must say how much room the struct has before the call, and the kernel writes back how much it used. Sixteen goes in as four little-endian bytes; a smaller number coming back would mean this is not the address family assumed here.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L458)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/net.bx#L491)
 
 
 {% endraw %}

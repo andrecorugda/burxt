@@ -1,0 +1,22 @@
+first: 200 galactic at /one
+first says keep-alive: true
+second, same connection: 200 posted [hello]
+HEAD answers no body: true
+after HEAD: 200 galactic at /four
+`Connection: close` is echoed: true
+`Connection: close` closes: true
+pipelined first: 200 galactic at /p1
+pipelined second: 200 galactic at /p2
+HTTP/1.0 says close and is closed: true
+HTTP/1.0 asking to stay, second: 200 galactic at /k2
+Content-Length with Transfer-Encoding is refused with 400: true
+Content-Length with Transfer-Encoding: nothing after it is answered: true
+two different Content-Lengths is refused with 400: true
+two different Content-Lengths: nothing after it is answered: true
+a Content-Length that is not digits is refused with 400: true
+a Content-Length that is not digits: nothing after it is answered: true
+a space before a header's colon is refused with 400: true
+a space before a header's colon: nothing after it is answered: true
+before going quiet: 200 galactic at /idle
+an idle connection is closed: true
+after about 5 seconds: true

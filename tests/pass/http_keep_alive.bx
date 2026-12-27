@@ -1,0 +1,207 @@
+// One connection, many requests: what `lib/http.bx`'s server does with HTTP/1.1 persistent
+// connections, asked over a raw socket so that every byte sent and every close is this file's own.
+//
+// The child serves with `http_serve_on` and its defaults; the parent is the client. Each step says
+// both halves: that the connection stays open when it should, and that it is CLOSED when it should be.
+// "Closed" means the read answered an empty string (the server's FIN). A read that times out answers
+// `None` instead, so a connection left open cannot pass for one that was closed.
+use "../../lib/http.bx";
+use "../../lib/os.bx";
+use "../../lib/time.bx";
+use "../../lib/option.bx";
+
+class Pages { name: String }
+implement Handler for Pages {
+    function (self) handle(request: HttpRequest) -> HttpResponse allocates {
+        if request.path == "/stop" { exit(0); }
+        if request.method == "POST" {
+            return http_text("posted [" + request.body + "]\n");
+        }
+        return http_text(self.name + " at " + request.path + "\n");
+    }
+}
+
+// One response off a connection, and whatever arrived after it.
+class Got { head: String, body: String, rest: String }
+
+function take(fd: Int, carried: String, bodiless: Bool) -> Got allocates touches network {
+    let mutable text: String = carried;
+    while true {
+        let at: Int = string_find(text, "\r\n\r\n");
+        if at >= 0 {
+            let head: String = substring(text, 0, at + 2);
+            let mutable want: Int = 0;
+            let marker: Int = string_find(head, "Content-Length: ");
+            if marker >= 0 && !bodiless {
+                let after: String = substring(head, marker + 16, len(head) - marker - 16);
+                let digits: String = substring(after, 0, string_find(after, "\r\n"));
+                want = string_to_int(digits, 0);
+            }
+            if len(text) >= at + 4 + want {
+                return Got { head: head, body: substring(text, at + 4, want),
+                        rest: substring(text, at + 4 + want, len(text) - at - 4 - want) };
+            }
+        }
+        match net_read(fd, 4096) {
+            None => { return Got { head: "", body: "", rest: text }; }
+            Some(chunk) => {
+                if len(chunk) == 0 { return Got { head: "", body: "", rest: text }; }
+                text = text + chunk;
+            }
+        }
+    }
+    return Got { head: "", body: "", rest: text };
+}
+
+// The server closed its end: the next read is an end of stream, not data and not a timeout.
+function closed(fd: Int) -> Bool allocates touches network {
+    match net_read(fd, 4096) {
+        None => { return false; }
+        Some(chunk) => { return len(chunk) == 0; }
+    }
+}
+
+function status(got: Got) -> String allocates {
+    if len(got.head) == 0 { return "nothing"; }
+    return substring(got.head, 9, 3);
+}
+
+function says(got: Got, what: String) -> Bool {
+    return string_contains(got.head, what);
+}
+
+function answer(label: String, got: Got) -> Bool allocates touches input {
+    print(label + ": " + status(got) + " " + string_trim(got.body));
+    return os_flush();
+}
+
+function fact(label: String, holds: Bool) -> Bool touches input {
+    print(label + ": " + to_string(holds));
+    return os_flush();
+}
+
+function open(port: Int) -> Int allocates touches network, input {
+    match net_connect_ipv4(127, 0, 0, 1, port) {
+        None => { print("could not connect"); exit(1); }
+        Some(fd) => {
+            let bounded: Bool = net_set_timeouts(fd, 12);
+            return fd;
+        }
+    }
+    return 0 - 1;
+}
+
+function send_text(fd: Int, text: String) -> Bool allocates touches network {
+    match net_write(fd, text) {
+        None => { return false; }
+        Some(n) => { return true; }
+    }
+}
+
+// A request the server must refuse, followed at once by a second request smuggled behind it: one 400,
+// no second answer, and the connection closed.
+function refused(port: Int, label: String, request: String) -> Bool allocates touches network, input {
+    let fd: Int = open(port);
+    let sent: Bool = send_text(fd, request + "GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n");
+    let got: Got = take(fd, "", false);
+    let done: Bool = fact(label + " is refused with 400", status(got) == "400");
+    let more: Got = take(fd, got.rest, false);
+    let gone: Bool = fact(label + ": nothing after it is answered", len(more.head) == 0 && len(more.rest) == 0);
+    return net_close(fd);
+}
+
+function steps(port: Int) -> Int allocates touches network, commands, input, clock {
+    let two: Int = open(port);
+    let a: Bool = send_text(two, "GET /one HTTP/1.1\r\nHost: x\r\n\r\n");
+    let one: Got = take(two, "", false);
+    let b: Bool = answer("first", one);
+    let c: Bool = fact("first says keep-alive", says(one, "Connection: keep-alive")
+            && says(one, "Keep-Alive: timeout=5, max="));
+    let d: Bool = send_text(two, "POST /two HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nhello");
+    let second: Got = take(two, one.rest, false);
+    let e: Bool = answer("second, same connection", second);
+    // HEAD carries the length of what a GET would answer and none of it, or the next response would
+    // be read one body late.
+    let f: Bool = send_text(two, "HEAD /three HTTP/1.1\r\nHost: x\r\n\r\n");
+    let third: Got = take(two, second.rest, true);
+    let g: Bool = fact("HEAD answers no body", status(third) == "200" && len(third.rest) == 0
+            && says(third, "Content-Length: 19"));
+    let h: Bool = send_text(two, "GET /four HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    let fourth: Got = take(two, third.rest, false);
+    let i: Bool = answer("after HEAD", fourth);
+    let j: Bool = fact("`Connection: close` is echoed", says(fourth, "Connection: close"));
+    let k: Bool = fact("`Connection: close` closes", closed(two));
+    let l: Bool = net_close(two);
+
+    // Two requests in one write: the second must not be swallowed into the first one's body.
+    let piped: Int = open(port);
+    let m: Bool = send_text(piped, "GET /p1 HTTP/1.1\r\nHost: x\r\n\r\nGET /p2 HTTP/1.1\r\nHost: x\r\n\r\n");
+    let p1: Got = take(piped, "", false);
+    let n: Bool = answer("pipelined first", p1);
+    let p2: Got = take(piped, p1.rest, false);
+    let o: Bool = answer("pipelined second", p2);
+    let p: Bool = net_close(piped);
+
+    let old: Int = open(port);
+    let q: Bool = send_text(old, "GET /old HTTP/1.0\r\n\r\n");
+    let plain: Got = take(old, "", false);
+    let r: Bool = fact("HTTP/1.0 says close and is closed", says(plain, "Connection: close") && closed(old));
+    let s: Bool = net_close(old);
+    let kept: Int = open(port);
+    let t: Bool = send_text(kept, "GET /k1 HTTP/1.0\r\nConnection: keep-alive\r\n\r\n");
+    let k1: Got = take(kept, "", false);
+    let u: Bool = send_text(kept, "GET /k2 HTTP/1.0\r\nConnection: keep-alive\r\n\r\n");
+    let k2: Got = take(kept, k1.rest, false);
+    let v: Bool = answer("HTTP/1.0 asking to stay, second", k2);
+    let w: Bool = net_close(kept);
+
+    let r1: Bool = refused(port, "Content-Length with Transfer-Encoding",
+            "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nTransfer-Encoding: identity\r\n\r\nabc");
+    let r2: Bool = refused(port, "two different Content-Lengths",
+            "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nContent-Length: 0\r\n\r\nabc");
+    let r3: Bool = refused(port, "a Content-Length that is not digits",
+            "POST /c HTTP/1.1\r\nHost: x\r\nContent-Length: +3\r\n\r\nabc");
+    let r4: Bool = refused(port, "a space before a header's colon",
+            "POST /d HTTP/1.1\r\nHost: x\r\nContent-Length : 3\r\n\r\nabc");
+
+    let idle: Int = open(port);
+    let x: Bool = send_text(idle, "GET /idle HTTP/1.1\r\nHost: x\r\n\r\n");
+    let waited: Got = take(idle, "", false);
+    let y: Bool = answer("before going quiet", waited);
+    let started: Int = option_or(time_wall_micros(), 0);
+    let z: Bool = closed(idle);
+    let ms: Int = divide_floor(option_or(time_since_micros(started), 0), 1000);
+    let z1: Bool = fact("an idle connection is closed", z);
+    let z2: Bool = fact("after about 5 seconds", ms >= 3500 && ms < 9000);
+    let z3: Bool = net_close(idle);
+    return 0;
+}
+
+function talk() -> Int allocates touches network, commands, input, clock {
+    let pages: Pages = Pages { name: "galactic" };
+    match net_listen_any_port(16) {
+        None => { print("could not listen"); return 1; }
+        Some(server) => {
+            match net_port_of(server) {
+                None => { print("no port"); return 1; }
+                Some(port) => {
+                    let own: Int = alarm(40);
+                    if os_fork() == 0 {
+                        let mine: Int = alarm(40);
+                        let served: Int = http_serve_on(server, pages, 4096);
+                        return 0;
+                    }
+                    let ran: Int = steps(port);
+                    match http_get(127, 0, 0, 1, port, "localhost", "/stop") {
+                        Ok(r) => { }
+                        Error(why) => { }
+                    }
+                    let reaped: Int = os_wait_for_child();
+                    let done: Bool = net_close(server);
+                    return 0;
+                }
+            }
+        }
+    }
+}
+let r: Int = talk();

@@ -4432,6 +4432,13 @@
  },
  {
   "kind": "function",
+  "name": "net_wait_readable",
+  "text": "lib/net.bx",
+  "url": "/reference/net.html#net-wait-readable",
+  "where": "function net_wait_readable(first: Int, second: Int, ms: Int) -> Int allocates touches network"
+ },
+ {
+  "kind": "function",
   "name": "net_close",
   "text": "lib/net.bx",
   "url": "/reference/net.html#net-close",
@@ -4485,6 +4492,20 @@
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-parse-request",
   "where": "pure function http_parse_request(text: String) -> Result<HttpRequest, String> allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_framing_doubt",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-framing-doubt",
+  "where": "pure function http_framing_doubt(request: HttpRequest) -> String allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_all_digits",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-all-digits",
+  "where": "pure function http_all_digits(text: String) -> Bool"
  },
  {
   "kind": "function",
@@ -4564,6 +4585,83 @@
   "where": "pure function http_render_response(response: HttpResponse) -> String allocates"
  },
  {
+  "kind": "class",
+  "name": "HttpKeepAlive",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#httpkeepalive",
+  "where": "class HttpKeepAlive { idle_seconds: Int, max_requests: Int }"
+ },
+ {
+  "kind": "function",
+  "name": "http_keep_alive_defaults",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-keep-alive-defaults",
+  "where": "pure function http_keep_alive_defaults() -> HttpKeepAlive allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_header_lists",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-header-lists",
+  "where": "pure function http_header_lists(headers: [HttpHeader], name: String, token: String) -> Bool allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_wants_keep_alive",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-wants-keep-alive",
+  "where": "pure function http_wants_keep_alive(request: HttpRequest) -> Bool allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_head_is_strict",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-head-is-strict",
+  "where": "pure function http_head_is_strict(text: String) -> Bool"
+ },
+ {
+  "kind": "class",
+  "name": "HttpFramed",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#httpframed",
+  "where": "class HttpFramed { bytes: String, keep: Bool }"
+ },
+ {
+  "kind": "function",
+  "name": "http_frame_response",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-frame-response",
+  "where": "pure function http_frame_response(method: String, response: HttpResponse, keep: Bool,"
+ },
+ {
+  "kind": "function",
+  "name": "http_closing",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-closing",
+  "where": "pure function http_closing(response: HttpResponse) -> HttpResponse allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_await_next",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-await-next",
+  "where": "function http_await_next(fd: Int, listener: Int, idle_seconds: Int) -> Bool allocates touches network"
+ },
+ {
+  "kind": "function",
+  "name": "http_skip_blank_lines",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-skip-blank-lines",
+  "where": "pure function http_skip_blank_lines(text: String) -> String allocates"
+ },
+ {
+  "kind": "function",
+  "name": "http_with_body",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-with-body",
+  "where": "pure function http_with_body(request: HttpRequest, count: Int) -> HttpRequest allocates"
+ },
+ {
   "kind": "function",
   "name": "http_parse_response",
   "text": "lib/http.bx",
@@ -4628,6 +4726,13 @@
  },
  {
   "kind": "function",
+  "name": "http_converse",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-converse",
+  "where": "function http_converse(fd: Int, listener: Int, handler: dynamic Handler, limit: Int,"
+ },
+ {
+  "kind": "function",
   "name": "http_serve",
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-serve",
@@ -4639,6 +4744,13 @@
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-serve-on",
   "where": "function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "http_serve_on_keeping",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-serve-on-keeping",
+  "where": "function http_serve_on_keeping(server: Int, handler: dynamic Handler, limit: Int,"
  },
  {
   "kind": "function",
@@ -4803,10 +4915,31 @@
  },
  {
   "kind": "function",
+  "name": "tls_await_next",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-await-next",
+  "where": "function tls_await_next(link: TlsLink, listener: Int, idle_seconds: Int) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "tls_converse",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-converse",
+  "where": "function tls_converse(link: TlsLink, listener: Int, handler: dynamic Handler, limit: Int,"
+ },
+ {
+  "kind": "function",
   "name": "tls_serve_one",
   "text": "lib/tls.bx",
   "url": "/reference/tls.html#tls-serve-one",
   "where": "function tls_serve_one(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "tls_serve_one_keeping",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#tls-serve-one-keeping",
+  "where": "function tls_serve_one_keeping(server: TlsServer, listener: Int, handler: dynamic Handler, limit: Int,"
  },
  {
   "kind": "class",

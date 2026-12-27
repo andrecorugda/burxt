@@ -10527,6 +10527,7 @@ region main {
 ///   * a key that does not belong to the chain is refused at load, by a sentence naming both files;
 ///   * the system store does not trust the test root (20) and `attacker.invalid` is not the name the
 ///     leaf carries (62) — the controls that make the round trip falsifiable;
+///   * three requests over ONE connection, two of them sent in a single write, the last closing it;
 ///   * plain HTTP sent to the TLS port;
 ///   * four visitors who complete a handshake and reset the connection before asking. Measured
 ///     without the `signal(SIGPIPE, SIG_IGN)` in `tls_server_context`: the second of them left no
@@ -10679,6 +10680,18 @@ fn a_burxt_program_serves_https() {
         wrong
     );
     eprintln!("controls:\n{}\n{}", untrusted.trim(), wrong.trim());
+
+    // One handshake, three requests: persistent connections over TLS, pipelined ones included.
+    let reused = ask("ca.pem", "localhost", "reuse");
+    assert!(
+        reused.contains("first kept: true")
+            && reused.contains("second answered: true")
+            && reused.contains("third answered: true")
+            && reused.contains("third closes: true"),
+        "three requests were not answered over one TLS connection:\n{}",
+        reused
+    );
+    eprintln!("reuse:\n{}", reused.trim());
 
     // Plain HTTP to the TLS port. Whatever comes back (an alert, a reset) is fine; what matters is
     // the visitor after it.
@@ -10901,9 +10914,44 @@ function talk(port: Int, host: String) -> Int allocates touches network, files, 
     return 0;
 }
 
+// Reads until `marker` has arrived, or the server closes.
+function read_until(link: TlsLink, carried: String, marker: String) -> String allocates touches network {
+    let mutable text: String = carried;
+    while !string_contains(text, marker) {
+        match tls_read(link, 16384) {
+            None => { return text; }
+            Some(chunk) => { text = text + chunk; }
+        }
+    }
+    return text;
+}
+
+// One handshake, many requests. The two sent in one write are the case OpenSSL holds the second of,
+// decrypted, with nothing left on the socket to wake a wait.
+function reuse(port: Int, host: String) -> Int allocates touches network, files, input {
+    match tls_connect(127, 0, 0, 1, port, host) {
+        Error(why) => { print("reuse could not connect: " + why); return 1; }
+        Ok(link) => {
+            let bounded: Bool = net_set_timeouts(link.fd, 8);
+            let a: Option<Int> = tls_write(link, "GET /one HTTP/1.1\r\nHost: localhost\r\n\r\n");
+            let first: String = read_until(link, "", "over tls at /one\n");
+            print("first kept: " + to_string(string_contains(first, "Connection: keep-alive")));
+            let b: Option<Int> = tls_write(link, "GET /two HTTP/1.1\r\nHost: localhost\r\n\r\n"
+                    + "GET /three HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+            let rest: String = read_until(link, "", "over tls at /three\n");
+            print("second answered: " + to_string(string_contains(rest, "over tls at /two\n")));
+            print("third answered: " + to_string(string_contains(rest, "over tls at /three\n")));
+            print("third closes: " + to_string(string_contains(rest, "Connection: close")));
+            let shut: Bool = tls_close(link);
+            return 0;
+        }
+    }
+}
+
 function main_() -> Int allocates touches network, files, input {
     let port: Int = option_or(string_parse_int(os_arg(1)), 0);
     if os_arg_count() > 3 && os_arg(3) == "vanish" { return vanish(port, os_arg(2)); }
+    if os_arg_count() > 3 && os_arg(3) == "reuse" { return reuse(port, os_arg(2)); }
     return talk(port, os_arg(2));
 }
 let r: Int = main_();

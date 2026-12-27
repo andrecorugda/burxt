@@ -204,8 +204,8 @@ A Burxt program answers HTTP requests. What is missing above it:
   `Handler` interface is what a server takes since Burxt has no function values, and a client
   answers an `HttpResponse`. What is still absent inside it, named rather than discovered: **no
   chunked transfer encoding** (a body is read by `Content-Length` or REFUSED, never truncated),
-  **no keep-alive** (one request per connection, and `Connection: close` is sent so a client knows),
-  and no DNS, so a client takes four octets.
+  and no DNS, so a client takes four octets. A server keeps connections open for the next request
+  (keep-alive); the client half does not, and asks once per connection.
 - **No DNS**, and this one is a single missing builtin rather than a design problem. An address is
   four octets today — `net_connect_ipv4(93, 184, 216, 34, 80)`.
 
