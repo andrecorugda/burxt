@@ -7219,6 +7219,218 @@ print(show(deflate_canonical_codes([2, 1, 3, 3])));
     );
 }
 
+/// The inputs the deflate tests share, made from a seed so they never change with the repository —
+/// unlike `lib/*.bx`, which changes whenever the library does (deflate.bx itself among them).
+const DEFLATE_CORPUS: &str = r#"// The fixed corpus: inputs made from a seed, so they never change with the repository.
+function corpus_next(seed: Int) -> Int {
+    return remainder(seed * 1103515245 + 12345, 2147483648);
+}
+
+function corpus_input(name: String) -> [Int] {
+    let mutable out: [Int] = [];
+    if name == "one" { push(out, 65); }
+    if name == "run" {
+        let mutable i: Int = 0;
+        while i < 5000 { push(out, 97); i = i + 1; }
+    }
+    if name == "allbytes" {
+        let mutable b: Int = 0;
+        while b < 256 { push(out, b); b = b + 1; }
+    }
+    if name == "far" {
+        let mutable j: Int = 0;
+        while j < 8 { push(out, 88); j = j + 1; }
+        let mutable k: Int = 0;
+        while k < 32760 { push(out, remainder(k, 251)); k = k + 1; }
+        let mutable m: Int = 0;
+        while m < 8 { push(out, 88); m = m + 1; }
+        let mutable r: Int = 0;
+        while r < 300 { push(out, 122); r = r + 1; }
+    }
+    if name == "words" {
+        let words: [String] = ["the ", "compiler ", "refuses ", "a ", "weakened ", "promise ", "and ",
+            "every ", "byte ", "comes ", "back ", "whole ", "star ", "comet ", "black ", "hole ",
+            "\n", "requires ", "ensures ", "pure ", "function ", "let ", "mutable ", "\{ ", "\} "];
+        let mutable seed: Int = 7;
+        let mutable n: Int = 0;
+        while n < 12000 {
+            seed = corpus_next(seed);
+            let w: [Int] = to_bytes(words[remainder(divide_floor(seed, 65536), len(words))]);
+            for c in w { push(out, c); }
+            n = n + 1;
+        }
+    }
+    if name == "random" {
+        let mutable seed: Int = 1;
+        let mutable n: Int = 0;
+        while n < 4000 {
+            seed = corpus_next(seed);
+            push(out, remainder(divide_floor(seed, 65536), 256));
+            n = n + 1;
+        }
+    }
+    return out;
+}
+"#;
+
+/// Writes `program` beside the shared corpus in a fresh scratch directory and runs it; answers
+/// stdout without the compiler's own line, stderr, whether it succeeded, and the directory.
+fn run_with_deflate_corpus(tag: &str, program: &str) -> (String, String, bool, std::path::PathBuf) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("burxt-{}-{}", tag, std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    fs::write(scratch.join("corpus.bx"), DEFLATE_CORPUS).unwrap();
+    let main = scratch.join("main.bx");
+    fs::write(&main, program.replace("{LIB}", &root.join("lib").display().to_string())).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("run")
+        .arg(&main)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt run");
+    let said: String = String::from_utf8_lossy(&run.stdout)
+        .lines()
+        .filter(|l| !l.starts_with("compiled "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    (said, String::from_utf8_lossy(&run.stderr).to_string(), run.status.success(), scratch)
+}
+
+/// **`deflate_into` writes the bytes it always wrote.** spec/N10-BLACKHOLE.md §12.8: the dense
+/// writer is a second door, and zip, png and the `.vsix` packer change only when someone moves them.
+/// The expected values were recorded from `deflate_into` before the dense writer existed; a change
+/// to them is a change to every archive and image this library writes.
+#[test]
+fn deflate_into_writes_the_bytes_it_always_wrote() {
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus(
+        "golden",
+        r#"use "{LIB}/deflate.bx";
+use "{LIB}/hash.bx";
+use "./corpus.bx";
+let names: [String] = ["empty", "one", "run", "allbytes", "far", "words", "random"];
+for n in names {
+    let data: [Int] = corpus_input(n);
+    let mutable out: [Int] = [];
+    let w: Int = deflate_into(out, data);
+    print(n + " " + to_string(len(data)) + " " + to_string(crc32(out)) + " " + to_string(len(out)));
+}
+"#,
+    );
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the program did not run:\n{}{}", said, complaint);
+    assert_eq!(
+        said.lines().collect::<Vec<_>>(),
+        vec![
+            "empty 0 1794392380 2",
+            "one 1 3449473567 3",
+            "run 5000 573357821 36",
+            "allbytes 256 2237135799 272",
+            "far 33076 3992930882 576",
+            "words 68016 3466094341 16325",
+            "random 4000 1964553327 4217",
+        ],
+        "deflate_into's output changed (name, input bytes, crc32 of output, output bytes)"
+    );
+}
+
+/// **The dense writer's streams inflate everywhere, and are never larger than the fixed writer's.**
+///
+/// spec/N10-BLACKHOLE.md stage 0. Every stream goes through zlib — a decoder that never heard of
+/// Burxt — and through `lib/inflate.bx`, and must give back every byte. The corpus is the shared
+/// fixed inputs plus every `lib/*.bx`. The edges are the ones a dynamic block gets wrong: no input
+/// at all, one byte, a block with no back-references (which still needs a distance table), one
+/// symbol repeated, all 256 bytes, a match at distance 32,768 and runs of length 258, and random
+/// bytes, which must fall back to stored blocks: at most the input plus five bytes per 65,535.
+#[test]
+fn the_dense_deflate_inflates_everywhere_and_never_loses() {
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus(
+        "dense",
+        r#"use "{LIB}/deflate.bx";
+use "{LIB}/inflate.bx";
+use "{LIB}/files.bx";
+use "{LIB}/string.bx";
+use "./corpus.bx";
+
+function squeeze(name: String, data: [Int]) -> Int touches files {
+    let mutable dense: [Int] = [];
+    let a: Int = deflate_dense_into(dense, data);
+    let mutable fixed: [Int] = [];
+    let b: Int = deflate_into(fixed, data);
+    let mutable back: [Int] = [];
+    let n: Int = inflate_into(back, dense, 0);
+    let mutable same: Bool = n == len(data);
+    if same {
+        let mutable i: Int = 0;
+        while i < len(data) { if back[i] != data[i] { same = false; break; } i = i + 1; }
+    }
+    if !same { print("lib/inflate.bx did not give back " + name); }
+    let w1: Int = write_bytes(name + ".raw", data);
+    let w2: Int = write_bytes(name + ".dense", dense);
+    let w3: Int = write_bytes(name + ".fixed", fixed);
+    if same { return 1; }
+    return 0;
+}
+
+let mutable good: Int = 0;
+let names: [String] = ["empty", "one", "run", "allbytes", "far", "words", "random"];
+for n in names { good = good + squeeze(n, corpus_input(n)); }
+match file_list_directory("{LIB}") {
+    None => { print("no lib"); }
+    Some(found) => {
+        for f in found {
+            if string_ends_with(f, ".bx") {
+                match file_read_bytes("{LIB}/" + f) {
+                    None => { print("unreadable " + f); }
+                    Some(data) => { good = good + squeeze(f, data); }
+                }
+            }
+        }
+    }
+}
+print("round-trip ok " + to_string(good));
+"#,
+    );
+    assert!(ok, "the program did not run:\n{}{}", said, complaint);
+    let lib_count = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("lib"))
+        .unwrap()
+        .filter(|e| e.as_ref().unwrap().path().extension().map_or(false, |x| x == "bx"))
+        .count();
+    assert_eq!(
+        said.trim(),
+        format!("round-trip ok {}", 7 + lib_count),
+        "lib/inflate.bx must give back every input:\n{}{}",
+        said,
+        complaint
+    );
+    let checked = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sys, glob, os, zlib\n\
+             into = sys.argv[1]\n\
+             streams = sorted(glob.glob(os.path.join(into, '*.dense')))\n\
+             assert len(streams) >= 30, f'only {len(streams)} streams'\n\
+             for s in streams:\n\
+             \x20   base = s[:-6]\n\
+             \x20   raw = open(base + '.raw', 'rb').read()\n\
+             \x20   dense = open(s, 'rb').read()\n\
+             \x20   fixed = open(base + '.fixed', 'rb').read()\n\
+             \x20   assert zlib.decompress(dense, -15) == raw, f'{os.path.basename(base)}: zlib gave back other bytes'\n\
+             \x20   assert len(dense) <= len(fixed), f'{os.path.basename(base)}: dense {len(dense)} > fixed {len(fixed)}'\n\
+             \x20   if base.endswith('random'):\n\
+             \x20       bound = len(raw) + 5 * (len(raw) // 65535 + 1)\n\
+             \x20       assert len(dense) <= bound, f'random: {len(dense)} > {bound}, so it was not stored'\n\
+             print(len(streams))\n",
+        )
+        .arg(&scratch)
+        .output()
+        .expect("python3");
+    let verdict = String::from_utf8_lossy(&checked.stdout).trim().to_string();
+    let why = String::from_utf8_lossy(&checked.stderr).to_string();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(checked.status.success(), "the dense streams failed zlib's check:\n{}{}", verdict, why);
+}
+
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**
 ///
 /// `tests/pass/zip_writes_an_archive.bx` checks every field against the offsets the specification

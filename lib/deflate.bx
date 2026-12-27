@@ -494,3 +494,425 @@ function deflate_into(mutable out: [Int], data: [Int]) -> Int {
     let _end: Int = deflate_put_symbol(d, out, 256);      // end of block
     return deflate_flush(d, out);
 }
+
+// ============================================================================
+// THE DENSE WRITER — spec/N10-BLACKHOLE.md, stage 0
+// ============================================================================
+//
+// `deflate_into` above stays exactly as it is: zip, png and the `.vsix` packer depend on its bytes,
+// and a test pins them. This is a second door, opt-in, that spends more work for a smaller stream:
+// the input is first turned into tokens (literals and back-references), then cut into blocks, and
+// each block is written in whichever of RFC 1951's three forms is smallest — stored, fixed codes, or
+// codes built for that block (§3.2.7). Every block's cost is computed exactly before one is chosen,
+// so the result is never larger than the fixed-code stream for the same tokens.
+//
+// **Tokens, as one flat array:** a literal is its byte, 0..255; a back-reference is `256 + length`
+// (259..514) followed by its distance. 256..258 never occur, so a reader tells them apart by value.
+
+// The slot of a length in the length tables: the largest base not above it.
+pure function deflate_length_slot(state: Deflater, length: Int) -> Int {
+    let mutable at: Int = len(state.length_base) - 1;
+    while at > 0 {
+        if state.length_base[at] <= length {
+            break;
+        }
+        at = at - 1;
+    }
+    return at;
+}
+
+pure function deflate_distance_slot(state: Deflater, distance: Int) -> Int {
+    let mutable at: Int = len(state.dist_base) - 1;
+    while at > 0 {
+        if state.dist_base[at] <= distance {
+            break;
+        }
+        at = at - 1;
+    }
+    return at;
+}
+
+// The longest earlier copy of the bytes at `at`, walking at most `chain` candidates, as
+// `length * 65536 + distance`; 0 when there is none of at least three bytes.
+pure function deflate_longest(state: Deflater, data: [Int], at: Int, chain: Int) -> Int {
+    let count: Int = len(data);
+    if at + 2 >= count {
+        return 0;
+    }
+    let mutable best_length: Int = 0;
+    let mutable best_distance: Int = 0;
+    let mutable candidate: Int = state.head[deflate_hash(data, at)];
+    let mutable tries: Int = 0;
+    let mutable room: Int = count - at;
+    if room > 258 {
+        room = 258;
+    }
+    while candidate >= 0 && tries < chain {
+        let distance: Int = at - candidate;
+        if distance > 32768 {
+            break;
+        }
+        // Only a candidate that could beat the best so far is compared in full.
+        if data[candidate + best_length] == data[at + best_length] || best_length == 0 {
+            let mutable length: Int = 0;
+            while length < room {
+                if data[candidate + length] != data[at + length] {
+                    break;
+                }
+                length = length + 1;
+            }
+            if length > best_length {
+                best_length = length;
+                best_distance = distance;
+                if length == room {
+                    break;
+                }
+            }
+        }
+        tries = tries + 1;
+        candidate = state.prev[candidate];
+    }
+    if best_length < 3 {
+        return 0;
+    }
+    return best_length * 65536 + best_distance;
+}
+
+// Enters every position from `from` up to (not including) `to` into the hash chains, so a search at
+// `to` sees exactly the positions before it. Answers `to`, the next position not yet entered.
+function deflate_enter(mutable state: Deflater, data: [Int], from: Int, to: Int) -> Int {
+    let mutable p: Int = from;
+    while p < to {
+        if p + 2 < len(data) {
+            let _h: Int = deflate_remember(state, data, p);
+        }
+        p = p + 1;
+    }
+    return to;
+}
+
+// The input as tokens. `chain` caps how many candidates one search walks; `lazy` looks one byte
+// ahead before taking a match, and takes the later one when it is longer (zlib's rule at its higher
+// levels), emitting the byte in between as a literal.
+function deflate_tokens(data: [Int], chain: Int, lazy: Bool) -> [Int] {
+    let mutable d: Deflater = Deflater {
+        bits: 0, nbits: 0,
+        length_base: [], length_extra: [], dist_base: [], dist_extra: [],
+        head: [], prev: [],
+    };
+    let count: Int = len(data);
+    let _h: Int = deflate_start_hash(d, count);
+    let mutable tokens: [Int] = [];
+    let mutable entered: Int = 0;
+    let mutable at: Int = 0;
+    while at < count {
+        entered = deflate_enter(d, data, entered, at);
+        let found: Int = deflate_longest(d, data, at, chain);
+        let length: Int = divide_floor(found, 65536);
+        if lazy && length >= 3 && length < 258 && at + 1 < count {
+            entered = deflate_enter(d, data, entered, at + 1);
+            let later: Int = deflate_longest(d, data, at + 1, chain);
+            if divide_floor(later, 65536) > length {
+                push(tokens, data[at]);
+                at = at + 1;
+                continue;
+            }
+        }
+        if length >= 3 {
+            push(tokens, 256 + length);
+            push(tokens, remainder(found, 65536));
+            at = at + length;
+        } else {
+            push(tokens, data[at]);
+            at = at + 1;
+        }
+    }
+    return tokens;
+}
+
+// A sequence of code lengths as RFC 1951's code-length alphabet (§3.2.7), as pairs: the symbol, then
+// the value of its extra bits. 16 repeats the previous length 3..6 times, 17 writes 3..10 zeros, 18
+// writes 11..138 zeros.
+pure function deflate_run_lengths(lengths: [Int]) -> [Int] allocates {
+    let mutable out: [Int] = [];
+    let n: Int = len(lengths);
+    let mutable i: Int = 0;
+    while i < n {
+        let v: Int = lengths[i];
+        let mutable run: Int = 1;
+        while i + run < n && lengths[i + run] == v {
+            run = run + 1;
+        }
+        let mutable left: Int = run;
+        if v == 0 {
+            while left >= 11 {
+                let mutable take: Int = left;
+                if take > 138 { take = 138; }
+                push(out, 18);
+                push(out, take - 11);
+                left = left - take;
+            }
+            if left >= 3 {
+                push(out, 17);
+                push(out, left - 3);
+                left = 0;
+            }
+        } else {
+            push(out, v);
+            push(out, 0);
+            left = left - 1;
+            while left >= 3 {
+                let mutable take: Int = left;
+                if take > 6 { take = 6; }
+                push(out, 16);
+                push(out, take - 3);
+                left = left - take;
+            }
+        }
+        while left > 0 {
+            push(out, v);
+            push(out, 0);
+            left = left - 1;
+        }
+        i = i + run;
+    }
+    return out;
+}
+
+// The extra bits a code-length symbol carries.
+pure function deflate_run_extra(symbol: Int) -> Int {
+    if symbol == 16 { return 2; }
+    if symbol == 17 { return 3; }
+    if symbol == 18 { return 7; }
+    return 0;
+}
+
+// The fixed code lengths of §3.2.6, for the literal/length alphabet.
+pure function deflate_fixed_lengths() -> [Int] allocates {
+    let mutable out: [Int] = [];
+    let mutable s: Int = 0;
+    while s < 288 {
+        if s <= 143 {
+            push(out, 8);
+        } else if s <= 255 {
+            push(out, 9);
+        } else if s <= 279 {
+            push(out, 7);
+        } else {
+            push(out, 8);
+        }
+        s = s + 1;
+    }
+    return out;
+}
+
+// Writes the tokens from `from` to `to` with the given codes, then the end-of-block symbol.
+function deflate_write_tokens(mutable state: Deflater, mutable out: [Int], tokens: [Int], from: Int, to: Int,
+        lit_codes: [Int], lit_lengths: [Int], dist_codes: [Int], dist_lengths: [Int]) -> Int {
+    let mutable i: Int = from;
+    while i < to {
+        let t: Int = tokens[i];
+        if t >= 259 {
+            let length: Int = t - 256;
+            let slot: Int = deflate_length_slot(state, length);
+            let _c: Int = deflate_put_code(state, out, lit_codes[257 + slot], lit_lengths[257 + slot]);
+            if state.length_extra[slot] > 0 {
+                let _e: Int = deflate_put_bits(state, out, length - state.length_base[slot], state.length_extra[slot]);
+            }
+            let distance: Int = tokens[i + 1];
+            let ds: Int = deflate_distance_slot(state, distance);
+            let _d: Int = deflate_put_code(state, out, dist_codes[ds], dist_lengths[ds]);
+            if state.dist_extra[ds] > 0 {
+                let _f: Int = deflate_put_bits(state, out, distance - state.dist_base[ds], state.dist_extra[ds]);
+            }
+            i = i + 2;
+        } else {
+            let _l: Int = deflate_put_code(state, out, lit_codes[t], lit_lengths[t]);
+            i = i + 1;
+        }
+    }
+    return deflate_put_code(state, out, lit_codes[256], lit_lengths[256]);
+}
+
+// One block: the tokens from `from` to `to`, covering `data[first..last]`, in the smallest form.
+function deflate_write_block(mutable state: Deflater, mutable out: [Int], tokens: [Int], from: Int, to: Int,
+        data: [Int], first: Int, last: Int, final: Bool) -> Int {
+    let mutable lit_counts: [Int] = [];
+    let mutable dist_counts: [Int] = [];
+    let mutable s: Int = 0;
+    while s < 286 { push(lit_counts, 0); s = s + 1; }
+    let mutable z: Int = 0;
+    while z < 30 { push(dist_counts, 0); z = z + 1; }
+    lit_counts[256] = 1;
+    let mutable extra: Int = 0;
+    let mutable i: Int = from;
+    while i < to {
+        let t: Int = tokens[i];
+        if t >= 259 {
+            let slot: Int = deflate_length_slot(state, t - 256);
+            lit_counts[257 + slot] = lit_counts[257 + slot] + 1;
+            let ds: Int = deflate_distance_slot(state, tokens[i + 1]);
+            dist_counts[ds] = dist_counts[ds] + 1;
+            extra = extra + state.length_extra[slot] + state.dist_extra[ds];
+            i = i + 2;
+        } else {
+            lit_counts[t] = lit_counts[t] + 1;
+            i = i + 1;
+        }
+    }
+
+    // Codes built for this block.
+    let lit_lengths: [Int] = deflate_code_lengths(lit_counts, 15);
+    let mutable dist_lengths: [Int] = deflate_code_lengths(dist_counts, 15);
+    let mutable any_distance: Bool = false;
+    for l in dist_lengths { if l > 0 { any_distance = true; } }
+    if !any_distance {
+        // RFC 1951 still needs a distance table; one code of length 1 is what zlib writes.
+        dist_lengths[0] = 1;
+    }
+    let mutable hlit: Int = 286;
+    while hlit > 257 && lit_lengths[hlit - 1] == 0 { hlit = hlit - 1; }
+    let mutable hdist: Int = 30;
+    while hdist > 1 && dist_lengths[hdist - 1] == 0 { hdist = hdist - 1; }
+    let mutable both: [Int] = [];
+    let mutable a: Int = 0;
+    while a < hlit { push(both, lit_lengths[a]); a = a + 1; }
+    let mutable b: Int = 0;
+    while b < hdist { push(both, dist_lengths[b]); b = b + 1; }
+    let runs: [Int] = deflate_run_lengths(both);
+    let mutable run_counts: [Int] = [];
+    let mutable r: Int = 0;
+    while r < 19 { push(run_counts, 0); r = r + 1; }
+    let mutable q: Int = 0;
+    while q < len(runs) {
+        run_counts[runs[q]] = run_counts[runs[q]] + 1;
+        q = q + 2;
+    }
+    let run_lengths: [Int] = deflate_code_lengths(run_counts, 7);
+    let order: [Int] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+    let mutable hclen: Int = 19;
+    while hclen > 4 && run_lengths[order[hclen - 1]] == 0 { hclen = hclen - 1; }
+
+    let mutable dynamic_bits: Int = 3 + 5 + 5 + 4 + 3 * hclen + extra;
+    let mutable w: Int = 0;
+    while w < len(runs) {
+        dynamic_bits = dynamic_bits + run_lengths[runs[w]] + deflate_run_extra(runs[w]);
+        w = w + 2;
+    }
+    let fixed: [Int] = deflate_fixed_lengths();
+    let mutable fixed_bits: Int = 3 + extra;
+    let mutable c: Int = 0;
+    while c < 286 {
+        dynamic_bits = dynamic_bits + lit_counts[c] * lit_lengths[c];
+        fixed_bits = fixed_bits + lit_counts[c] * fixed[c];
+        c = c + 1;
+    }
+    let mutable e: Int = 0;
+    while e < 30 {
+        dynamic_bits = dynamic_bits + dist_counts[e] * dist_lengths[e];
+        fixed_bits = fixed_bits + dist_counts[e] * 5;
+        e = e + 1;
+    }
+    let bytes: Int = last - first;
+    let mutable chunks: Int = divide_floor(bytes + 65534, 65535);
+    if chunks < 1 { chunks = 1; }
+    // Header, at most seven bits of padding, LEN and NLEN, per chunk; then the bytes themselves.
+    let stored_bits: Int = chunks * (3 + 7 + 32) + bytes * 8;
+
+    let mutable last_bit: Int = 0;
+    if final { last_bit = 1; }
+
+    if stored_bits < dynamic_bits && stored_bits < fixed_bits {
+        let mutable at: Int = first;
+        let mutable k: Int = 0;
+        while k < chunks {
+            let mutable size: Int = last - at;
+            if size > 65535 { size = 65535; }
+            let mutable this_last: Int = 0;
+            if final && k == chunks - 1 { this_last = 1; }
+            let _h: Int = deflate_put_bits(state, out, this_last, 1);
+            let _t: Int = deflate_put_bits(state, out, 0, 2);
+            let _a: Int = deflate_flush(state, out);
+            push(out, bit_and(size, 255));
+            push(out, bit_and(divide_floor(size, 256), 255));
+            push(out, 255 - bit_and(size, 255));
+            push(out, 255 - bit_and(divide_floor(size, 256), 255));
+            let mutable j: Int = 0;
+            while j < size {
+                push(out, data[at + j]);
+                j = j + 1;
+            }
+            at = at + size;
+            k = k + 1;
+        }
+        return len(out);
+    }
+    let _f: Int = deflate_put_bits(state, out, last_bit, 1);
+    if dynamic_bits < fixed_bits {
+        let _t: Int = deflate_put_bits(state, out, 2, 2);
+        let _l: Int = deflate_put_bits(state, out, hlit - 257, 5);
+        let _d: Int = deflate_put_bits(state, out, hdist - 1, 5);
+        let _c: Int = deflate_put_bits(state, out, hclen - 4, 4);
+        let mutable o: Int = 0;
+        while o < hclen {
+            let _o: Int = deflate_put_bits(state, out, run_lengths[order[o]], 3);
+            o = o + 1;
+        }
+        let run_codes: [Int] = deflate_canonical_codes(run_lengths);
+        let mutable y: Int = 0;
+        while y < len(runs) {
+            let symbol: Int = runs[y];
+            let _s: Int = deflate_put_code(state, out, run_codes[symbol], run_lengths[symbol]);
+            if deflate_run_extra(symbol) > 0 {
+                let _x: Int = deflate_put_bits(state, out, runs[y + 1], deflate_run_extra(symbol));
+            }
+            y = y + 2;
+        }
+        return deflate_write_tokens(state, out, tokens, from, to,
+            deflate_canonical_codes(lit_lengths), lit_lengths, deflate_canonical_codes(dist_lengths), dist_lengths);
+    }
+    let _t: Int = deflate_put_bits(state, out, 1, 2);
+    let mutable fixed_dist: [Int] = [];
+    let mutable g: Int = 0;
+    while g < 30 { push(fixed_dist, 5); g = g + 1; }
+    return deflate_write_tokens(state, out, tokens, from, to,
+        deflate_canonical_codes(fixed), fixed, deflate_canonical_codes(fixed_dist), fixed_dist);
+}
+
+// **The dense door.** A raw DEFLATE stream, as `deflate_into` writes, smaller: blocks of at most
+// 16,384 tokens, each in its cheapest form. Answers the length of `out`.
+function deflate_dense_into(mutable out: [Int], data: [Int]) -> Int {
+    let tokens: [Int] = deflate_tokens(data, 64, false);
+    let mutable d: Deflater = Deflater {
+        bits: 0, nbits: 0,
+        length_base: [], length_extra: [], dist_base: [], dist_extra: [],
+        head: [], prev: [],
+    };
+    let _t: Int = deflate_fill_tables(d);
+    if len(tokens) == 0 {
+        // Nothing to say still needs one final block: fixed codes, end-of-block alone.
+        let _f: Int = deflate_put_bits(d, out, 1, 1);
+        let _b: Int = deflate_put_bits(d, out, 1, 2);
+        let _e: Int = deflate_put_symbol(d, out, 256);
+        return deflate_flush(d, out);
+    }
+    let mutable i: Int = 0;
+    let mutable byte_at: Int = 0;
+    while i < len(tokens) {
+        let start: Int = i;
+        let first: Int = byte_at;
+        let mutable n: Int = 0;
+        while i < len(tokens) && n < 16384 {
+            if tokens[i] >= 259 {
+                byte_at = byte_at + tokens[i] - 256;
+                i = i + 2;
+            } else {
+                byte_at = byte_at + 1;
+                i = i + 1;
+            }
+            n = n + 1;
+        }
+        let _w: Int = deflate_write_block(d, out, tokens, start, i, data, first, byte_at, i >= len(tokens));
+    }
+    return deflate_flush(d, out);
+}
