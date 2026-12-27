@@ -728,9 +728,8 @@ function page_middle() -> String {
     push(lines, "");
     push(lines, "<p style=\"font-size:14px; margin-top:2rem;\">");
     push(lines, "Every file above is in the repository — follow the filename to read it in context. To run any of them,");
-    push(lines, "<a href=\"\{\{ site.baseurl \}\}/install/\">install the compiler</a> or");
-    push(lines, "<a href=\"https://codespaces.new/andrecorugda/burxt?quickstart=1\">open a Codespace</a>, where it is a");
-    push(lines, "click away.");
+    push(lines, "<a href=\"\{\{ site.baseurl \}\}/install/\">install the compiler</a> or paste it into");
+    push(lines, "<a href=\"https://play.burxt-lang.org\">the playground</a>, which runs it in your browser.");
     push(lines, "</p>");
     push(lines, "");
     push(lines, "<script>");

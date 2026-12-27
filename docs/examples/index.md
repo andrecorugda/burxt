@@ -44,9 +44,8 @@ Start with the till. It is the same program four times, and the comparison is th
 
 <p style="font-size:14px; margin-top:2rem;">
 Every file above is in the repository — follow the filename to read it in context. To run any of them,
-<a href="{{ site.baseurl }}/install/">install the compiler</a> or
-<a href="https://codespaces.new/andrecorugda/burxt?quickstart=1">open a Codespace</a>, where it is a
-click away.
+<a href="{{ site.baseurl }}/install/">install the compiler</a> or paste it into
+<a href="https://play.burxt-lang.org">the playground</a>, which runs it in your browser.
 </p>
 
 <script>

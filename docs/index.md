@@ -350,7 +350,6 @@ increment
     <div class="cta">
       <a class="btn ghost" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
       <a class="btn" href="https://play.burxt-lang.org">Try it in your browser</a>
-      <a class="btn ghost" href="https://codespaces.new/andrecorugda/burxt?quickstart=1">Open it in GitHub Codespaces</a>
     </div>
   </div>
 </section>

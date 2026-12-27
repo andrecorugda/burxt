@@ -23,10 +23,9 @@ Plain enough that you can see that it didn't.*
 
 [The guide](https://burxt-lang.org/guide/) · [Install](https://burxt-lang.org/install/) · [Examples](https://burxt-lang.org/examples/) · [Design notes](DESIGN.md)
 
-[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/andrecorugda/burxt?quickstart=1)
-
-**Try it without installing anything** — a browser, the real compiler, and the editor extension
-with live diagnostics.
+**[Try it in your browser at play.burxt-lang.org](https://play.burxt-lang.org)** — nothing to
+install: write a program, run it, and the compiler checks as you type. The playground is itself
+Burxt, its page built with [star-burxt](https://github.com/andrecorugda/star-burxt).
 
 </div>
 
