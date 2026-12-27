@@ -78,9 +78,19 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.9.0
+## Status — 1.9.1
 
-**Released.** 1.9.0 adds Black Hole, Burxt's own compressor, and makes WebAssembly multiply at full
+**Released.** 1.9.1 makes Black Hole decode faster and every WebAssembly module smaller.
+
+- **Each runtime message is one constant.** The compiler gave every function its own copy of the
+  stack-overflow and shift-range messages; comet's page module is 12% smaller for it (1,044,165 →
+  921,461 bytes) and the Black Hole decoder 15% (65,001 → 55,732).
+- **`crc32` is table-driven above 256 bytes**: a megabyte in 1.8 ms instead of 7.4, the same answers.
+- **Black Hole decodes faster**: 23 ms natively for comet's page in fast mode, from 30, and in
+  16 KB slices so a browser optimises the loop. `spec/N10-BLACKHOLE.md` §15 has the profile, the
+  fixes, and what is still slower than xz (10 ms) and why.
+
+1.9.0 added Black Hole, Burxt's own compressor, and makes WebAssembly multiply at full
 speed.
 
 - **`std/blackhole.bx`** writes and reads `.bh` files: lossless, a recipe rather than code, and every
