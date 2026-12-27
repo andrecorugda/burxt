@@ -78,9 +78,21 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.9.1
+## Status — 1.10.0
 
-**Released.** 1.9.1 makes Black Hole decode faster and every WebAssembly module smaller.
+**Released.** 1.10.0 adds `[u8]`, an array that stores each value in one byte, and moves Black
+Hole onto it.
+
+- **`[u8]`** holds bytes as bytes: an element reads back as an `Int` from 0 to 255, and storing one
+  that does not fit is refused while compiling, or stops the program when it runs. It never wraps.
+  `u8` is still not the type of any value; `spec/N11-BYTES.md` has the design and the measurements.
+- **Black Hole decodes comet's page in 13 ms**, from 23, against xz's 9. Its fast mode now also packs
+  smaller than xz -9e (151,001 bytes against 152,024).
+- **Black Hole's two functions changed signature**: `blackhole_pack` and `blackhole_unpack` take and
+  answer `[u8]`. Convert an `[Int]` with `array_u8_from_ints` from `std/array.bx`.
+- **`crc32_u8`** in `std/hash.bx`: the same CRC-32 over a `[u8]`, eight bytes a step.
+
+1.9.1 made Black Hole decode faster and every WebAssembly module smaller.
 
 - **Each runtime message is one constant.** The compiler gave every function its own copy of the
   stack-overflow and shift-range messages; comet's page module is 12% smaller for it (1,044,165 →
