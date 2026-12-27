@@ -1,11 +1,12 @@
 # Burxt — Black Hole, a compressor (N10)
 
-> Status: **specified 2026-12-27; stage 0 DONE the same day.** `deflate_dense_into` in
-> `lib/deflate.bx` writes standard DEFLATE **3.4% smaller than gzip -9** on comet's
-> `web/playground.wasm` (245,252 bytes against 253,860, module 1,043,949 bytes) and **3.3% smaller than
-> zlib level 9** on all of `lib/*.bx` (242,423 against 250,676), by dynamic codes per block, lazy
-> matching and optimal parsing; `gunzip` returns the exact module. Stage 1 — the `.bh` format — is next.
-> Every number below was measured that day, on this machine.
+> Status: **specified 2026-12-27; stages 0, 1 and 2 built the same day.** `lib/blackhole.bx` packs
+> comet's `web/playground.wasm` (1,043,949 bytes) to **157,755 bytes dense — below xz -9e's 159,572** —
+> and **162,218 fast**, below zstd -22's 185,936; both come back byte for byte, natively and from a
+> **61,902-byte WebAssembly decoder** (§14). Stage 0's `deflate_dense_into` writes standard DEFLATE
+> 3.4% under gzip -9. **Missed:** fast mode decodes in 30 ms natively against xz's 9 ms (§2.5 asks for
+> parity). Stage 4 — comet serving `.bh` — is next. Every number here was measured that day, on this
+> machine.
 
 ## 0. The claim
 
@@ -231,3 +232,63 @@ corpus are measured by hand and recorded with their date.
 - ZPAQ — the level-2 specification (Mahoney)
 - cmix, nncp (Bellard), Tufazip (2026), Midicoth (arXiv 2603.08771), Nacrith (arXiv 2602.19626)
 - PrismML Bonsai and OneBit (arXiv 2402.11295) — for the co-design idea only; both are lossy
+
+## 14. Stages 1 and 2 as built (2026-12-27)
+
+What was built differs from §5's vocabulary in two ways, both forced by measurement; the rest of the
+spec stands.
+
+**The measurements**, all on `web/playground.wasm`, 1,043,949 bytes:
+
+| | bytes | decode, native | decode, wasm in node |
+|---|---|---|---|
+| gzip -9 | 253,852 | — | — |
+| zstd --ultra -22 | 185,936 | — | — |
+| **Black Hole, fast** | **162,218** | 30 ms | 42 ms |
+| xz -9e | 159,572 | 9 ms | — |
+| **Black Hole, dense** | **157,755** | 60 ms | 104 ms |
+
+Packing takes 2.4 s (fast) and 3.0 s (dense). On every `lib/*.bx` together dense was 248,513 bytes
+against raw LZMA2 -9e's 252,248. The decoder is 61,902 bytes of wasm (15,310 gzipped), under §2.3's
+65,536.
+
+**Calls made while building**, each correctable:
+
+1. **`copy` reads its instructions through `predict`'s coder, as one block.** Kept apart, a literal
+   can only be predicted from the literal before it in its own stream; what predicts it best is the
+   byte before it in the OUTPUT, and the byte a repeat would have produced — which only the block
+   writing the output knows. So `copy` asks one binary range coder for every decision: literal or
+   copy, which of four recent distances, how long, how far. That coder and its decision model are
+   LZMA's (Pavlov), the best-measured way to code those decisions; the file still carries no code.
+2. **`predict` is the literal model**, the copy block's fifth parameter: five counters — order 0, 1,
+   2 and 3 of the bytes before, and the byte at the last copy distance — mixed by a learning mixer
+   whose weight set is chosen by bit position, agreement with that byte, and whether a copy just
+   ended (Mahoney's PAQ family, at its smallest useful size). It is what takes dense below xz: the
+   same parser with LZMA's literal coding gives 162,218.
+3. **The two modes are the two literal models.** Fast is LZMA's coding (42 ms in wasm); dense is the
+   mixed model (104 ms). Both use the same parser at the same effort; §2.5's "fast decodes as fast as
+   xz" is **not met** — 30 ms against 9 ms natively — and is recorded here rather than relaxed.
+4. **`ans`, `delta`, `join` and the WebAssembly parser are not built.** Stage 2's target fell to the
+   copy block alone, so §5's remaining blocks wait for a measurement that needs them; the trigger is
+   a corpus where splitting streams beats the literal model by more than the decoder grows.
+5. **The declared peak counts cells**, not bytes: each byte of a stream or output and each value of a
+   model is one cell, and this decoder charges 8 bytes per cell against the caller's limit. §12.1's
+   "logical bytes" assumed models would be counted in bytes; a cell count is exact for every model.
+6. **The dense literal model's two-byte table is 2^18 values**, not 2^20: 0.2% larger output (157,703
+   against 157,343) for a quarter of the memory and 15% faster decoding.
+
+**A compiler defect this found.** Every overflow-checked multiplication went through
+`llvm.smul.with.overflow.i64`, which a 32-bit target computes by calling `__multi3` — in a browser, a
+host function taking BigInts — so the decoder took **3.9 s** in wasm against 89 ms natively. Both
+compilers now multiply plainly when both operands fit in 32 bits, which cannot overflow, and keep the
+checked path for wider ones; the IR is still the same for every target. Decoding fell to 160 ms, and
+then to 104 ms once the coder shifted where it had multiplied a 32-bit code by 256.
+`tests/pass/multiply_at_the_32_bit_edge.bx` and `tests/panic/overflow_mul_past_32_bits.bx` pin both
+sides of the edge.
+
+**Tests:** `black_hole_gives_back_every_byte_and_dense_beats_xz` (the corpus: the seed-made inputs,
+every `lib/*.bx`, three examples compiled to wasm; both modes; dense below xz -9e, fast below zlib 9 —
+switching dense to LZMA's literal coding made it fail, 289,693 against 287,723),
+`black_hole_refuses_a_hostile_file_by_name` (seven crafted lies, each refused with its rule named, then
+3,000 seeded mutations, none crashing and none accepted wrongly), and
+`the_black_hole_decoder_builds_to_wasm_under_64_kb`.

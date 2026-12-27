@@ -7492,6 +7492,295 @@ match file_list_directory("{LIB}") {
     assert!(checked.status.success(), "files, dense bytes, zlib 9 bytes: {}\n{}", verdict, why);
 }
 
+/// **Black Hole gives back every byte, in both modes, and dense beats xz.** spec/N10-BLACKHOLE.md.
+///
+/// The corpus is built at test time (§12.3): the fixed seed-made inputs the deflate tests share,
+/// every `lib/*.bx` as text, and three of the repository's examples compiled to WebAssembly. Every
+/// file is packed in both modes and unpacked by `blackhole_unpack`, and must come back byte for byte.
+/// The gate (§12.2) is the corpus total: dense below xz -9e (Python's `lzma`, raw LZMA2 with no
+/// container, which flatters xz), fast below zlib level 9. Random bytes must fall back to storage,
+/// so no file comes out larger than its bytes plus the header.
+#[test]
+fn black_hole_gives_back_every_byte_and_dense_beats_xz() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let wasm_dir = std::env::temp_dir().join(format!("burxt-bh-wasm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&wasm_dir);
+    fs::create_dir_all(&wasm_dir).unwrap();
+    for example in ["checker", "parser", "tour"] {
+        let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+            .arg("build")
+            .arg(root.join("examples").join(format!("{}.bx", example)))
+            .args(["--target", "wasm32-unknown-unknown", "-o"])
+            .arg(wasm_dir.join(format!("{}.o", example)))
+            .output()
+            .expect("burxt build");
+        assert!(built.status.success(), "examples/{}.bx did not build to wasm32", example);
+    }
+    let program = r#"use "{LIB}/blackhole.bx";
+use "{LIB}/files.bx";
+use "{LIB}/string.bx";
+use "./corpus.bx";
+
+function both(name: String, data: [Int]) -> Int touches files {
+    let mutable good: Int = 0;
+    let mut_modes: [Int] = [0, 1];
+    for mode in mut_modes {
+        let packed: [Int] = blackhole_pack(data, mode);
+        match blackhole_unpack(packed, 1024 * 1024 * 1024) {
+            Error(why) => { print(name + " mode " + to_string(mode) + " refused: " + why); }
+            Ok(back) => {
+                let mutable same: Bool = len(back) == len(data);
+                let mutable i: Int = 0;
+                while same && i < len(data) { if back[i] != data[i] { same = false; } i += 1; }
+                if same { good += 1; } else { print(name + " mode " + to_string(mode) + " came back different"); }
+            }
+        }
+        let mutable suffix: String = ".fast";
+        if mode == 1 { suffix = ".dense"; }
+        let w: Int = write_bytes(name + suffix, packed);
+    }
+    let r: Int = write_bytes(name + ".raw", data);
+    return good;
+}
+
+let mutable good: Int = 0;
+let mutable files: Int = 0;
+let names: [String] = ["empty", "one", "run", "allbytes", "far", "words", "random"];
+for n in names { good += both(n, corpus_input(n)); files += 1; }
+let wasm: [String] = ["checker", "parser", "tour"];
+for w in wasm {
+    match file_read_bytes("{WASM}/" + w + ".o") {
+        None => { print("unreadable " + w); }
+        Some(data) => { good += both("wasm-" + w, data); files += 1; }
+    }
+}
+match file_list_directory("{LIB}") {
+    None => { print("no lib"); }
+    Some(found) => {
+        for f in found {
+            if string_ends_with(f, ".bx") {
+                match file_read_bytes("{LIB}/" + f) {
+                    None => { print("unreadable " + f); }
+                    Some(data) => { good += both("lib-" + f, data); files += 1; }
+                }
+            }
+        }
+    }
+}
+print("round-trip " + to_string(good) + " of " + to_string(2 * files));
+"#
+    .replace("{WASM}", &wasm_dir.display().to_string());
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("blackhole", &program);
+    let _ = fs::remove_dir_all(&wasm_dir);
+    assert!(ok, "the program did not run:\n{}{}", said, complaint);
+    let last = said.lines().last().unwrap_or("").to_string();
+    let parts: Vec<&str> = last.split_whitespace().collect();
+    assert!(
+        parts.len() == 4 && parts[0] == "round-trip" && parts[1] == parts[3] && parts[1].parse::<usize>().unwrap_or(0) >= 80,
+        "every file must come back in both modes:\n{}",
+        said
+    );
+    let checked = Command::new("python3")
+        .arg("-c")
+        .arg(
+            "import sys, glob, os, lzma, zlib\n\
+             into = sys.argv[1]\n\
+             fast = dense = xz = z9 = files = 0\n\
+             for raw_path in sorted(glob.glob(os.path.join(into, '*.raw'))):\n\
+             \x20   base = raw_path[:-4]\n\
+             \x20   raw = open(raw_path, 'rb').read()\n\
+             \x20   f = os.path.getsize(base + '.fast')\n\
+             \x20   d = os.path.getsize(base + '.dense')\n\
+             \x20   bound = len(raw) + 64\n\
+             \x20   assert f <= bound and d <= bound, f'{os.path.basename(base)}: {f}/{d} bytes for {len(raw)}: it did not fall back to storage'\n\
+             \x20   fast += f; dense += d; files += 1\n\
+             \x20   xz += len(lzma.compress(raw, format=lzma.FORMAT_RAW, filters=[{'id': lzma.FILTER_LZMA2, 'preset': 9 | lzma.PRESET_EXTREME}]))\n\
+             \x20   co = zlib.compressobj(9, zlib.DEFLATED, -15)\n\
+             \x20   z9 += len(co.compress(raw) + co.flush())\n\
+             print(files, fast, dense, xz, z9)\n\
+             assert files >= 40, f'only {files} files'\n\
+             assert dense < xz, f'dense {dense} is not below xz -9e {xz}'\n\
+             assert fast < z9, f'fast {fast} is not below zlib level 9 {z9}'\n",
+        )
+        .arg(&scratch)
+        .output()
+        .expect("python3");
+    let verdict = String::from_utf8_lossy(&checked.stdout).trim().to_string();
+    let why = String::from_utf8_lossy(&checked.stderr).to_string();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(checked.status.success(), "files, fast, dense, xz -9e, zlib 9: {}\n{}", verdict, why);
+}
+
+/// **A hostile `.bh` file is refused by name, and never crashes the decoder.** spec/N10-BLACKHOLE.md
+/// §4 and §12.7. Each crafted lie must be refused with the rule it broke; then 3,000 mutations of
+/// real files, from a fixed seed — bytes flipped, the file cut short, bytes appended — must each
+/// either decode to exactly the original or be refused with a reason. A crash, a hang or a different
+/// output that passes the CRC fails the test.
+#[test]
+fn black_hole_refuses_a_hostile_file_by_name() {
+    let program = r#"use "{LIB}/blackhole.bx";
+use "./corpus.bx";
+
+function say(file: [Int], limit: Int) -> String {
+    match blackhole_unpack(file, limit) {
+        Error(why) => { return why; }
+        Ok(back) => { return "ACCEPTED " + to_string(len(back)); }
+    }
+}
+
+let data: [Int] = corpus_input("words");
+let packed: [Int] = blackhole_pack(data, 1);
+let mutable lie: [Int] = [];
+for b in packed { push(lie, b); }
+lie[0] = 80;
+print(say(lie, 1000000000));
+lie[0] = 66;
+lie[4] = 9;
+print(say(lie, 1000000000));
+lie[4] = 1;
+lie[5] = 7;
+print(say(lie, 1000000000));
+lie[5] = 1;
+print(say(packed, 1000));
+let cut: [Int] = [66, 75, 72, 76, 1, 1, 200, 200, 200, 200];
+print(say(cut, 1000000000));
+// One stored node that reads stream 1 when only stream 0 exists: a forward reference.
+let forward: [Int] = [66, 75, 72, 76, 1, 0, 3, 6, 1, 0, 0, 1, 1, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+print(say(forward, 1000000000));
+// The header declares less memory than the recipe needs.
+let stingy: [Int] = [66, 75, 72, 76, 1, 0, 3, 2, 1, 0, 0, 1, 0, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+print(say(stingy, 1000000000));
+print(say(packed, 1000000000));
+
+// Mutations from a fixed seed.
+let mutable seed: Int = 12345;
+let mutable refused: Int = 0;
+let mutable exact: Int = 0;
+let mutable wrong: Int = 0;
+let sources: [String] = ["words", "far", "allbytes", "run"];
+for name in sources {
+    let original: [Int] = corpus_input(name);
+    let mut_modes: [Int] = [0, 1];
+    for mode in mut_modes {
+        let good: [Int] = blackhole_pack(original, mode);
+        let mutable k: Int = 0;
+        while k < 375 {
+            seed = corpus_next(seed);
+            let mutable m: [Int] = [];
+            for b in good { push(m, b); }
+            let how: Int = remainder(seed, 3);
+            seed = corpus_next(seed);
+            let at: Int = remainder(seed, len(good));
+            if how == 0 {
+                seed = corpus_next(seed);
+                m[at] = bit_xor(m[at], 1 + remainder(seed, 255));
+            } else if how == 1 {
+                truncate(m, at);
+            } else {
+                seed = corpus_next(seed);
+                push(m, remainder(seed, 256));
+            }
+            match blackhole_unpack(m, 1000000000) {
+                Error(why) => { if len(why) > 10 { refused += 1; } else { wrong += 1; } }
+                Ok(back) => {
+                    let mutable same: Bool = len(back) == len(original);
+                    let mutable i: Int = 0;
+                    while same && i < len(original) { if back[i] != original[i] { same = false; } i += 1; }
+                    if same { exact += 1; } else { wrong += 1; }
+                }
+            }
+            k += 1;
+        }
+    }
+}
+print("mutations " + to_string(refused + exact + wrong) + " wrong " + to_string(wrong));
+"#;
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("bh-hostile", program);
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the decoder crashed or the program failed:\n{}{}", said, complaint);
+    let lines: Vec<&str> = said.lines().collect();
+    let expect = [
+        "not a Black Hole file: it does not start with the bytes BKHL",
+        "this is Black Hole format version 9; this decoder reads version 1",
+        "the mode byte is 7; only 0 (fast) and 1 (dense) exist",
+        "the file declares",
+        "the header ends before its numbers do",
+        "node 0 reads stream 1, which does not exist yet: a node may read only stored streams and earlier nodes",
+        "the recipe needs 6 bytes of memory but declares only 2",
+        "ACCEPTED 68016",
+        "mutations 3000 wrong 0",
+    ];
+    assert_eq!(lines.len(), expect.len(), "unexpected output:\n{}{}", said, complaint);
+    for (line, want) in lines.iter().zip(expect.iter()) {
+        assert!(line.starts_with(want), "expected a line starting {:?}, got {:?}\n{}", want, line, said);
+    }
+}
+
+/// **The Black Hole decoder builds to WebAssembly, under 64 KB.** spec/N10-BLACKHOLE.md §2.3 and
+/// §12.4: the raw `.wasm`, runtime included, with nothing but the four host functions a page gives
+/// it. Linked with the `rust-lld` that ships with the Rust toolchain this repository already needs.
+#[test]
+fn the_black_hole_decoder_builds_to_wasm_under_64_kb() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("burxt-bh-decoder-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("open.bx");
+    fs::write(
+        &source,
+        format!(
+            r#"use "{}/blackhole.bx";
+external function bh_input() -> CPointer touches input;
+external function bh_input_size() -> Int touches input;
+external function bh_output() -> CPointer touches input;
+external function bh_refused(why: String) -> Int touches input;
+function bh_open(memory_limit: Int) -> Int touches input {{
+    let file: [Int] = c_bytes_at(bh_input(), bh_input_size());
+    match blackhole_unpack(file, memory_limit) {{
+        Error(why) => {{ let _r: Int = bh_refused(why); return 1; }}
+        Ok(bytes) => {{ let _w: Int = c_bytes_to(bh_output(), bytes); return 0; }}
+    }}
+}}
+"#,
+            root.join("lib").display()
+        ),
+    )
+    .unwrap();
+    let object = scratch.join("open.o");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(&source)
+        .args(["--target", "wasm32-unknown-unknown", "-o"])
+        .arg(&object)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "the decoder did not compile:\n{}", String::from_utf8_lossy(&built.stderr));
+    let sysroot = Command::new("rustc").args(["--print", "sysroot"]).output().expect("rustc");
+    let sysroot = String::from_utf8_lossy(&sysroot.stdout).trim().to_string();
+    let lld = fs::read_dir(Path::new(&sysroot).join("lib/rustlib"))
+        .expect("the Rust sysroot")
+        .filter_map(|e| e.ok())
+        .map(|e| e.path().join("bin/rust-lld"))
+        .find(|p| p.exists())
+        .expect("rust-lld ships with the Rust toolchain; without it the decoder's size cannot be measured");
+    let module = scratch.join("open.wasm");
+    let linked = Command::new(&lld)
+        .args(["-flavor", "wasm", "--no-entry", "--allow-undefined", "--gc-sections"])
+        .args(["--export=bx.bh_open", "--export=burxt.alloc", "--export=memory"])
+        .args(["-z", "stack-size=1048576", "--initial-memory=4194304", "--max-memory=1073741824"])
+        .arg(&object)
+        .arg("-o")
+        .arg(&module)
+        .output()
+        .expect("rust-lld");
+    assert!(linked.status.success(), "rust-lld:\n{}", String::from_utf8_lossy(&linked.stderr));
+    let size = fs::metadata(&module).unwrap().len();
+    let bytes = fs::read(&module).unwrap();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(bytes.windows(10).any(|w| w == b"bx.bh_open"), "the module does not export bx.bh_open");
+    assert!(size < 65536, "the decoder is {} bytes of wasm; the spec's limit is 65,536", size);
+}
+
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**
 ///
 /// `tests/pass/zip_writes_an_archive.bx` checks every field against the offsets the specification

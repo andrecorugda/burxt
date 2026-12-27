@@ -1,0 +1,1805 @@
+// Black Hole: lossless compression, with a decoder small enough to send ahead of the data it opens.
+//
+// spec/N10-BLACKHOLE.md is the design. This file is the whole of it that exists so far: the `.bh`
+// container, the recipe and the check that runs before a single byte is decoded, and two blocks —
+// `stored`, and `copy`, whose instructions are read through `predict`'s binary range coder.
+//
+//     let packed: [Int] = blackhole_pack(bytes, BH_DENSE);
+//     match blackhole_unpack(packed, 64 * 1024 * 1024) {
+//         Ok(back) => { ... }                 // every byte, exactly
+//         Error(why) => { print(why); }       // the rule the file broke, named
+//     }
+//
+// ---- why `copy` reads through the range coder, rather than beside it -------------------------
+//
+// The spec lists `copy` (literals and back-references) and `predict` (bits through small context
+// models and a binary arithmetic coder) as separate blocks. Kept apart, a literal could only be
+// predicted from the literal before it in its own stream; the context that predicts a literal best
+// is the byte before it in the OUTPUT, and whether the copy that just ended would have continued
+// with it — and only the block that writes the output knows either. So `copy` takes its
+// instructions as one range-coded stream and asks `predict`'s coder for every decision: literal or
+// copy, which of the last four distances, how long, how far. The decoder still learns no format and
+// carries no code; it follows one fixed model whose sizes the recipe states.
+//
+// The model is the one LZMA made standard (Pavlov), because it is the best-measured way to code
+// those decisions: twelve states remembering what the last few instructions were, four recent
+// distances, literals coded against the byte a repeat would have produced. What Black Hole adds is
+// around it, not inside it: the recipe, the limits proven before decoding, and a decoder written in
+// a language whose arrays cannot be read out of bounds — so every lie a hostile file can tell ends in
+// a named refusal rather than in memory it was never given.
+//
+// ---- every number here is an Int ---------------------------------------------------------------
+//
+// Probabilities are 11-bit integers, the coder's range is 32 bits held in a 64-bit Int, and prices
+// are sixteenths of a bit. Nothing needs a float, which is the point of choosing this family of
+// coders for an integer-only language.
+
+use "hash.bx";
+use "result.bx";
+
+// The caller's choice of effort. Both write the same format and decode at the same speed; dense
+// searches harder for the cheapest way to say the same thing.
+const BH_FAST: Int = 0;
+const BH_DENSE: Int = 1;
+
+// ---- the model's layout: one array of probabilities, at these offsets --------------------------
+//
+// One flat array rather than a dozen named ones, because a Burxt function may hold one array
+// mutably at a time without copying it, and every decision below touches a different part.
+const BH_IS_MATCH: Int = 0;         // 12 states x 16 positions
+const BH_IS_REP: Int = 192;         // 12
+const BH_IS_REP_G0: Int = 204;      // 12
+const BH_IS_REP_G1: Int = 216;      // 12
+const BH_IS_REP_G2: Int = 228;      // 12
+const BH_IS_REP0_LONG: Int = 240;   // 12 x 16
+const BH_SLOT: Int = 432;           // 4 length states x 64 slots
+const BH_SPECIAL: Int = 688;        // 114: the low bits of distances below 128
+const BH_ALIGN: Int = 802;          // 16: the low four bits of every farther distance
+const BH_LENGTH: Int = 818;         // 514: lengths of new copies
+const BH_REP_LENGTH: Int = 1332;    // 514: lengths of repeated copies
+const BH_LITERAL: Int = 1846;       // 0x300 for each literal context
+
+const BH_MIN_MATCH: Int = 2;
+const BH_MAX_MATCH: Int = 273;
+
+// How many probabilities the `copy` model holds for these parameters. The recipe check charges a
+// file for them before decoding, so a recipe cannot ask for a model larger than it declared.
+pure function bh_model_size(lc: Int, lp: Int) -> Int {
+    return BH_LITERAL + 768 * shift_left(1, lc + lp);
+}
+
+pure function bh_new_model(lc: Int, lp: Int) -> [Int] allocates {
+    let mutable p: [Int] = [];
+    let size: Int = bh_model_size(lc, lp);
+    let mutable i: Int = 0;
+    while i < size {
+        push(p, 1024);
+        i += 1;
+    }
+    return p;
+}
+
+// The state after each kind of instruction.
+pure function bh_after_literal(state: Int) -> Int {
+    if state < 4 { return 0; }
+    if state < 10 { return state - 3; }
+    return state - 6;
+}
+pure function bh_after_match(state: Int) -> Int {
+    if state < 7 { return 7; }
+    return 10;
+}
+pure function bh_after_rep(state: Int) -> Int {
+    if state < 7 { return 8; }
+    return 11;
+}
+pure function bh_after_short_rep(state: Int) -> Int {
+    if state < 7 { return 9; }
+    return 11;
+}
+
+pure function bh_length_state(length: Int) -> Int {
+    if length - 2 < 3 { return length - 2; }
+    return 3;
+}
+
+// The slot of a 0-based distance: its top two bits, and how many bits follow them.
+pure function bh_distance_slot(d: Int) -> Int {
+    if d < 4 {
+        return d;
+    }
+    let mutable top: Int = 0;
+    let mutable v: Int = d;
+    while v > 1 {
+        v = shift_right_zeros(v, 1);
+        top += 1;
+    }
+    return 2 * top + bit_and(shift_right_zeros(d, top - 1), 1);
+}
+
+// The copy block's parameters, as the recipe states them.
+class BhConfig {
+    lc: Int,            // top bits of the previous byte a plain literal is predicted from
+    lp: Int,            // low bits of the position, likewise
+    pb: Int,            // low bits of the position the decisions are split by
+    literal_model: Int, // 0: LZMA's literal coding; 1: the mixed model of the PREDICT section
+    order2_bits: Int,   // the size of the mixed model's two-byte table, as a power of two
+}
+
+// The fixed tables, built once per encode or decode.
+class BhTables {
+    prices: [Int],
+    stretch: [Int],
+    points: [Int],
+    recip: [Int],
+}
+
+pure function bh_tables() -> BhTables allocates {
+    let points: [Int] = bh_squash_points();
+    return BhTables { prices: bh_price_table(), stretch: bh_stretch_table(points), points: points, recip: bh_reciprocals() };
+}
+
+// How many values the copy model holds, both parts: the recipe check charges a file for them before
+// decoding, so a recipe cannot ask for a model larger than it declared.
+pure function bh_copy_cells(cfg: BhConfig) -> Int {
+    let mutable cells: Int = bh_model_size(cfg.lc, cfg.lp);
+    if cfg.literal_model == 1 {
+        cells += bh_literal_model_size(cfg.order2_bits);
+    }
+    return cells;
+}
+
+// ============================================================================
+// DECODING
+// ============================================================================
+
+// The range decoder, reading one stream: `data[at .. end]`.
+class BhReader {
+    range: Int,
+    code: Int,
+    at: Int,
+    end: Int,
+    overrun: Bool,      // read past the stream: the file is refused once the block finishes
+}
+
+function bh_next(mutable r: BhReader, data: [Int]) -> Int {
+    if r.at < r.end {
+        let b: Int = data[r.at];
+        r.at += 1;
+        return b;
+    }
+    r.overrun = true;
+    return 0;
+}
+
+function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> Int {
+    let prob: Int = p[at];
+    let bound: Int = shift_right_zeros(r.range, 11) * prob;
+    let mutable bit: Int = 0;
+    if r.code < bound {
+        r.range = bound;
+        p[at] = prob + shift_right_zeros(2048 - prob, 5);
+    } else {
+        r.code = r.code - bound;
+        r.range = r.range - bound;
+        p[at] = prob - shift_right_zeros(prob, 5);
+        bit = 1;
+    }
+    if r.range < 16777216 {
+        r.range = shift_left(r.range, 8);
+        r.code = shift_left(r.code, 8) + bh_next(r, data);
+    }
+    return bit;
+}
+
+// `count` bits at even odds, most significant first: the middle bits of a far distance.
+function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int {
+    let mutable value: Int = 0;
+    let mutable i: Int = 0;
+    while i < count {
+        r.range = shift_right_zeros(r.range, 1);
+        let mutable bit: Int = 0;
+        if r.code >= r.range {
+            r.code = r.code - r.range;
+            bit = 1;
+        }
+        value = value * 2 + bit;
+        if r.range < 16777216 {
+            r.range = shift_left(r.range, 8);
+            r.code = shift_left(r.code, 8) + bh_next(r, data);
+        }
+        i += 1;
+    }
+    return value;
+}
+
+function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int {
+    let mutable m: Int = 1;
+    let mutable i: Int = 0;
+    while i < bits {
+        m = 2 * m + bh_bit(r, p, base + m, data);
+        i += 1;
+    }
+    return m - shift_left(1, bits);
+}
+
+function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int {
+    let mutable m: Int = 1;
+    let mutable value: Int = 0;
+    let mutable i: Int = 0;
+    while i < bits {
+        let bit: Int = bh_bit(r, p, base + m, data);
+        m = 2 * m + bit;
+        value = value + shift_left(bit, i);
+        i += 1;
+    }
+    return value;
+}
+
+function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [Int]) -> Int {
+    if bh_bit(r, p, base, data) == 0 {
+        return bh_tree(r, p, base + 2 + pos_state * 8, 3, data);
+    }
+    if bh_bit(r, p, base + 1, data) == 0 {
+        return 8 + bh_tree(r, p, base + 130 + pos_state * 8, 3, data);
+    }
+    return 16 + bh_tree(r, p, base + 258, 8, data);
+}
+
+function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [Int]) -> Int {
+    let slot: Int = bh_tree(r, p, BH_SLOT + length_state * 64, 6, data);
+    if slot < 4 {
+        return slot;
+    }
+    let count: Int = shift_right_zeros(slot, 1) - 1;
+    let mutable d: Int = shift_left(2 + bit_and(slot, 1), count);
+    if slot < 14 {
+        return d + bh_reverse_tree(r, p, BH_SPECIAL + d - slot - 1, count, data);
+    }
+    d = d + shift_left(bh_direct(r, count - 4, data), 4);
+    return d + bh_reverse_tree(r, p, BH_ALIGN, 4, data);
+}
+
+// **The `copy` block.** Rebuilds `size` bytes from the range-coded instructions in
+// `data[from .. end]`. Every way the instructions can lie — a copy from before the start, a copy past
+// the declared size, a stream that ends early — is refused by name; nothing is trusted.
+function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[Int], String> {
+    let mutable out: [Int] = [];
+    if size == 0 {
+        return Result.Ok(out);
+    }
+    if end - from < 5 {
+        return Result.Error("a copy stream is shorter than the five bytes its coder starts with");
+    }
+    let mutable r: BhReader = BhReader { range: 4294967295, code: 0, at: from, end: end, overrun: false };
+    if bh_next(r, data) != 0 {
+        return Result.Error("a copy stream must start with a zero byte; this one does not, so it was not written by Black Hole");
+    }
+    let mutable k: Int = 0;
+    while k < 4 {
+        r.code = shift_left(r.code, 8) + bh_next(r, data);
+        k += 1;
+    }
+    if r.code >= r.range {
+        return Result.Error("a copy stream starts with a code outside its range");
+    }
+    let lc: Int = cfg.lc;
+    let mutable p: [Int] = bh_new_model(lc, cfg.lp);
+    let mutable q: [Int] = [];
+    let mutable tables: BhTables = BhTables { prices: [], stretch: [], points: [], recip: [] };
+    if cfg.literal_model == 1 {
+        q = bh_new_literal_model(cfg.order2_bits);
+        tables = bh_tables();
+    }
+    let pb_mask: Int = shift_left(1, cfg.pb) - 1;
+    let lp_mask: Int = shift_left(1, cfg.lp) - 1;
+    let mutable state: Int = 0;
+    let mutable rep0: Int = 0;
+    let mutable rep1: Int = 0;
+    let mutable rep2: Int = 0;
+    let mutable rep3: Int = 0;
+    let mutable pos: Int = 0;
+    while pos < size {
+        let ps: Int = bit_and(pos, pb_mask);
+        if bh_bit(r, p, BH_IS_MATCH + state * 16 + ps, data) == 0 {
+            let mutable prev: Int = 0;
+            if pos > 0 { prev = out[pos - 1]; }
+            let base: Int = BH_LITERAL + 768 * (shift_left(bit_and(pos, lp_mask), lc) + shift_right_zeros(prev, 8 - lc));
+            let mutable symbol: Int = 1;
+            if cfg.literal_model == 1 {
+                let x: BhLitContext = bh_lit_context(out, pos, rep0, state, cfg.order2_bits);
+                symbol = 256 + bh_get_mixed_literal(r, q, tables, x, cfg.order2_bits, data);
+            } else if state < 7 {
+                while symbol < 256 {
+                    symbol = 2 * symbol + bh_bit(r, p, base + symbol, data);
+                }
+            } else {
+                let mutable match_byte: Int = out[pos - rep0 - 1];
+                let mutable offs: Int = 256;
+                while symbol < 256 {
+                    match_byte = match_byte * 2;
+                    let bit: Int = offs;
+                    offs = bit_and(offs, match_byte);
+                    let b: Int = bh_bit(r, p, base + offs + bit + symbol, data);
+                    symbol = 2 * symbol + b;
+                    if b == 0 {
+                        offs = bit_xor(offs, bit);
+                    }
+                }
+            }
+            push(out, symbol - 256);
+            pos += 1;
+            state = bh_after_literal(state);
+        } else {
+            let mutable length: Int = 0;
+            if bh_bit(r, p, BH_IS_REP + state, data) == 0 {
+                length = BH_MIN_MATCH + bh_length(r, p, BH_LENGTH, ps, data);
+                let d: Int = bh_distance(r, p, bh_length_state(length), data);
+                rep3 = rep2;
+                rep2 = rep1;
+                rep1 = rep0;
+                rep0 = d;
+                state = bh_after_match(state);
+            } else if bh_bit(r, p, BH_IS_REP_G0 + state, data) == 0 {
+                if bh_bit(r, p, BH_IS_REP0_LONG + state * 16 + ps, data) == 0 {
+                    length = 1;
+                    state = bh_after_short_rep(state);
+                } else {
+                    length = BH_MIN_MATCH + bh_length(r, p, BH_REP_LENGTH, ps, data);
+                    state = bh_after_rep(state);
+                }
+            } else {
+                let mutable d: Int = 0;
+                if bh_bit(r, p, BH_IS_REP_G1 + state, data) == 0 {
+                    d = rep1;
+                } else {
+                    if bh_bit(r, p, BH_IS_REP_G2 + state, data) == 0 {
+                        d = rep2;
+                    } else {
+                        d = rep3;
+                        rep3 = rep2;
+                    }
+                    rep2 = rep1;
+                }
+                rep1 = rep0;
+                rep0 = d;
+                length = BH_MIN_MATCH + bh_length(r, p, BH_REP_LENGTH, ps, data);
+                state = bh_after_rep(state);
+            }
+            if rep0 >= pos {
+                return Result.Error("a copy reaches back " + to_string(rep0 + 1) + " bytes from byte "
+                        + to_string(pos) + ", before the start of the output");
+            }
+            if length > size - pos {
+                return Result.Error("a copy of " + to_string(length) + " bytes at byte " + to_string(pos)
+                        + " runs past the declared size of " + to_string(size));
+            }
+            let mutable j: Int = 0;
+            while j < length {
+                push(out, out[pos - rep0 - 1]);
+                pos += 1;
+                j += 1;
+            }
+        }
+        if r.overrun {
+            return Result.Error("a copy stream ended before its block's declared output was complete");
+        }
+    }
+    return Result.Ok(out);
+}
+
+// ============================================================================
+// ENCODING THE INSTRUCTIONS
+// ============================================================================
+//
+// The writer mirrors the reader decision for decision. The instructions it is given are one flat
+// array of triples — kind, length, distance — where the kinds are:
+const BH_LIT: Int = 0;          // a literal; the byte is read from the data
+const BH_MATCH: Int = 1;        // a new copy: length, 0-based distance
+const BH_REP0: Int = 2;         // a copy at the last distance, length >= 2
+const BH_SHORT_REP: Int = 3;    // one byte at the last distance
+const BH_REP1: Int = 4;         // a copy at the second-last distance
+const BH_REP2: Int = 5;
+const BH_REP3: Int = 6;
+
+
+// The writer's whole state: the range coder, and the model's memory of the instructions so far.
+// It lives across every call, because the parser below decides a few thousand bytes at a time and
+// each decision must be priced against the probabilities the reader will hold at that point.
+class BhEnc {
+    low: Int,
+    range: Int,
+    cache: Int,
+    pending: Int,
+    state: Int,
+    rep0: Int,
+    rep1: Int,
+    rep2: Int,
+    rep3: Int,
+    pos: Int,
+}
+
+pure function bh_new_enc() -> BhEnc {
+    return BhEnc { low: 0, range: 4294967295, cache: 0, pending: 1, state: 0,
+            rep0: 0, rep1: 0, rep2: 0, rep3: 0, pos: 0 };
+}
+
+function bh_shift_low(mutable w: BhEnc, mutable out: [Int]) -> Int {
+    if w.low < 4278190080 || w.low >= 4294967296 {
+        let carry: Int = shift_right_zeros(w.low, 32);
+        let mutable temp: Int = w.cache;
+        while w.pending > 0 {
+            push(out, bit_and(temp + carry, 255));
+            temp = 255;
+            w.pending -= 1;
+        }
+        w.cache = bit_and(shift_right_zeros(w.low, 24), 255);
+    }
+    w.pending += 1;
+    w.low = shift_left(bit_and(w.low, 16777215), 8);
+    return 0;
+}
+
+function bh_put_bit(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], at: Int, bit: Int) -> Int {
+    let prob: Int = p[at];
+    let bound: Int = shift_right_zeros(w.range, 11) * prob;
+    if bit == 0 {
+        w.range = bound;
+        p[at] = prob + shift_right_zeros(2048 - prob, 5);
+    } else {
+        w.low = w.low + bound;
+        w.range = w.range - bound;
+        p[at] = prob - shift_right_zeros(prob, 5);
+    }
+    while w.range < 16777216 {
+        w.range = shift_left(w.range, 8);
+        let _s: Int = bh_shift_low(w, out);
+    }
+    return 0;
+}
+
+function bh_put_direct(mutable w: BhEnc, mutable out: [Int], value: Int, count: Int) -> Int {
+    let mutable i: Int = count - 1;
+    while i >= 0 {
+        w.range = shift_right_zeros(w.range, 1);
+        if bit_and(shift_right_zeros(value, i), 1) == 1 {
+            w.low = w.low + w.range;
+        }
+        while w.range < 16777216 {
+            w.range = shift_left(w.range, 8);
+            let _s: Int = bh_shift_low(w, out);
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+function bh_put_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
+    let mutable m: Int = 1;
+    let mutable i: Int = bits - 1;
+    while i >= 0 {
+        let bit: Int = bit_and(shift_right_zeros(value, i), 1);
+        let _b: Int = bh_put_bit(w, out, p, base + m, bit);
+        m = 2 * m + bit;
+        i -= 1;
+    }
+    return 0;
+}
+
+function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
+    let mutable m: Int = 1;
+    let mutable i: Int = 0;
+    while i < bits {
+        let bit: Int = bit_and(shift_right_zeros(value, i), 1);
+        let _b: Int = bh_put_bit(w, out, p, base + m, bit);
+        m = 2 * m + bit;
+        i += 1;
+    }
+    return 0;
+}
+
+function bh_put_length(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int {
+    if value < 8 {
+        let _a: Int = bh_put_bit(w, out, p, base, 0);
+        return bh_put_tree(w, out, p, base + 2 + pos_state * 8, 3, value);
+    }
+    let _b: Int = bh_put_bit(w, out, p, base, 1);
+    if value < 16 {
+        let _c: Int = bh_put_bit(w, out, p, base + 1, 0);
+        return bh_put_tree(w, out, p, base + 130 + pos_state * 8, 3, value - 8);
+    }
+    let _d: Int = bh_put_bit(w, out, p, base + 1, 1);
+    return bh_put_tree(w, out, p, base + 258, 8, value - 16);
+}
+
+function bh_put_distance(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], length_state: Int, d: Int) -> Int {
+    let slot: Int = bh_distance_slot(d);
+    let _s: Int = bh_put_tree(w, out, p, BH_SLOT + length_state * 64, 6, slot);
+    if slot < 4 {
+        return 0;
+    }
+    let count: Int = shift_right_zeros(slot, 1) - 1;
+    let base: Int = shift_left(2 + bit_and(slot, 1), count);
+    let rest: Int = d - base;
+    if slot < 14 {
+        return bh_put_reverse_tree(w, out, p, BH_SPECIAL + base - slot - 1, count, rest);
+    }
+    let _m: Int = bh_put_direct(w, out, shift_right_zeros(rest, 4), count - 4);
+    return bh_put_reverse_tree(w, out, p, BH_ALIGN, 4, bit_and(rest, 15));
+}
+
+pure function bh_literal_base(data: [Int], pos: Int, lc: Int, lp: Int) -> Int {
+    let mutable prev: Int = 0;
+    if pos > 0 { prev = data[pos - 1]; }
+    let lp_mask: Int = shift_left(1, lp) - 1;
+    return BH_LITERAL + 768 * (shift_left(bit_and(pos, lp_mask), lc) + shift_right_zeros(prev, 8 - lc));
+}
+
+function bh_put_literal(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], data: [Int], lc: Int, lp: Int) -> Int {
+    let pos: Int = w.pos;
+    let base: Int = bh_literal_base(data, pos, lc, lp);
+    let byte: Int = data[pos];
+    let mutable symbol: Int = 1;
+    let mutable i: Int = 7;
+    if w.state < 7 {
+        while i >= 0 {
+            let b: Int = bit_and(shift_right_zeros(byte, i), 1);
+            let _p: Int = bh_put_bit(w, out, p, base + symbol, b);
+            symbol = 2 * symbol + b;
+            i -= 1;
+        }
+        return 0;
+    }
+    let mutable match_byte: Int = data[pos - w.rep0 - 1];
+    let mutable offs: Int = 256;
+    while i >= 0 {
+        match_byte = match_byte * 2;
+        let bit: Int = offs;
+        offs = bit_and(offs, match_byte);
+        let b: Int = bit_and(shift_right_zeros(byte, i), 1);
+        let _p: Int = bh_put_bit(w, out, p, base + offs + bit + symbol, b);
+        symbol = 2 * symbol + b;
+        if b == 0 {
+            offs = bit_xor(offs, bit);
+        }
+        i -= 1;
+    }
+    return 0;
+}
+
+// One instruction, written as the reader will decode it, and the state moved past it.
+function bh_put_token(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], mutable q: [Int], data: [Int],
+        kind: Int, length: Int, d: Int, cfg: BhConfig, tables: BhTables) -> Int {
+    let ps: Int = bit_and(w.pos, shift_left(1, cfg.pb) - 1);
+    let state: Int = w.state;
+    if kind == BH_LIT {
+        let _m: Int = bh_put_bit(w, out, p, BH_IS_MATCH + state * 16 + ps, 0);
+        if cfg.literal_model == 1 {
+            let x: BhLitContext = bh_lit_context(data, w.pos, w.rep0, state, cfg.order2_bits);
+            let _x: Int = bh_put_mixed_literal(w, out, q, tables.stretch, tables.points, tables.recip, x, data[w.pos], cfg.order2_bits);
+        } else {
+            let _l: Int = bh_put_literal(w, out, p, data, cfg.lc, cfg.lp);
+        }
+        w.state = bh_after_literal(state);
+        w.pos += 1;
+        return 0;
+    }
+    let _m: Int = bh_put_bit(w, out, p, BH_IS_MATCH + state * 16 + ps, 1);
+    if kind == BH_MATCH {
+        let _r: Int = bh_put_bit(w, out, p, BH_IS_REP + state, 0);
+        let _n: Int = bh_put_length(w, out, p, BH_LENGTH, ps, length - BH_MIN_MATCH);
+        let _d: Int = bh_put_distance(w, out, p, bh_length_state(length), d);
+        w.rep3 = w.rep2;
+        w.rep2 = w.rep1;
+        w.rep1 = w.rep0;
+        w.rep0 = d;
+        w.state = bh_after_match(state);
+        w.pos += length;
+        return 0;
+    }
+    let _r: Int = bh_put_bit(w, out, p, BH_IS_REP + state, 1);
+    if kind == BH_REP0 || kind == BH_SHORT_REP {
+        let _g: Int = bh_put_bit(w, out, p, BH_IS_REP_G0 + state, 0);
+        if kind == BH_SHORT_REP {
+            let _s: Int = bh_put_bit(w, out, p, BH_IS_REP0_LONG + state * 16 + ps, 0);
+            w.state = bh_after_short_rep(state);
+            w.pos += 1;
+            return 0;
+        }
+        let _s: Int = bh_put_bit(w, out, p, BH_IS_REP0_LONG + state * 16 + ps, 1);
+    } else {
+        let _g: Int = bh_put_bit(w, out, p, BH_IS_REP_G0 + state, 1);
+        let mutable dist: Int = w.rep1;
+        if kind == BH_REP1 {
+            let _a: Int = bh_put_bit(w, out, p, BH_IS_REP_G1 + state, 0);
+        } else {
+            let _a: Int = bh_put_bit(w, out, p, BH_IS_REP_G1 + state, 1);
+            if kind == BH_REP2 {
+                let _b: Int = bh_put_bit(w, out, p, BH_IS_REP_G2 + state, 0);
+                dist = w.rep2;
+            } else {
+                let _b: Int = bh_put_bit(w, out, p, BH_IS_REP_G2 + state, 1);
+                dist = w.rep3;
+                w.rep3 = w.rep2;
+            }
+            w.rep2 = w.rep1;
+        }
+        w.rep1 = w.rep0;
+        w.rep0 = dist;
+    }
+    let _n: Int = bh_put_length(w, out, p, BH_REP_LENGTH, ps, length - BH_MIN_MATCH);
+    w.state = bh_after_rep(state);
+    w.pos += length;
+    return 0;
+}
+
+function bh_finish(mutable w: BhEnc, mutable out: [Int]) -> Int {
+    let mutable f: Int = 0;
+    while f < 5 {
+        let _s: Int = bh_shift_low(w, out);
+        f += 1;
+    }
+    return len(out);
+}
+
+// ============================================================================
+// PRICES: what each decision would cost, read from the probabilities without moving them
+// ============================================================================
+//
+// In sixteenths of a bit. The table is LZMA's integer construction: squaring a fixed-point number
+// four times reads off four bits of its logarithm, so no float is needed to build it.
+pure function bh_price_table() -> [Int] allocates {
+    let mutable prices: [Int] = [];
+    let mutable i: Int = 8;
+    while i < 2048 {
+        let mutable w: Int = i;
+        let mutable count: Int = 0;
+        let mutable j: Int = 0;
+        while j < 4 {
+            w = w * w;
+            count = count * 2;
+            while w >= 65536 {
+                w = shift_right_zeros(w, 1);
+                count += 1;
+            }
+            j += 1;
+        }
+        push(prices, 176 - 15 - count);
+        i += 16;
+    }
+    return prices;
+}
+
+pure function bh_price(prices: [Int], prob: Int, bit: Int) -> Int {
+    if bit == 0 {
+        return prices[shift_right_zeros(prob, 4)];
+    }
+    return prices[shift_right_zeros(2048 - prob, 4)];
+}
+
+pure function bh_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int {
+    let mutable total: Int = 0;
+    let mutable m: Int = 1;
+    let mutable i: Int = bits - 1;
+    while i >= 0 {
+        let bit: Int = bit_and(shift_right_zeros(value, i), 1);
+        total += bh_price(prices, p[base + m], bit);
+        m = 2 * m + bit;
+        i -= 1;
+    }
+    return total;
+}
+
+pure function bh_reverse_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int {
+    let mutable total: Int = 0;
+    let mutable m: Int = 1;
+    let mutable i: Int = 0;
+    while i < bits {
+        let bit: Int = bit_and(shift_right_zeros(value, i), 1);
+        total += bh_price(prices, p[base + m], bit);
+        m = 2 * m + bit;
+        i += 1;
+    }
+    return total;
+}
+
+pure function bh_length_price(prices: [Int], p: [Int], base: Int, pos_state: Int, value: Int) -> Int {
+    if value < 8 {
+        return bh_price(prices, p[base], 0) + bh_tree_price(prices, p, base + 2 + pos_state * 8, 3, value);
+    }
+    let first: Int = bh_price(prices, p[base], 1);
+    if value < 16 {
+        return first + bh_price(prices, p[base + 1], 0) + bh_tree_price(prices, p, base + 130 + pos_state * 8, 3, value - 8);
+    }
+    return first + bh_price(prices, p[base + 1], 1) + bh_tree_price(prices, p, base + 258, 8, value - 16);
+}
+
+pure function bh_literal_price(prices: [Int], p: [Int], data: [Int], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int {
+    let base: Int = bh_literal_base(data, pos, lc, lp);
+    let byte: Int = data[pos];
+    let mutable total: Int = 0;
+    let mutable symbol: Int = 1;
+    let mutable i: Int = 7;
+    if state < 7 || rep0 >= pos {
+        while i >= 0 {
+            let b: Int = bit_and(shift_right_zeros(byte, i), 1);
+            total += bh_price(prices, p[base + symbol], b);
+            symbol = 2 * symbol + b;
+            i -= 1;
+        }
+        return total;
+    }
+    let mutable match_byte: Int = data[pos - rep0 - 1];
+    let mutable offs: Int = 256;
+    while i >= 0 {
+        match_byte = match_byte * 2;
+        let bit: Int = offs;
+        offs = bit_and(offs, match_byte);
+        let b: Int = bit_and(shift_right_zeros(byte, i), 1);
+        total += bh_price(prices, p[base + offs + bit + symbol], b);
+        symbol = 2 * symbol + b;
+        if b == 0 {
+            offs = bit_xor(offs, bit);
+        }
+        i -= 1;
+    }
+    return total;
+}
+
+// The price tables a chunk of parsing reads, rebuilt from the live probabilities at its start:
+// lengths for every position state, and distances for every length state.
+class BhPrices {
+    match_length: [Int],    // pos_state * 274 + length
+    rep_length: [Int],
+    slot: [Int],            // length_state * 64 + slot
+    near: [Int],            // length_state * 128 + distance, for distances below 128
+    align: [Int],           // 16
+}
+
+pure function bh_build_prices(prices: [Int], p: [Int], pb: Int) -> BhPrices allocates {
+    let mutable match_length: [Int] = [];
+    let mutable rep_length: [Int] = [];
+    let states: Int = shift_left(1, pb);
+    let mutable ps: Int = 0;
+    while ps < states {
+        let mutable l: Int = 0;
+        while l < 274 {
+            if l < BH_MIN_MATCH {
+                push(match_length, 0);
+                push(rep_length, 0);
+            } else {
+                push(match_length, bh_length_price(prices, p, BH_LENGTH, ps, l - BH_MIN_MATCH));
+                push(rep_length, bh_length_price(prices, p, BH_REP_LENGTH, ps, l - BH_MIN_MATCH));
+            }
+            l += 1;
+        }
+        ps += 1;
+    }
+    let mutable slot: [Int] = [];
+    let mutable near: [Int] = [];
+    let mutable ls: Int = 0;
+    while ls < 4 {
+        let mutable s: Int = 0;
+        while s < 64 {
+            let mutable price: Int = bh_tree_price(prices, p, BH_SLOT + ls * 64, 6, s);
+            if s >= 14 {
+                price += (shift_right_zeros(s, 1) - 1 - 4) * 16;
+            }
+            push(slot, price);
+            s += 1;
+        }
+        let mutable d: Int = 0;
+        while d < 128 {
+            let sl: Int = bh_distance_slot(d);
+            let mutable price: Int = slot[ls * 64 + sl];
+            if sl >= 4 {
+                let count: Int = shift_right_zeros(sl, 1) - 1;
+                let base: Int = shift_left(2 + bit_and(sl, 1), count);
+                price += bh_reverse_tree_price(prices, p, BH_SPECIAL + base - sl - 1, count, d - base);
+            }
+            push(near, price);
+            d += 1;
+        }
+        ls += 1;
+    }
+    let mutable align: [Int] = [];
+    let mutable a: Int = 0;
+    while a < 16 {
+        push(align, bh_reverse_tree_price(prices, p, BH_ALIGN, 4, a));
+        a += 1;
+    }
+    return BhPrices { match_length: match_length, rep_length: rep_length, slot: slot, near: near, align: align };
+}
+
+pure function bh_distance_price(t: BhPrices, d: Int, length: Int) -> Int {
+    let ls: Int = bh_length_state(length);
+    if d < 128 {
+        return t.near[ls * 128 + d];
+    }
+    return t.slot[ls * 64 + bh_distance_slot(d)] + t.align[bit_and(d, 15)];
+}
+
+// ============================================================================
+// FINDING REPEATS
+// ============================================================================
+//
+// A hash of three bytes, and chains back through every earlier position with the same hash — over
+// the whole input, not a 32 KB window: a 1 MB WebAssembly module repeats itself across its length.
+class BhFinder {
+    head: [Int],
+    prev: [Int],
+    entered: Int,
+}
+
+pure function bh_hash(data: [Int], at: Int) -> Int {
+    return bit_and(data[at] * 506832829 + data[at + 1] * 2654435 + data[at + 2] * 40503, 262143);
+}
+
+pure function bh_new_finder(count: Int) -> BhFinder allocates {
+    let mutable head: [Int] = [];
+    let mutable h: Int = 0;
+    while h < 262144 {
+        push(head, -1);
+        h += 1;
+    }
+    let mutable prev: [Int] = [];
+    let mutable i: Int = 0;
+    while i < count {
+        push(prev, -1);
+        i += 1;
+    }
+    return BhFinder { head: head, prev: prev, entered: 0 };
+}
+
+// Enters every position before `to` into the chains.
+function bh_enter(mutable f: BhFinder, data: [Int], to: Int) -> Int {
+    while f.entered < to {
+        let at: Int = f.entered;
+        if at + 2 < len(data) {
+            let h: Int = bh_hash(data, at);
+            f.prev[at] = f.head[h];
+            f.head[h] = at;
+        }
+        f.entered += 1;
+    }
+    return to;
+}
+
+// The copies that start at `at`, as pairs into `found` — length, then 0-based distance — each
+// longer than the one before and the nearest that reaches its length. At most `chain` candidates.
+function bh_matches(f: BhFinder, data: [Int], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int {
+    truncate(found, 0);
+    let count: Int = len(data);
+    if at + 2 >= count {
+        return 0;
+    }
+    let mutable room: Int = count - at;
+    if room > BH_MAX_MATCH { room = BH_MAX_MATCH; }
+    let mutable best: Int = 2;
+    let mutable candidate: Int = f.head[bh_hash(data, at)];
+    let mutable tries: Int = 0;
+    while candidate >= 0 && tries < chain {
+        if data[candidate + best] == data[at + best] {
+            let mutable length: Int = 0;
+            while length < room {
+                if data[candidate + length] != data[at + length] {
+                    break;
+                }
+                length += 1;
+            }
+            if length > best {
+                best = length;
+                push(found, length);
+                push(found, at - candidate - 1);
+                if length >= nice || length == room {
+                    break;
+                }
+            }
+        }
+        tries += 1;
+        candidate = f.prev[candidate];
+    }
+    return len(found);
+}
+
+pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int {
+    if d >= at {
+        return 0;
+    }
+    let mutable length: Int = 0;
+    while length < room {
+        if data[at + length] != data[at - d - 1 + length] {
+            break;
+        }
+        length += 1;
+    }
+    return length;
+}
+
+// ============================================================================
+// THE PARSER: the cheapest instructions for each few thousand bytes
+// ============================================================================
+//
+// Dynamic programming over positions, as stage 0's DEFLATE parser does, but priced by the model
+// itself: every way forward from a position — a literal, one byte from the last distance, a copy at
+// any of the four recent distances, a new copy of any length the finder saw — is priced from the
+// probabilities the reader will hold, and each position keeps the cheapest way it can be reached
+// together with the state and distances that way leaves behind. The chosen instructions are then
+// written, which moves the probabilities, and the next chunk is priced from where they now stand.
+//
+// A copy of at least `nice` bytes is taken without weighing alternatives: past that length nothing
+// cheaper is plausible, and weighing every shorter length of a long copy is where the time goes.
+const BH_CHUNK: Int = 4096;
+const BH_NEVER: Int = 1000000000000;
+
+function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
+    let n: Int = len(data);
+    let tables: BhTables = bh_tables();
+    let prices: [Int] = tables.prices;
+    let lc: Int = cfg.lc;
+    let lp: Int = cfg.lp;
+    let pb: Int = cfg.pb;
+    let mutable w: BhEnc = bh_new_enc();
+    let mutable out: [Int] = [];
+    let mutable p: [Int] = bh_new_model(lc, lp);
+    let mutable q: [Int] = [];
+    if cfg.literal_model == 1 {
+        q = bh_new_literal_model(cfg.order2_bits);
+    }
+    let mutable f: BhFinder = bh_new_finder(n);
+    let mutable found: [Int] = [];
+    let pb_mask: Int = shift_left(1, pb) - 1;
+
+    let mutable o_price: [Int] = [];
+    let mutable o_from: [Int] = [];
+    let mutable o_kind: [Int] = [];
+    let mutable o_len: [Int] = [];
+    let mutable o_dist: [Int] = [];
+    let mutable o_state: [Int] = [];
+    let mutable o_r0: [Int] = [];
+    let mutable o_r1: [Int] = [];
+    let mutable o_r2: [Int] = [];
+    let mutable o_r3: [Int] = [];
+    let mutable z: Int = 0;
+    while z <= BH_CHUNK {
+        push(o_price, 0); push(o_from, 0); push(o_kind, 0); push(o_len, 0); push(o_dist, 0);
+        push(o_state, 0); push(o_r0, 0); push(o_r1, 0); push(o_r2, 0); push(o_r3, 0);
+        z += 1;
+    }
+    let mutable reps: [Int] = [0, 0, 0, 0];
+    let mutable rep_len: [Int] = [0, 0, 0, 0];
+    let mutable path: [Int] = [];
+
+    while w.pos < n {
+        let start: Int = w.pos;
+        let t: BhPrices = bh_build_prices(prices, p, pb);
+        let mutable end: Int = n - start;
+        if end > BH_CHUNK { end = BH_CHUNK; }
+        o_price[0] = 0;
+        o_state[0] = w.state;
+        o_r0[0] = w.rep0;
+        o_r1[0] = w.rep1;
+        o_r2[0] = w.rep2;
+        o_r3[0] = w.rep3;
+        let mutable j: Int = 1;
+        while j <= end {
+            o_price[j] = BH_NEVER;
+            j += 1;
+        }
+        let mutable taken: Bool = false;
+        let mutable i: Int = 0;
+        while i < end {
+            let cur: Int = start + i;
+            if i > 0 {
+                let from: Int = o_from[i];
+                let kind: Int = o_kind[i];
+                let st: Int = o_state[from];
+                let a: Int = o_r0[from];
+                let b: Int = o_r1[from];
+                let c: Int = o_r2[from];
+                let d: Int = o_r3[from];
+                o_r0[i] = a; o_r1[i] = b; o_r2[i] = c; o_r3[i] = d;
+                if kind == BH_LIT {
+                    o_state[i] = bh_after_literal(st);
+                } else if kind == BH_SHORT_REP {
+                    o_state[i] = bh_after_short_rep(st);
+                } else if kind == BH_MATCH {
+                    o_state[i] = bh_after_match(st);
+                    o_r0[i] = o_dist[i]; o_r1[i] = a; o_r2[i] = b; o_r3[i] = c;
+                } else {
+                    o_state[i] = bh_after_rep(st);
+                    if kind == BH_REP1 {
+                        o_r0[i] = b; o_r1[i] = a;
+                    } else if kind == BH_REP2 {
+                        o_r0[i] = c; o_r1[i] = a; o_r2[i] = b;
+                    } else if kind == BH_REP3 {
+                        o_r0[i] = d; o_r1[i] = a; o_r2[i] = b; o_r3[i] = c;
+                    }
+                }
+            }
+            let st: Int = o_state[i];
+            reps[0] = o_r0[i]; reps[1] = o_r1[i]; reps[2] = o_r2[i]; reps[3] = o_r3[i];
+            let ps: Int = bit_and(cur, pb_mask);
+            let mutable room: Int = n - cur;
+            if room > BH_MAX_MATCH { room = BH_MAX_MATCH; }
+
+            let _e: Int = bh_enter(f, data, cur);
+            let _m: Int = bh_matches(f, data, cur, chain, nice, found);
+            let mutable longest: Int = 0;
+            if len(found) > 0 { longest = found[len(found) - 2]; }
+            let mutable best_rep: Int = 0;
+            let mutable k: Int = 0;
+            while k < 4 {
+                rep_len[k] = bh_match_length(data, cur, reps[k], room);
+                if rep_len[k] > rep_len[best_rep] { best_rep = k; }
+                k += 1;
+            }
+            if longest >= nice || rep_len[best_rep] >= nice {
+                if i == 0 {
+                    // Take it whole, now.
+                    if rep_len[best_rep] >= longest {
+                        let mutable kind: Int = BH_REP0;
+                        if best_rep == 1 { kind = BH_REP1; }
+                        if best_rep == 2 { kind = BH_REP2; }
+                        if best_rep == 3 { kind = BH_REP3; }
+                        let _t: Int = bh_put_token(w, out, p, q, data, kind, rep_len[best_rep], 0, cfg, tables);
+                    } else {
+                        let _t: Int = bh_put_token(w, out, p, q, data, BH_MATCH, longest, found[len(found) - 1], cfg, tables);
+                    }
+                    taken = true;
+                    break;
+                }
+                end = i;
+                break;
+            }
+            let reach: Int = end - i;
+            let base: Int = o_price[i];
+            let mutable lit: Int = base + bh_price(prices, p[BH_IS_MATCH + st * 16 + ps], 0);
+            if cfg.literal_model == 1 {
+                lit += bh_mixed_literal_price(prices, q, tables.stretch, tables.points,
+                        bh_lit_context(data, cur, reps[0], st, cfg.order2_bits), data[cur], cfg.order2_bits);
+            } else {
+                lit += bh_literal_price(prices, p, data, cur, st, reps[0], lc, lp);
+            }
+            if lit < o_price[i + 1] {
+                o_price[i + 1] = lit; o_from[i + 1] = i; o_kind[i + 1] = BH_LIT; o_len[i + 1] = 1;
+            }
+            let flag: Int = base + bh_price(prices, p[BH_IS_MATCH + st * 16 + ps], 1);
+            let rep_flag: Int = flag + bh_price(prices, p[BH_IS_REP + st], 1);
+            if reps[0] < cur && data[cur] == data[cur - reps[0] - 1] {
+                let short: Int = rep_flag + bh_price(prices, p[BH_IS_REP_G0 + st], 0)
+                        + bh_price(prices, p[BH_IS_REP0_LONG + st * 16 + ps], 0);
+                if short < o_price[i + 1] {
+                    o_price[i + 1] = short; o_from[i + 1] = i; o_kind[i + 1] = BH_SHORT_REP; o_len[i + 1] = 1;
+                }
+            }
+            let mutable r: Int = 0;
+            while r < 4 {
+                let mutable top: Int = rep_len[r];
+                if top > reach { top = reach; }
+                if top >= BH_MIN_MATCH {
+                    let mutable which: Int = rep_flag;
+                    let mutable kind: Int = BH_REP0;
+                    if r == 0 {
+                        which += bh_price(prices, p[BH_IS_REP_G0 + st], 0) + bh_price(prices, p[BH_IS_REP0_LONG + st * 16 + ps], 1);
+                    } else {
+                        which += bh_price(prices, p[BH_IS_REP_G0 + st], 1);
+                        if r == 1 {
+                            which += bh_price(prices, p[BH_IS_REP_G1 + st], 0);
+                            kind = BH_REP1;
+                        } else {
+                            which += bh_price(prices, p[BH_IS_REP_G1 + st], 1);
+                            if r == 2 {
+                                which += bh_price(prices, p[BH_IS_REP_G2 + st], 0);
+                                kind = BH_REP2;
+                            } else {
+                                which += bh_price(prices, p[BH_IS_REP_G2 + st], 1);
+                                kind = BH_REP3;
+                            }
+                        }
+                    }
+                    let mutable l: Int = BH_MIN_MATCH;
+                    while l <= top {
+                        let price: Int = which + t.rep_length[ps * 274 + l];
+                        if price < o_price[i + l] {
+                            o_price[i + l] = price; o_from[i + l] = i; o_kind[i + l] = kind; o_len[i + l] = l;
+                        }
+                        l += 1;
+                    }
+                }
+                r += 1;
+            }
+            if len(found) > 0 {
+                let normal: Int = flag + bh_price(prices, p[BH_IS_REP + st], 0);
+                let mutable l: Int = 3;
+                let mutable fq: Int = 0;
+                while fq < len(found) {
+                    let mut_top: Int = found[fq];
+                    let dist: Int = found[fq + 1];
+                    let mutable top: Int = mut_top;
+                    if top > reach { top = reach; }
+                    while l <= top {
+                        let price: Int = normal + t.match_length[ps * 274 + l] + bh_distance_price(t, dist, l);
+                        if price < o_price[i + l] {
+                            o_price[i + l] = price; o_from[i + l] = i; o_kind[i + l] = BH_MATCH;
+                            o_len[i + l] = l; o_dist[i + l] = dist;
+                        }
+                        l += 1;
+                    }
+                    fq += 2;
+                }
+            }
+            i += 1;
+        }
+        if taken {
+            continue;
+        }
+        // Walk back from the end, then write the instructions forwards.
+        truncate(path, 0);
+        let mutable back: Int = end;
+        while back > 0 {
+            push(path, back);
+            back = o_from[back];
+        }
+        let mutable s: Int = len(path) - 1;
+        while s >= 0 {
+            let node: Int = path[s];
+            let _t: Int = bh_put_token(w, out, p, q, data, o_kind[node], o_len[node], o_dist[node], cfg, tables);
+            s -= 1;
+        }
+    }
+    let _f: Int = bh_finish(w, out);
+    return out;
+}
+
+// ============================================================================
+// THE CONTAINER
+// ============================================================================
+//
+//     "BKHL"  version  mode  output-size  peak-memory  node-count
+//     nodes:   block  param-count params...  input-count inputs...  output-size
+//     stored-stream-count  lengths...
+//     streams
+//     CRC-32 of the output, four bytes, least significant first
+//
+// Every number after the mode is an unsigned LEB128 varint. Streams are numbered stored streams
+// first, then each node's output in order; a node may read only a smaller number, which is what
+// makes a cycle unwritable. The last node's output is the file.
+const BH_VERSION: Int = 1;
+const BH_BLOCK_STORED: Int = 0;
+const BH_BLOCK_COPY: Int = 1;
+
+// The declared peak counts CELLS: each byte of every stream and every output, and each value of
+// every model. What a cell really costs is the decoder's business, not the file's — this one holds
+// each in an 8-byte Int — so the limit stays honest whatever the representation (spec §12.1).
+const BH_COST_PER_BYTE: Int = 8;
+
+function bh_put_varint(mutable out: [Int], value: Int) -> Int {
+    let mutable v: Int = value;
+    while v >= 128 {
+        push(out, 128 + bit_and(v, 127));
+        v = shift_right_zeros(v, 7);
+    }
+    push(out, v);
+    return len(out);
+}
+
+// One stream of the recipe. A class, because an array may not hold arrays directly.
+class BhStream {
+    bytes: [Int],
+}
+
+class BhCursor {
+    at: Int,
+    broken: Bool,
+}
+
+function bh_get_varint(mutable c: BhCursor, file: [Int]) -> Int {
+    let mutable value: Int = 0;
+    let mutable shift: Int = 0;
+    while true {
+        if c.at >= len(file) || shift > 56 {
+            c.broken = true;
+            return 0;
+        }
+        let b: Int = file[c.at];
+        c.at += 1;
+        value = value + shift_left(bit_and(b, 127), shift);
+        if b < 128 {
+            return value;
+        }
+        shift += 7;
+    }
+    return value;
+}
+
+function bh_get_byte(mutable c: BhCursor, file: [Int]) -> Int {
+    if c.at >= len(file) {
+        c.broken = true;
+        return 0;
+    }
+    let b: Int = file[c.at];
+    c.at += 1;
+    return b;
+}
+
+// A whole file around one recipe of one node.
+function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [Int], data: [Int]) -> [Int] {
+    let mutable out: [Int] = [66, 75, 72, 76, BH_VERSION, mode];
+    let mutable memory: Int = len(stream) + size;
+    if block == BH_BLOCK_COPY {
+        memory += bh_copy_cells(BhConfig { lc: params[0], lp: params[1], pb: params[2],
+                literal_model: params[3], order2_bits: params[4] });
+    }
+    let _a: Int = bh_put_varint(out, size);
+    let _b: Int = bh_put_varint(out, memory);
+    let _c: Int = bh_put_varint(out, 1);
+    push(out, block);
+    let _d: Int = bh_put_varint(out, len(params));
+    for v in params {
+        let _e: Int = bh_put_varint(out, v);
+    }
+    let _f: Int = bh_put_varint(out, 1);
+    let _g: Int = bh_put_varint(out, 0);
+    let _h: Int = bh_put_varint(out, size);
+    let _i: Int = bh_put_varint(out, 1);
+    let _j: Int = bh_put_varint(out, len(stream));
+    for b in stream {
+        push(out, b);
+    }
+    let crc: Int = crc32(data);
+    let mutable k: Int = 0;
+    while k < 4 {
+        push(out, bit_and(shift_right_zeros(crc, 8 * k), 255));
+        k += 1;
+    }
+    return out;
+}
+
+// **Packs `data` losslessly.** `mode` is BH_FAST or BH_DENSE. The result is never larger than the
+// bytes stored as they are plus the header, and it is decoded with the real decoder before it is
+// returned: a file this function writes is a file the decoder has already reproduced.
+function blackhole_pack(data: [Int], mode: Int) -> [Int] {
+    if mode == BH_DENSE {
+        return bh_pack_tuned(data, mode, 1024, BH_MAX_MATCH,
+                BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
+    }
+    return bh_pack_tuned(data, BH_FAST, 1024, BH_MAX_MATCH,
+            BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 0, order2_bits: 18 });
+}
+
+// The same, with every knob in the caller's hands: how many candidates a search walks, the length
+// past which a copy is taken without weighing, and the copy model's three context sizes.
+function bh_pack_tuned(data: [Int], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
+    let stored: [Int] = bh_assemble(mode, len(data), BH_BLOCK_STORED, [], data, data);
+    if len(data) == 0 {
+        return stored;
+    }
+    let stream: [Int] = bh_compress_copy(data, chain, nice, cfg);
+    let packed: [Int] = bh_assemble(mode, len(data), BH_BLOCK_COPY,
+            [cfg.lc, cfg.lp, cfg.pb, cfg.literal_model, cfg.order2_bits], stream, data);
+    if len(packed) >= len(stored) {
+        return stored;
+    }
+    match blackhole_unpack(packed, len(packed) * 64 + len(data) * 64 + 64 * 1024 * 1024) {
+        Error(_why) => { return stored; }
+        Ok(back) => {
+            if len(back) != len(data) {
+                return stored;
+            }
+            let mutable i: Int = 0;
+            while i < len(data) {
+                if back[i] != data[i] {
+                    return stored;
+                }
+                i += 1;
+            }
+        }
+    }
+    return packed;
+}
+
+// **The check, before any decoding**, and then the decoding. `memory_limit` is in real bytes: what
+// the caller will let this decode spend. A file is refused, with the rule it broke named, if it is
+// not a Black Hole file, if its recipe refers forwards or to a block or parameter this decoder does
+// not know, if what it declares does not add up, or if what it declares exceeds the limit — all
+// before a single output byte is made. A block that would write past its declared size is refused
+// the moment it tries.
+function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], String> {
+    if len(file) < 4 || file[0] != 66 || file[1] != 75 || file[2] != 72 || file[3] != 76 {
+        return Result.Error("not a Black Hole file: it does not start with the bytes BKHL");
+    }
+    if len(file) < 10 {
+        return Result.Error("a Black Hole file is at least 10 bytes; this one is " + to_string(len(file)));
+    }
+    if file[4] != BH_VERSION {
+        return Result.Error("this is Black Hole format version " + to_string(file[4])
+                + "; this decoder reads version " + to_string(BH_VERSION));
+    }
+    if file[5] != BH_FAST && file[5] != BH_DENSE {
+        return Result.Error("the mode byte is " + to_string(file[5]) + "; only 0 (fast) and 1 (dense) exist");
+    }
+    let mutable c: BhCursor = BhCursor { at: 6, broken: false };
+    let size: Int = bh_get_varint(c, file);
+    let memory: Int = bh_get_varint(c, file);
+    let node_count: Int = bh_get_varint(c, file);
+    if c.broken {
+        return Result.Error("the header ends before its numbers do");
+    }
+    if node_count < 1 || node_count > 64 {
+        return Result.Error("a recipe has between 1 and 64 nodes; this one declares " + to_string(node_count));
+    }
+    let mutable blocks: [Int] = [];
+    let mutable params: [Int] = [];      // five per node; a stored node's are zero
+    let mutable inputs: [Int] = [];      // one per node
+    let mutable sizes: [Int] = [];
+    let mutable k: Int = 0;
+    while k < node_count {
+        let block: Int = bh_get_byte(c, file);
+        let count: Int = bh_get_varint(c, file);
+        if c.broken {
+            return Result.Error("the recipe ends inside node " + to_string(k));
+        }
+        if block == BH_BLOCK_STORED {
+            if count != 0 {
+                return Result.Error("node " + to_string(k) + ": a stored block takes no parameters");
+            }
+            push(params, 0); push(params, 0); push(params, 0); push(params, 0); push(params, 0);
+        } else if block == BH_BLOCK_COPY {
+            if count != 5 {
+                return Result.Error("node " + to_string(k)
+                        + ": a copy block takes five parameters (lc, lp, pb, literal model, order-2 bits)");
+            }
+            let lc: Int = bh_get_varint(c, file);
+            let lp: Int = bh_get_varint(c, file);
+            let pb: Int = bh_get_varint(c, file);
+            let model: Int = bh_get_varint(c, file);
+            let order2: Int = bh_get_varint(c, file);
+            if lc > 8 || lp > 4 || lc + lp > 8 || pb > 4 {
+                return Result.Error("node " + to_string(k) + ": a copy block needs lc <= 8, lp <= 4, lc + lp <= 8 and pb <= 4");
+            }
+            if model > 1 || order2 < 8 || order2 > 24 {
+                return Result.Error("node " + to_string(k)
+                        + ": the literal model is 0 or 1, and its order-2 table between 2^8 and 2^24 values");
+            }
+            push(params, lc); push(params, lp); push(params, pb); push(params, model); push(params, order2);
+        } else {
+            return Result.Error("node " + to_string(k) + " names block " + to_string(block)
+                    + ", which this decoder does not have (it has 0 stored and 1 copy)");
+        }
+        if bh_get_varint(c, file) != 1 {
+            return Result.Error("node " + to_string(k) + ": stored and copy blocks each read exactly one stream");
+        }
+        push(inputs, bh_get_varint(c, file));
+        push(sizes, bh_get_varint(c, file));
+        push(blocks, block);
+        if c.broken {
+            return Result.Error("the recipe ends inside node " + to_string(k));
+        }
+        k += 1;
+    }
+    let stored_count: Int = bh_get_varint(c, file);
+    if c.broken || stored_count > 64 {
+        return Result.Error("the stream table is missing or declares more than 64 streams");
+    }
+    let mutable stream_sizes: [Int] = [];
+    let mutable total: Int = 0;
+    let mutable s: Int = 0;
+    while s < stored_count {
+        let length: Int = bh_get_varint(c, file);
+        push(stream_sizes, length);
+        total += length;
+        s += 1;
+    }
+    if c.broken || c.at + total + 4 != len(file) {
+        return Result.Error("the streams the table declares do not add up to the file's length");
+    }
+    // Every input refers backwards, and the arithmetic of the recipe holds.
+    let mutable needed: Int = total;
+    let mutable q: Int = 0;
+    while q < node_count {
+        let input: Int = inputs[q];
+        if input >= stored_count + q {
+            return Result.Error("node " + to_string(q) + " reads stream " + to_string(input)
+                    + ", which does not exist yet: a node may read only stored streams and earlier nodes");
+        }
+        let mutable input_size: Int = 0;
+        if input < stored_count {
+            input_size = stream_sizes[input];
+        } else {
+            input_size = sizes[input - stored_count];
+        }
+        if blocks[q] == BH_BLOCK_STORED && sizes[q] != input_size {
+            return Result.Error("node " + to_string(q) + ": a stored block's output is its input, but they differ in size");
+        }
+        needed += sizes[q];
+        if blocks[q] == BH_BLOCK_COPY {
+            needed += bh_copy_cells(BhConfig { lc: params[5 * q], lp: params[5 * q + 1], pb: params[5 * q + 2],
+                    literal_model: params[5 * q + 3], order2_bits: params[5 * q + 4] });
+        }
+        q += 1;
+    }
+    if sizes[node_count - 1] != size {
+        return Result.Error("the last node writes " + to_string(sizes[node_count - 1])
+                + " bytes but the header declares " + to_string(size));
+    }
+    if needed > memory {
+        return Result.Error("the recipe needs " + to_string(needed) + " bytes of memory but declares only "
+                + to_string(memory));
+    }
+    if memory > divide_floor(memory_limit, BH_COST_PER_BYTE) {
+        return Result.Error("the file declares " + to_string(memory) + " bytes of memory, which costs "
+                + to_string(memory * BH_COST_PER_BYTE) + " here; the limit given is " + to_string(memory_limit));
+    }
+    // Decode, node by node.
+    let mutable streams: [BhStream] = [];
+    let mutable from: Int = c.at;
+    let mutable t: Int = 0;
+    while t < stored_count {
+        let mutable piece: [Int] = [];
+        let mutable b: Int = 0;
+        while b < stream_sizes[t] {
+            push(piece, file[from + b]);
+            b += 1;
+        }
+        push(streams, BhStream { bytes: piece });
+        from += stream_sizes[t];
+        t += 1;
+    }
+    let mutable v: Int = 0;
+    while v < node_count {
+        let input: [Int] = streams[inputs[v]].bytes;
+        if blocks[v] == BH_BLOCK_STORED {
+            push(streams, BhStream { bytes: input });
+        } else {
+            let cfg: BhConfig = BhConfig { lc: params[5 * v], lp: params[5 * v + 1], pb: params[5 * v + 2],
+                    literal_model: params[5 * v + 3], order2_bits: params[5 * v + 4] };
+            match bh_copy_block(input, 0, len(input), sizes[v], cfg) {
+                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                Ok(made) => { push(streams, BhStream { bytes: made }); }
+            }
+        }
+        v += 1;
+    }
+    let result: [Int] = streams[len(streams) - 1].bytes;
+    let at: Int = len(file) - 4;
+    let expected: Int = file[at] + 256 * file[at + 1] + 65536 * file[at + 2] + 16777216 * file[at + 3];
+    if crc32(result) != expected {
+        return Result.Error("the output's CRC-32 does not match the one the file carries: the file is damaged");
+    }
+    return Result.Ok(result);
+}
+
+// ============================================================================
+// PREDICT: literals from several contexts at once, blended by a small learning mixer
+// ============================================================================
+//
+// LZMA predicts a literal's bits from a few top bits of the byte before it. That is one context, and
+// on a WebAssembly module it leaves a literal costing six and a half bits (measured: 77,476 literals,
+// about 63 KB of the 162 KB). This model asks four questions per bit and lets a mixer learn whom to
+// believe, the technique of Mahoney's PAQ family kept to its smallest useful size:
+//
+//   - the bits of this byte so far, alone;
+//   - those bits after the previous byte;
+//   - those bits after the previous two bytes (hashed into a table of a declared size);
+//   - whether they still agree with the byte the last copy distance points at, and if so, what that
+//     byte says comes next.
+//
+// Each answer is a probability; the mixer adds their logits with weights it trains on every bit,
+// choosing one set of weights by bit position, by whether the byte still agrees with that
+// prediction, and by whether a copy just ended. Integers throughout: logits are stretched 12-bit
+// probabilities in [-2047, 2047], and the curve between the two is a 33-point table, interpolated.
+
+const BH_Q_O0: Int = 0;         // 256 counters
+const BH_Q_O1: Int = 256;       // 65,536
+const BH_Q_MATCH: Int = 65792;  // 1 + 12 states x 2 expected bits x 8 positions, padded to 256
+const BH_Q_WEIGHTS: Int = 66048;// 32 sets x 5 inputs, padded to 256
+const BH_Q_O2: Int = 66304;     // 2^order2_bits counters
+const BH_INPUTS: Int = 5;
+const BH_LEARN: Int = 3;
+const BH_LIMIT_O0: Int = 30;
+const BH_LIMIT_O1: Int = 14;
+const BH_LIMIT_O2: Int = 14;
+const BH_LIMIT_MATCH: Int = 30;
+
+pure function bh_literal_model_size(order2_bits: Int) -> Int {
+    return BH_Q_O2 + 2 * shift_left(1, order2_bits);
+}
+
+pure function bh_new_literal_model(order2_bits: Int) -> [Int] allocates {
+    let mutable q: [Int] = [];
+    let size: Int = bh_literal_model_size(order2_bits);
+    let mutable i: Int = 0;
+    while i < size {
+        if i >= BH_Q_WEIGHTS && i < BH_Q_O2 {
+            if bit_and(i - BH_Q_WEIGHTS, 7) < 5 {
+                push(q, 18000);
+            } else {
+                push(q, 0);
+            }
+        } else {
+            push(q, 32768 * 1024);
+        }
+        i += 1;
+    }
+    return q;
+}
+
+// A counter holds a 16-bit probability and how often it has been seen: `p * 1024 + n`. A new
+// counter moves fast — the first bit it sees moves it two thirds of the way — and slows as `n` grows
+// to its limit, so a context seen twice is not trusted like one seen a thousand times.
+pure function bh_counter_p(v: Int) -> Int {
+    return shift_right_zeros(v, 14);
+}
+
+// `recip[n]` is 2^17 / (2n + 3): the step a counter seen `n` times takes, read from a table so a bit
+// costs no division.
+pure function bh_reciprocals() -> [Int] allocates {
+    let mutable t: [Int] = [];
+    let mutable n: Int = 0;
+    while n < 64 {
+        push(t, divide_toward_zero(131072, 2 * n + 3));
+        n += 1;
+    }
+    return t;
+}
+
+pure function bh_counter_next(v: Int, bit: Int, limit: Int, recip: [Int]) -> Int {
+    let p: Int = shift_right_zeros(v, 10);
+    let n: Int = bit_and(v, 1023);
+    let target: Int = bit * 65535;
+    let moved: Int = p + shift_right_sign((target - p) * recip[n], 16);
+    let mutable seen: Int = n;
+    if seen < limit { seen += 1; }
+    return moved * 1024 + seen;
+}
+
+pure function bh_squash_points() -> [Int] allocates {
+    return [1, 2, 3, 6, 10, 16, 27, 45, 73, 120, 194, 310, 488, 747, 1101, 1546, 2047, 2549, 2994, 3348,
+            3607, 3785, 3901, 3975, 4022, 4050, 4068, 4079, 4085, 4089, 4092, 4093, 4094];
+}
+
+// 1 / (1 + e^(-d/256)), as a 12-bit probability.
+pure function bh_squash(points: [Int], d: Int) -> Int {
+    if d > 2047 { return 4095; }
+    if d < -2047 { return 1; }
+    let x: Int = d + 2048;
+    let w: Int = bit_and(x, 127);
+    let at: Int = shift_right_zeros(x, 7);
+    return shift_right_zeros(points[at] * (128 - w) + points[at + 1] * w + 64, 7);
+}
+
+// The inverse, as a table over every 12-bit probability.
+pure function bh_stretch_table(points: [Int]) -> [Int] allocates {
+    let mutable t: [Int] = [];
+    let mutable x: Int = -2047;
+    let mutable next: Int = 0;
+    while x <= 2047 {
+        let v: Int = bh_squash(points, x);
+        while next <= v {
+            push(t, x);
+            next += 1;
+        }
+        x += 1;
+    }
+    while next < 4096 {
+        push(t, 2047);
+        next += 1;
+    }
+    return t;
+}
+
+// Everything a literal's bits are predicted from, fixed for the whole byte.
+class BhLitContext {
+    prev1: Int,
+    order2: Int,        // the hashed slot of the previous two bytes, times 256
+    order3: Int,        // the same for the previous three
+    expected: Int,      // the byte at the last copy distance, or -1 when there is none
+    state: Int,
+}
+
+pure function bh_lit_context(out: [Int], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext {
+    let mutable prev1: Int = 0;
+    let mutable prev2: Int = 0;
+    let mutable prev3: Int = 0;
+    if pos > 0 { prev1 = out[pos - 1]; }
+    if pos > 1 { prev2 = out[pos - 2]; }
+    if pos > 2 { prev3 = out[pos - 3]; }
+    let mutable expected: Int = -1;
+    if rep0 < pos { expected = out[pos - rep0 - 1]; }
+    let slots: Int = shift_left(1, order2_bits - 8) - 1;
+    let order2: Int = bit_and((prev2 * 256 + prev1 + 1) * 40503, slots) * 256;
+    let order3: Int = bit_and(shift_right_zeros((prev3 * 65536 + prev2 * 256 + prev1 + 1) * 1597334677, 13), slots) * 256;
+    return BhLitContext { prev1: prev1, order2: order2, order3: order3, expected: expected, state: state };
+}
+
+// The five slots of `q` one bit reads: four counters and the weight set. `symbol` is the bits of
+// the byte so far behind a leading 1; `agree` says they match the expected byte's.
+class BhLitSlots {
+    c0: Int,
+    c1: Int,
+    c2: Int,
+    c3: Int,
+    c4: Int,
+    weights: Int,
+    p: Int,             // the mixed probability that the bit is 1, 12 bits
+}
+
+pure function bh_lit_slots(q: [Int], stretch: [Int], points: [Int], x: BhLitContext, symbol: Int,
+        bit_index: Int, agree: Bool, order2_bits: Int) -> BhLitSlots {
+    let c0: Int = BH_Q_O0 + symbol;
+    let c1: Int = BH_Q_O1 + x.prev1 * 256 + symbol;
+    let c2: Int = BH_Q_O2 + bit_and(x.order2 + symbol, shift_left(1, order2_bits) - 1);
+    let c4: Int = BH_Q_O2 + shift_left(1, order2_bits) + bit_and(x.order3 + symbol, shift_left(1, order2_bits) - 1);
+    let mutable c3: Int = BH_Q_MATCH;
+    let mutable set: Int = bit_index;
+    if x.state >= 7 { set += 8; }
+    if agree {
+        let eb: Int = bit_and(shift_right_zeros(x.expected, bit_index), 1);
+        c3 = BH_Q_MATCH + 1 + (x.state * 2 + eb) * 8 + bit_index;
+        set += 16;
+    }
+    let weights: Int = BH_Q_WEIGHTS + set * 8;
+    let dot: Int = q[weights] * stretch[bh_counter_p(q[c0])]
+            + q[weights + 1] * stretch[bh_counter_p(q[c1])]
+            + q[weights + 2] * stretch[bh_counter_p(q[c2])]
+            + q[weights + 3] * stretch[bh_counter_p(q[c3])]
+            + q[weights + 4] * stretch[bh_counter_p(q[c4])]
+            + q[weights + 5] * 256;
+    let mutable p: Int = bh_squash(points, shift_right_sign(dot, 16));
+    if p < 1 { p = 1; }
+    if p > 4095 { p = 4095; }
+    return BhLitSlots { c0: c0, c1: c1, c2: c2, c3: c3, c4: c4, weights: weights, p: p };
+}
+
+function bh_lit_learn(mutable q: [Int], stretch: [Int], recip: [Int], s: BhLitSlots, bit: Int) -> Int {
+    let err: Int = (shift_left(bit, 12) - s.p) * BH_LEARN;
+    q[s.weights] += shift_right_sign(stretch[bh_counter_p(q[s.c0])] * err, 12);
+    q[s.weights + 1] += shift_right_sign(stretch[bh_counter_p(q[s.c1])] * err, 12);
+    q[s.weights + 2] += shift_right_sign(stretch[bh_counter_p(q[s.c2])] * err, 12);
+    q[s.weights + 3] += shift_right_sign(stretch[bh_counter_p(q[s.c3])] * err, 12);
+    q[s.weights + 4] += shift_right_sign(stretch[bh_counter_p(q[s.c4])] * err, 12);
+    q[s.weights + 5] += shift_right_sign(256 * err, 12);
+    q[s.c0] = bh_counter_next(q[s.c0], bit, BH_LIMIT_O0, recip);
+    q[s.c1] = bh_counter_next(q[s.c1], bit, BH_LIMIT_O1, recip);
+    q[s.c2] = bh_counter_next(q[s.c2], bit, BH_LIMIT_O2, recip);
+    q[s.c3] = bh_counter_next(q[s.c3], bit, BH_LIMIT_MATCH, recip);
+    q[s.c4] = bh_counter_next(q[s.c4], bit, BH_LIMIT_O2, recip);
+    return 0;
+}
+
+// A bit at a probability the coder does not own: `p1` is the chance it is 1, in 12 bits.
+function bh_bit_at(mutable r: BhReader, p1: Int, data: [Int]) -> Int {
+    let bound: Int = shift_right_zeros(r.range, 12) * (4096 - p1);
+    let mutable bit: Int = 0;
+    if r.code < bound {
+        r.range = bound;
+    } else {
+        r.code = r.code - bound;
+        r.range = r.range - bound;
+        bit = 1;
+    }
+    // A loop, not one step: a mixed probability may be as extreme as 1 in 4096, which can shrink the
+    // range by more than a byte at once. LZMA's own probabilities never pass 31 in 2048, so it never
+    // needs the second step.
+    while r.range < 16777216 {
+        r.range = shift_left(r.range, 8);
+        r.code = shift_left(r.code, 8) + bh_next(r, data);
+    }
+    return bit;
+}
+
+function bh_put_bit_at(mutable w: BhEnc, mutable out: [Int], p1: Int, bit: Int) -> Int {
+    let bound: Int = shift_right_zeros(w.range, 12) * (4096 - p1);
+    if bit == 0 {
+        w.range = bound;
+    } else {
+        w.low = w.low + bound;
+        w.range = w.range - bound;
+    }
+    while w.range < 16777216 {
+        w.range = shift_left(w.range, 8);
+        let _s: Int = bh_shift_low(w, out);
+    }
+    return 0;
+}
+
+// The reader's copy of `bh_lit_slots` and `bh_lit_learn`, written out inline: the page waits on
+// this loop, and building a `BhLitSlots` object for every bit costs it time the writer can afford.
+// The writer keeps the shared functions; the round-trip tests hold the two to the same arithmetic.
+function bh_get_mixed_literal(mutable r: BhReader, mutable q: [Int], t: BhTables,
+        x: BhLitContext, order2_bits: Int, data: [Int]) -> Int {
+    let stretch: [Int] = t.stretch;
+    let recip: [Int] = t.recip;
+    let mask: Int = shift_left(1, order2_bits) - 1;
+    let o3: Int = BH_Q_O2 + shift_left(1, order2_bits);
+    let o1: Int = BH_Q_O1 + x.prev1 * 256;
+    let mutable symbol: Int = 1;
+    let mutable agree: Bool = x.expected >= 0;
+    let mutable i: Int = 7;
+    while i >= 0 {
+        let c0: Int = BH_Q_O0 + symbol;
+        let c1: Int = o1 + symbol;
+        let c2: Int = BH_Q_O2 + bit_and(x.order2 + symbol, mask);
+        let c4: Int = o3 + bit_and(x.order3 + symbol, mask);
+        let mutable c3: Int = BH_Q_MATCH;
+        let mutable set: Int = i;
+        if x.state >= 7 { set += 8; }
+        let mutable expected_bit: Int = 0;
+        if agree {
+            expected_bit = bit_and(shift_right_zeros(x.expected, i), 1);
+            c3 = BH_Q_MATCH + 1 + (x.state * 2 + expected_bit) * 8 + i;
+            set += 16;
+        }
+        let wt: Int = BH_Q_WEIGHTS + set * 8;
+        let s0: Int = stretch[bh_counter_p(q[c0])];
+        let s1: Int = stretch[bh_counter_p(q[c1])];
+        let s2: Int = stretch[bh_counter_p(q[c2])];
+        let s3: Int = stretch[bh_counter_p(q[c3])];
+        let s4: Int = stretch[bh_counter_p(q[c4])];
+        let dot: Int = q[wt] * s0 + q[wt + 1] * s1 + q[wt + 2] * s2 + q[wt + 3] * s3 + q[wt + 4] * s4 + q[wt + 5] * 256;
+        let mutable p: Int = bh_squash(t.points, shift_right_sign(dot, 16));
+        if p < 1 { p = 1; }
+        if p > 4095 { p = 4095; }
+        let bit: Int = bh_bit_at(r, p, data);
+        let err: Int = (shift_left(bit, 12) - p) * BH_LEARN;
+        q[wt] += shift_right_sign(s0 * err, 12);
+        q[wt + 1] += shift_right_sign(s1 * err, 12);
+        q[wt + 2] += shift_right_sign(s2 * err, 12);
+        q[wt + 3] += shift_right_sign(s3 * err, 12);
+        q[wt + 4] += shift_right_sign(s4 * err, 12);
+        q[wt + 5] += shift_right_sign(256 * err, 12);
+        q[c0] = bh_counter_next(q[c0], bit, BH_LIMIT_O0, recip);
+        q[c1] = bh_counter_next(q[c1], bit, BH_LIMIT_O1, recip);
+        q[c2] = bh_counter_next(q[c2], bit, BH_LIMIT_O2, recip);
+        q[c3] = bh_counter_next(q[c3], bit, BH_LIMIT_MATCH, recip);
+        q[c4] = bh_counter_next(q[c4], bit, BH_LIMIT_O2, recip);
+        if agree && bit != expected_bit {
+            agree = false;
+        }
+        symbol = 2 * symbol + bit;
+        i -= 1;
+    }
+    return symbol - 256;
+}
+
+function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [Int], mutable q: [Int], stretch: [Int], points: [Int],
+        recip: [Int], x: BhLitContext, byte: Int, order2_bits: Int) -> Int {
+    let mutable symbol: Int = 1;
+    let mutable agree: Bool = x.expected >= 0;
+    let mutable i: Int = 7;
+    while i >= 0 {
+        let bit: Int = bit_and(shift_right_zeros(byte, i), 1);
+        let s: BhLitSlots = bh_lit_slots(q, stretch, points, x, symbol, i, agree, order2_bits);
+        let _p: Int = bh_put_bit_at(w, out, s.p, bit);
+        let _l: Int = bh_lit_learn(q, stretch, recip, s, bit);
+        if agree && bit != bit_and(shift_right_zeros(x.expected, i), 1) {
+            agree = false;
+        }
+        symbol = 2 * symbol + bit;
+        i -= 1;
+    }
+    return 0;
+}
+
+// What the mixed model would charge for `byte`, in sixteenths of a bit, moving nothing.
+pure function bh_mixed_literal_price(prices: [Int], q: [Int], stretch: [Int], points: [Int],
+        x: BhLitContext, byte: Int, order2_bits: Int) -> Int {
+    let mutable total: Int = 0;
+    let mutable symbol: Int = 1;
+    let mutable agree: Bool = x.expected >= 0;
+    let mutable i: Int = 7;
+    while i >= 0 {
+        let bit: Int = bit_and(shift_right_zeros(byte, i), 1);
+        let s: BhLitSlots = bh_lit_slots(q, stretch, points, x, symbol, i, agree, order2_bits);
+        let mutable p0: Int = 4096 - s.p;
+        if bit == 1 { p0 = s.p; }
+        total += prices[shift_right_zeros(p0, 5)];
+        if agree && bit != bit_and(shift_right_zeros(x.expected, i), 1) {
+            agree = false;
+        }
+        symbol = 2 * symbol + bit;
+        i -= 1;
+    }
+    return total;
+}

@@ -2772,6 +2772,545 @@
   "where": "function zlib_into(mutable out: [Int], data: [Int]) -> Int"
  },
  {
+  "kind": "function",
+  "name": "bh_model_size",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-model-size",
+  "where": "pure function bh_model_size(lc: Int, lp: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_new_model",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-new-model",
+  "where": "pure function bh_new_model(lc: Int, lp: Int) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_after_literal",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-after-literal",
+  "where": "pure function bh_after_literal(state: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_after_match",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-after-match",
+  "where": "pure function bh_after_match(state: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_after_rep",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-after-rep",
+  "where": "pure function bh_after_rep(state: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_after_short_rep",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-after-short-rep",
+  "where": "pure function bh_after_short_rep(state: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_length_state",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-length-state",
+  "where": "pure function bh_length_state(length: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_distance_slot",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-distance-slot",
+  "where": "pure function bh_distance_slot(d: Int) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhConfig",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhconfig",
+  "where": "class BhConfig"
+ },
+ {
+  "kind": "class",
+  "name": "BhTables",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhtables",
+  "where": "class BhTables"
+ },
+ {
+  "kind": "function",
+  "name": "bh_tables",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-tables",
+  "where": "pure function bh_tables() -> BhTables allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_copy_cells",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-copy-cells",
+  "where": "pure function bh_copy_cells(cfg: BhConfig) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhReader",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhreader",
+  "where": "class BhReader"
+ },
+ {
+  "kind": "function",
+  "name": "bh_next",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-next",
+  "where": "function bh_next(mutable r: BhReader, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_bit",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-bit",
+  "where": "function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_direct",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-direct",
+  "where": "function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_tree",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-tree",
+  "where": "function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_reverse_tree",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-reverse-tree",
+  "where": "function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_length",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-length",
+  "where": "function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_distance",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-distance",
+  "where": "function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_copy_block",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-copy-block",
+  "where": "function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[Int], String>"
+ },
+ {
+  "kind": "class",
+  "name": "BhEnc",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhenc",
+  "where": "class BhEnc"
+ },
+ {
+  "kind": "function",
+  "name": "bh_new_enc",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-new-enc",
+  "where": "pure function bh_new_enc() -> BhEnc"
+ },
+ {
+  "kind": "function",
+  "name": "bh_shift_low",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-shift-low",
+  "where": "function bh_shift_low(mutable w: BhEnc, mutable out: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_bit",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-bit",
+  "where": "function bh_put_bit(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], at: Int, bit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_direct",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-direct",
+  "where": "function bh_put_direct(mutable w: BhEnc, mutable out: [Int], value: Int, count: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_tree",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-tree",
+  "where": "function bh_put_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_reverse_tree",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-reverse-tree",
+  "where": "function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_length",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-length",
+  "where": "function bh_put_length(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_distance",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-distance",
+  "where": "function bh_put_distance(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], length_state: Int, d: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_literal_base",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-literal-base",
+  "where": "pure function bh_literal_base(data: [Int], pos: Int, lc: Int, lp: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_literal",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-literal",
+  "where": "function bh_put_literal(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], data: [Int], lc: Int, lp: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_token",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-token",
+  "where": "function bh_put_token(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], mutable q: [Int], data: [Int],"
+ },
+ {
+  "kind": "function",
+  "name": "bh_finish",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-finish",
+  "where": "function bh_finish(mutable w: BhEnc, mutable out: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_price_table",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-price-table",
+  "where": "pure function bh_price_table() -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-price",
+  "where": "pure function bh_price(prices: [Int], prob: Int, bit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_tree_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-tree-price",
+  "where": "pure function bh_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_reverse_tree_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-reverse-tree-price",
+  "where": "pure function bh_reverse_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_length_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-length-price",
+  "where": "pure function bh_length_price(prices: [Int], p: [Int], base: Int, pos_state: Int, value: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_literal_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-literal-price",
+  "where": "pure function bh_literal_price(prices: [Int], p: [Int], data: [Int], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhPrices",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhprices",
+  "where": "class BhPrices"
+ },
+ {
+  "kind": "function",
+  "name": "bh_build_prices",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-build-prices",
+  "where": "pure function bh_build_prices(prices: [Int], p: [Int], pb: Int) -> BhPrices allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_distance_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-distance-price",
+  "where": "pure function bh_distance_price(t: BhPrices, d: Int, length: Int) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhFinder",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhfinder",
+  "where": "class BhFinder"
+ },
+ {
+  "kind": "function",
+  "name": "bh_hash",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-hash",
+  "where": "pure function bh_hash(data: [Int], at: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_new_finder",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-new-finder",
+  "where": "pure function bh_new_finder(count: Int) -> BhFinder allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_enter",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-enter",
+  "where": "function bh_enter(mutable f: BhFinder, data: [Int], to: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_matches",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-matches",
+  "where": "function bh_matches(f: BhFinder, data: [Int], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_match_length",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-match-length",
+  "where": "pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_compress_copy",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-compress-copy",
+  "where": "function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_varint",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-varint",
+  "where": "function bh_put_varint(mutable out: [Int], value: Int) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhStream",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhstream",
+  "where": "class BhStream"
+ },
+ {
+  "kind": "class",
+  "name": "BhCursor",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhcursor",
+  "where": "class BhCursor"
+ },
+ {
+  "kind": "function",
+  "name": "bh_get_varint",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-get-varint",
+  "where": "function bh_get_varint(mutable c: BhCursor, file: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_get_byte",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-get-byte",
+  "where": "function bh_get_byte(mutable c: BhCursor, file: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_assemble",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-assemble",
+  "where": "function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [Int], data: [Int]) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "blackhole_pack",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#blackhole-pack",
+  "where": "function blackhole_pack(data: [Int], mode: Int) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "bh_pack_tuned",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-pack-tuned",
+  "where": "function bh_pack_tuned(data: [Int], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [Int]"
+ },
+ {
+  "kind": "function",
+  "name": "blackhole_unpack",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#blackhole-unpack",
+  "where": "function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], String>"
+ },
+ {
+  "kind": "function",
+  "name": "bh_literal_model_size",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-literal-model-size",
+  "where": "pure function bh_literal_model_size(order2_bits: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_new_literal_model",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-new-literal-model",
+  "where": "pure function bh_new_literal_model(order2_bits: Int) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_counter_p",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-counter-p",
+  "where": "pure function bh_counter_p(v: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_reciprocals",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-reciprocals",
+  "where": "pure function bh_reciprocals() -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_counter_next",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-counter-next",
+  "where": "pure function bh_counter_next(v: Int, bit: Int, limit: Int, recip: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_squash_points",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-squash-points",
+  "where": "pure function bh_squash_points() -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_squash",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-squash",
+  "where": "pure function bh_squash(points: [Int], d: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_stretch_table",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-stretch-table",
+  "where": "pure function bh_stretch_table(points: [Int]) -> [Int] allocates"
+ },
+ {
+  "kind": "class",
+  "name": "BhLitContext",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhlitcontext",
+  "where": "class BhLitContext"
+ },
+ {
+  "kind": "function",
+  "name": "bh_lit_context",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-lit-context",
+  "where": "pure function bh_lit_context(out: [Int], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext"
+ },
+ {
+  "kind": "class",
+  "name": "BhLitSlots",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhlitslots",
+  "where": "class BhLitSlots"
+ },
+ {
+  "kind": "function",
+  "name": "bh_lit_slots",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-lit-slots",
+  "where": "pure function bh_lit_slots(q: [Int], stretch: [Int], points: [Int], x: BhLitContext, symbol: Int,"
+ },
+ {
+  "kind": "function",
+  "name": "bh_lit_learn",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-lit-learn",
+  "where": "function bh_lit_learn(mutable q: [Int], stretch: [Int], recip: [Int], s: BhLitSlots, bit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_bit_at",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-bit-at",
+  "where": "function bh_bit_at(mutable r: BhReader, p1: Int, data: [Int]) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_bit_at",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-bit-at",
+  "where": "function bh_put_bit_at(mutable w: BhEnc, mutable out: [Int], p1: Int, bit: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_get_mixed_literal",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-get-mixed-literal",
+  "where": "function bh_get_mixed_literal(mutable r: BhReader, mutable q: [Int], t: BhTables,"
+ },
+ {
+  "kind": "function",
+  "name": "bh_put_mixed_literal",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-put-mixed-literal",
+  "where": "function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [Int], mutable q: [Int], stretch: [Int], points: [Int],"
+ },
+ {
+  "kind": "function",
+  "name": "bh_mixed_literal_price",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-mixed-literal-price",
+  "where": "pure function bh_mixed_literal_price(prices: [Int], q: [Int], stretch: [Int], points: [Int],"
+ },
+ {
   "kind": "class",
   "name": "Image",
   "text": "lib/png.bx",
