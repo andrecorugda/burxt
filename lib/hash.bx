@@ -401,6 +401,55 @@ pure function crc32(data: [Int]) -> Int {
     return hash_mask_32(bit_xor(crc, 0xFFFFFFFF));
 }
 
+// The eight tables of the slicing-by-8 CRC, flat: table k is at k * 256. Table 0 is `crc32_table`;
+// table k advances table k-1 by one more zero byte.
+pure function crc32_tables8() -> [Int] allocates {
+    let base: [Int] = crc32_table();
+    let mutable t: [Int] = [];
+    for x in base {
+        push(t, x);
+    }
+    let mutable k: Int = 1;
+    while k < 8 {
+        for i in 0..256 {
+            let prev: Int = t[(k - 1) * 256 + i];
+            push(t, bit_xor(shift_right_zeros(prev, 8), base[bit_and(prev, 255)]));
+        }
+        k += 1;
+    }
+    return t;
+}
+
+// **CRC-32 over bytes stored a byte each** (spec/N11-BYTES.md), the same value `crc32` gives. Eight
+// bytes a step, by eight tables: measured 2026-12-27 on a 921,461-byte file, 0.4-0.65 ms against
+// 1.8-2.0 ms a byte at a time. It is written for `[u8]` alone because every element is known to be 0
+// to 255, which is what lets a byte index a table directly; `crc32`'s elements could be anything.
+pure function crc32_u8(data: [u8]) -> Int {
+    let n: Int = len(data);
+    let mutable crc: Int = 0xFFFFFFFF;
+    if n < 256 {
+        for i in 0..n {
+            crc = crc32_byte(crc, data[i]);
+        }
+        return hash_mask_32(bit_xor(crc, 0xFFFFFFFF));
+    }
+    let t: [Int] = crc32_tables8();
+    let mutable i: Int = 0;
+    while i + 8 <= n {
+        let lo: Int = bit_xor(crc, data[i] + shift_left(data[i + 1], 8) + shift_left(data[i + 2], 16)
+                + shift_left(data[i + 3], 24));
+        crc = bit_xor(bit_xor(bit_xor(t[1792 + bit_and(lo, 255)], t[1536 + bit_and(shift_right_zeros(lo, 8), 255)]),
+                    bit_xor(t[1280 + bit_and(shift_right_zeros(lo, 16), 255)], t[1024 + shift_right_zeros(lo, 24)])),
+                bit_xor(bit_xor(t[768 + data[i + 4]], t[512 + data[i + 5]]), bit_xor(t[256 + data[i + 6]], t[data[i + 7]])));
+        i += 8;
+    }
+    while i < n {
+        crc = bit_xor(t[bit_and(bit_xor(crc, data[i]), 255)], shift_right_zeros(crc, 8));
+        i += 1;
+    }
+    return hash_mask_32(bit_xor(crc, 0xFFFFFFFF));
+}
+
 pure function crc32_text(text: String) -> Int {
     let mutable crc: Int = 0xFFFFFFFF;
     let n: Int = len(text);

@@ -16,5 +16,7 @@
 // in `validate_type`, which every declared type passes through. Stage-1 has no such choke point, so
 // it refuses in the PARSER — `parse_type` is the one function that can produce a width, and a flag
 // says whether an extern signature is open. Same rule, same words, one step apart.
-let n: u8 = 5;
+// `u8` alone has a second home since spec/N11-BYTES.md, `[u8]`, and so its own refusal with its own
+// advice: `tests/fail/u8_as_a_let.bx`. This file keeps the general rule for every other width.
+let n: i32 = 5;
 print(n);

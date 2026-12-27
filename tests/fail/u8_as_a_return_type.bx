@@ -1,0 +1,5 @@
+// spec/N11-BYTES.md §3.1: a function answers a value, and `u8` is not one.
+function level() -> u8 {
+    return 1;
+}
+print(level());

@@ -1,0 +1,5 @@
+// spec/N11-BYTES.md §3.1: a parameter is a value; pass an Int, or a `[u8]` of many.
+function brighten(level: u8) -> Int {
+    return 1;
+}
+print(brighten(3));

@@ -539,18 +539,39 @@ the array through it. `break` and `continue` work as they read.
 The thing iterated must be a **name or a field path** (`xs`, `self.items`), never a call — the loop
 reads it once per element, so a call would pay its cost on every pass. Bind it first.
 
-If you need the position, `while` is still there. There is no `for i in 0..n`: a range is a second
-construct with its own questions, and this already says it.
+If you need the position, count over a range: `for i in 0..len(lines)` runs `i` from 0 up to, not
+including, the end.
 
 ```burxt
 let mutable lines: [String] = [];
 let n: Int = push(lines, "widget");
-let mutable i = 0;
-while i < len(lines) {
+for i in 0..len(lines) {
     print(lines[i]);
-    i += 1;
 }
 ```
+
+### Bytes
+
+A file, an image or a network message is bytes, and `[u8]` holds them one byte each, where an
+`[Int]` would spend eight. There is still only one integer type: reading an element gives an `Int`
+from 0 to 255, and anything you store must be one.
+
+```burxt
+let mutable header: [u8] = [66, 75, 72, 76];
+let n: Int = push(header, 1);
+print(header[0] + header[4]);          // 67: each element reads as an Int
+```
+
+A constant that does not fit is refused while compiling; a computed one stops the program when it is
+stored, and never wraps:
+
+```
+burxt runtime error: a [u8] element holds 0 to 255, and this value is 300 — take `bit_and(v, 255)` if the low byte is what you mean.
+```
+
+`u8` appears nowhere else: not as a variable, a field or a parameter, because a value is always an
+`Int`. `[u8]` and `[Int]` do not convert by themselves, since that is a loop over every element;
+`array_u8_from_ints` and `array_ints_from_u8` in `std/array.bx` are those loops, by name.
 
 ### Strings
 

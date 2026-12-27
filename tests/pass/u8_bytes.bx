@@ -1,0 +1,42 @@
+// spec/N11-BYTES.md: `[u8]` stores each value in one byte, and reads it back as an Int, 0 to 255.
+// A byte at or above 128 must read back positive (zero-extended, never sign-extended); 0 and 255,
+// the two edges, store and read back exactly; growth by `push` copies bytes, not eight-byte cells.
+
+class Packet {
+    tag: Int,
+    body: [u8],
+}
+
+function sum(bytes: [u8]) -> Int {
+    let mutable total: Int = 0;
+    for b in bytes {
+        total = total + b;
+    }
+    return total;
+}
+
+let mutable bytes: [u8] = [0, 1, 128, 255];
+print(len(bytes));
+print(bytes[2]);
+print(bytes[3]);
+let high: Int = 200;
+bytes[0] = high;
+print(sum(bytes));
+let mutable i: Int = 0;
+while i < 100000 {
+    push(bytes, remainder(i, 256));
+    i = i + 1;
+}
+print(len(bytes));
+print(sum(bytes));
+truncate(bytes, 2);
+print(len(bytes));
+let packet: Packet = Packet { tag: 7, body: bytes };
+print(packet.body[0] + packet.body[1] + packet.tag);
+let edges: [u8] = [];
+let mutable copy: [u8] = edges;
+let top: Int = 255;
+let bottom: Int = 0;
+push(copy, top);
+push(copy, bottom);
+print(copy[0] - copy[1]);

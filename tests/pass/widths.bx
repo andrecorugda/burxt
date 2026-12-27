@@ -10,6 +10,8 @@
 //
 // **They exist ONLY in an `external function` signature.** A `let`, a parameter, a class field, an
 // array element and a return type all refuse one — see `tests/fail/width_outside_the_c_boundary.bx`.
+// One exception since spec/N11-BYTES.md: `[u8]`, a growable array that STORES a byte each and reads
+// back an Int — still not a second integer type, because no value is ever a `u8`.
 // Inside Burxt every value stays an `Int`; the narrowing happens AT THE CALL and is checked there.
 // So a width is a statement about C's memory, never a second integer type with its own overflow
 // rules, which is the thing that would quietly undo the language's arithmetic guarantees.

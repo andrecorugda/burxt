@@ -359,3 +359,11 @@ On comet's 921,461-byte page module:
 
 Fast mode, LZMA's own coding model, is now smaller than xz -9e; dense is 3.4% smaller. Packing
 takes 3.0 s (fast) and 3.8 s (dense).
+
+## 17. Decode speed: the miss of §15, closed by `[u8]` (2026-12-27)
+
+§15's remaining gap was the representation: every output byte was an 8-byte `Int`. Black Hole now
+takes and answers `[u8]` (spec/N11-BYTES.md), checks its CRC eight bytes a step, and makes the
+output's room once. Fast mode decodes comet's page in **12.7-13.3 ms against xz's 9.0** (it was 23;
+1.41-1.47× xz, inside N11's 1.5× gate); dense in 44 ms (was 62). The format did not change, and every
+`.bh` written before still opens. The measurements are N11 §9's.

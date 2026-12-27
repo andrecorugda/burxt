@@ -4941,6 +4941,12 @@ impl TypeChecker {
             // for all five positions. That is not tidiness — stage-1 refuses a width in the PARSER,
             // where there is no way to know whether the type being read is an element, so a
             // specialised message here would be a message the two compilers could not both produce.
+            Type::Width { .. } if is_byte(ty) => Err(
+                "`u8` is a storage width: it exists only as an array element (`[u8]`) or at the \
+                 C boundary. Use Int for the value, and `[u8]` to store many of them in a byte \
+                 each."
+                    .to_string(),
+            ),
             Type::Width { .. } => Err(format!(
                 "`{}` only exists at the C boundary (external function signatures) — \
                  use Int in Burxt code; values convert at the call.",
@@ -4968,6 +4974,8 @@ impl TypeChecker {
                     "CInt only exists at the C boundary — use Int for elements"
                         .to_string(),
                 ),
+                // spec/N11-BYTES.md: the one place a width is a Burxt type.
+                t if is_byte(t) => Ok(()),
                 other => self.validate_type(&other.clone()),
             },
             Type::Array { elem, .. } => match elem.as_ref() {
@@ -6553,13 +6561,14 @@ impl TypeChecker {
                     ));
                 }
                 let index = self.check_index(&format!("{}", declared), len, index)?;
-                let typed = self.check_expr(value, Some(&elem))?;
+                let typed = self.check_expr(value, Some(&element_value(&elem)))?;
                 if !self.storable(&typed.ty, &elem) {
                     return Err(format!(
                         "cannot assign {} {} to `{}[...]`, which holds {}",
                         typed.ty.article(), typed.ty, name, elem
                     ));
                 }
+                self.byte_constant_fits(&typed, &elem)?;
                 // B21, reached through an index: `names[0] = "a" + "b"`.
                 if self.expr_allocates(&typed) {
                     self.record_param_growth(name);          // B25, same reason as the field arm
@@ -6744,7 +6753,7 @@ impl TypeChecker {
                 // The element is a copy, and immutable: value semantics is not negotiable
                 // for a convenience, and nothing may be written back through it.
                 let saved = self.env.clone();
-                self.env.insert(name.clone(), (elem.clone(), false));
+                self.env.insert(name.clone(), (element_value(&elem), false));
                 // B27, the loop half. A copy of an element is not a copy of the STORAGE it
                 // points at: `for n in made { h.tag = n; }` over an array built inside the
                 // region handed `h` the region's bytes, because the loop binding carried no
@@ -6766,7 +6775,7 @@ impl TypeChecker {
                 }
                 Ok(TypedStmtKind::For {
                     name: name.clone(),
-                    elem,
+                    elem: element_value(&elem),
                     iterable,
                     body: body?,
                 })
@@ -7615,15 +7624,16 @@ impl TypeChecker {
                             ));
                         }
                     }
-                    let value = self.check_expr(&arguments[1], Some(&elem))?;
+                    let value = self.check_expr(&arguments[1], Some(&element_value(&elem)))?;
                     if !self.storable(&value.ty, &elem) {
                         return Err(format!(
                             "push(...) appends {} to a {}, but the value has type {}",
-                            elem,
+                            element_value(&elem),
                             place.ty,
                             value.ty
                         ));
                     }
+                    self.byte_constant_fits(&value, &elem)?;
                     return Ok(TypedExpr {
                         ty: Type::Int,
                         kind: TypedExprKind::Push {
@@ -8195,8 +8205,14 @@ impl TypeChecker {
                             "c_bytes_at(...) copies C's bytes into a Burxt array",
                         ));
                     }
+                    // spec/N11-BYTES.md §4: the bytes come back as the array the caller asked
+                    // for — a `[u8]` where one is expected, a byte each, and `[Int]` otherwise.
+                    let answers = match expected {
+                        Some(Type::Slice(e)) if is_byte(e) => Type::Slice(e.clone()),
+                        _ => Type::Slice(Box::new(Type::Int)),
+                    };
                     return Ok(TypedExpr {
-                        ty: Type::Slice(Box::new(Type::Int)),
+                        ty: answers,
                         kind: TypedExprKind::CBytesAt {
                             pointer: Box::new(pointer),
                             count: Box::new(count),
@@ -8241,10 +8257,11 @@ impl TypeChecker {
                     }
                     let wanted = Type::Slice(Box::new(Type::Int));
                     let bytes = self.check_expr(&arguments[1], Some(&wanted))?;
-                    if bytes.ty != wanted {
+                    let is_bytes = matches!(&bytes.ty, Type::Slice(e) if is_byte(e));
+                    if bytes.ty != wanted && !is_bytes {
                         return Err(format!(
-                            "c_bytes_to(p, bytes) writes an array of bytes — the [Int] that \
-                             `c_bytes_at` answers and `to_bytes` builds — but this has type {}",
+                            "c_bytes_to(p, bytes) writes an array of bytes — a [u8], or the [Int] \
+                             that `to_bytes` builds — but this has type {}",
                             bytes.ty
                         ));
                     }
@@ -9366,14 +9383,15 @@ impl TypeChecker {
                     let elem_ty = elem_ty.as_ref().clone();
                     let mut typed = Vec::new();
                     for (i, e) in elems.iter().enumerate() {
-                        let t = self.check_expr(e, Some(&elem_ty))?;
+                        let t = self.check_expr(e, Some(&element_value(&elem_ty)))?;
                         if !self.storable(&t.ty, &elem_ty) {
                             return Err(format!(
                                 "in this growable array, element {} must be {}, but it \
                                  has type {}",
-                                i, elem_ty, t.ty
+                                i, element_value(&elem_ty), t.ty
                             ));
                         }
+                        self.byte_constant_fits(&t, &elem_ty)?;
                         typed.push(t);
                     }
                     return Ok(TypedExpr {
@@ -9437,7 +9455,7 @@ impl TypeChecker {
                         ));
                     }
                     return Ok(TypedExpr {
-                        ty: elem.as_ref().clone(),
+                        ty: element_value(elem.as_ref()),
                         kind: TypedExprKind::SliceIndex {
                             base: Box::new(typed_base),
                             index: Box::new(idx),
@@ -10031,6 +10049,10 @@ impl TypeChecker {
         if have == want {
             return true;
         }
+        // spec/N11-BYTES.md: an Int goes into a `[u8]` element, checked when it is stored.
+        if *have == Type::Int && is_byte(want) {
+            return true;
+        }
         matches!(
             (have, want),
             (
@@ -10038,6 +10060,25 @@ impl TypeChecker {
                 Type::Decimal { scale: b, rounding: Some(_) },
             ) if a == b
         )
+    }
+
+    /// spec/N11-BYTES.md §3.3: a CONSTANT that cannot fit a `[u8]` element is refused here, so the
+    /// runtime check is left only for values the compiler cannot know.
+    fn byte_constant_fits(&self, value: &TypedExpr, elem: &Type) -> Result<(), String> {
+        if !is_byte(elem) {
+            return Ok(());
+        }
+        let constant = match &value.kind {
+            TypedExprKind::IntLit(n) => Some(*n),
+            _ => None,
+        };
+        match constant {
+            Some(n) if !(0..=255).contains(&n) => Err(format!(
+                "{} does not fit a `[u8]` element, which holds 0 to 255.",
+                n
+            )),
+            _ => Ok(()),
+        }
     }
 
     fn matching_decimal(
@@ -10476,6 +10517,15 @@ fn unify(
     tuples: &Tuples,
 ) -> Result<(), String> {
     match (declared, actual) {
+        // spec/N11-BYTES.md §7.1: `T` cannot stand for `u8`, because inside the generic a `T` is a
+        // value, and `u8` is never a value. Asked before the consistency check below, so the
+        // reason given is this one and not a mismatch with the Int beside it.
+        (Type::Param(name), concrete) if is_byte(concrete) => Err(format!(
+            "a `[u8]` cannot be passed where a generic `[{}]` is expected yet — inside the \
+             function a `{}` is a value, and `u8` exists only as storage. Write the loop over the \
+             bytes, or convert with `array_ints_from_u8` first.",
+            name, name
+        )),
         (Type::Param(name), concrete) => {
             if let Some(already) = map.get(name) {
                 if already != concrete {
@@ -11453,5 +11503,19 @@ impl TypeChecker {
         let binds: Vec<(String, Option<usize>, bool)> =
             params.iter().map(|p| (p.clone(), None, false)).collect();
         pass.block(body, may_release, &binds)
+    }
+}
+
+/// `u8`, the one width an array may hold (spec/N11-BYTES.md).
+pub fn is_byte(t: &Type) -> bool {
+    matches!(t, Type::Width { bits: 8, signed: false })
+}
+
+/// What reading an element gives: an `Int` for a `[u8]`, the element type otherwise.
+pub fn element_value(elem: &Type) -> Type {
+    if is_byte(elem) {
+        Type::Int
+    } else {
+        elem.clone()
     }
 }

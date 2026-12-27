@@ -241,7 +241,14 @@ function (mutable self: Unit) parse_type(src: String) -> Int {
         //
         // The node is still built after complaining, so the rest of the declaration is checked
         // normally and the reader gets every problem in the file rather than only the first.
-        if self.in_extern_signature == 0 {
+        if self.in_extern_signature == 0 && bits == 8 && signed == 0 {
+            // `u8` has a second home, `[u8]`, which the `[` arm below reads without coming here —
+            // so reaching this line means some other position, and the advice names both homes.
+            let complained: Int = self.complain_at(src, here,
+                        "`u8` is a storage width: it exists only as an array element (`[u8]`) or at "
+                        + "the C boundary. Use Int for the value, and `[u8]` to store many of them in a "
+                    + "byte each.");
+        } else if self.in_extern_signature == 0 {
             let mutable spelled: String = "u" + to_string(bits);
             if signed == 1 {
                 spelled = "i" + to_string(bits);
@@ -320,6 +327,16 @@ function (mutable self: Unit) parse_type(src: String) -> Int {
     }
     if k == 33 {                                     // '[' — slice or fixed array
         let n: Int = self.advance();
+        // `[u8]`, spec/N11-BYTES.md: the one place outside an extern signature a width may be
+        // written. Read here, by its exact shape, rather than by opening the width window: `[u8; 4]`
+        // must still be refused, and the window cannot know a `;` is coming.
+        if self.kind_at(0) == 150 && self.kind_at(1) == 34 {
+            let width_at: Int = self.position;
+            let w: Int = self.advance();
+            let byte: Int = self.add(52, 8, 0, 0, 0, width_at);
+            let closed: Int = self.advance();
+            return self.add(47, byte, 0, 0, 0, here);
+        }
         let elem: Int = self.parse_type(src);
         if elem < 0 { return -1; }
         if self.at(21) {                             // ';' — a fixed length follows
@@ -661,8 +678,8 @@ function (mutable self: Unit) check_builtin_args(src: String, at: Int, called: S
     if called == "c_bytes_to" {
         if !is_unknown(second) && second.kind != 47 {
             let objected: Int = self.complain_at(src, at,
-                        "`c_bytes_to(p, bytes)` writes an array of bytes — the [Int] that `c_bytes_at` "
-                    + "answers — but this is " + self.show_type(src, second));
+                        "`c_bytes_to(p, bytes)` writes an array of bytes — a [u8], or the [Int] that "
+                    + "`to_bytes` builds — but this is " + self.show_type(src, second));
         }
     }
     if called == "c_bytes_at" {
@@ -905,7 +922,14 @@ function (mutable self: Unit) check_builtin_args(src: String, at: Int, called: S
             }
         }
         if called == "push" && !is_unknown(first) {
-            let want: Type = self.declared_type(src, first.scale);
+            let stored: Type = self.declared_type(src, first.scale);
+            let want: Type = element_value(stored);
+            if is_width(stored) && self.is_written_int(second_node) {
+                let shown: Int = self.written_int(second_node);
+                if shown < 0 || shown > 255 {
+                    let complained: Int = self.complain_at(src, at, byte_does_not_fit(shown));
+                }
+            }
             // `fits`, not `same_type` — an element is a DECLARED position, so a rounding contract
             // may be added to a value that has none, exactly as at a `let` or a field. This said
             // `same_type` until v0.0.194, which made `push` the one place in either compiler where
@@ -992,7 +1016,7 @@ function (mutable self: Unit) builtin_type(src: String, name: Token, at: Int, ar
             let mutable want: Type = unknown_type();
             if i == 1 && called_is_push && (first.kind == 47 || first.kind == 48) {
                 let written: Type = self.declared_type(src, first.scale);
-                want = self.resolve_deep(src, written, self.children[list.a + i]);
+                want = element_value(self.resolve_deep(src, written, self.children[list.a + i]));
             }
             let t: Type = self.type_of(src, self.children[list.a + i], want);
             if i == 0 {

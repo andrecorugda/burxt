@@ -1,0 +1,6 @@
+// spec/N11-BYTES.md §3.6: `[u8]` and `[Int]` are different types; the conversion is a loop, by name.
+function count(xs: [Int]) -> Int {
+    return len(xs);
+}
+let bytes: [u8] = [1, 2];
+print(count(bytes));

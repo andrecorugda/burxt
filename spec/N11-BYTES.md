@@ -1,6 +1,6 @@
 # N11 — `[u8]`: an array that stores bytes as bytes
 
-> Status: **designed 2026-12-27, awaiting Andre's approval.** Raised by Black Hole (N10 §15): its
+> Status: **designed and approved by Andre 2026-12-27; DONE in both compilers the same day (§9).** Raised by Black Hole (N10 §15): its
 > fast mode decodes comet's page in 23 ms where xz takes 10, and what is left of the gap is the
 > representation — every output byte is a 64-bit `Int`, so the decoder writes 8 MB to produce 1 MB.
 
@@ -117,3 +117,39 @@ the same kind of refusal as overflow: a value that does not fit is never silentl
 The order of work inside each compiler, the exact LLVM for a checked byte store, and how stage 1
 threads the element width through code that today assumes one 8-byte cell per element (that is
 where most of the work is: `emit.bx` indexes every slice as `getelementptr i64`).
+
+## 9. As built (2026-12-27)
+
+**Both compilers.** Stage 0: `Type::Width { 8, unsigned }` is legal as a slice element only; a
+read zero-extends, every store (`xs[i] = v`, `push`, a literal) goes through
+`burxt.checked.byte`, one unsigned compare. Stage 1: the parser reads `[u8]` by its exact shape,
+so `[u8; 4]` and every other position keep the refusal; the runtime's array header now counts an
+element in BYTES (8 per cell, 1 for `[u8]`), which is the one change every array helper needed.
+Messages are the same text in both, except where stage 1's argument-mismatch wording already
+differed from stage 0's for every type.
+
+**`c_bytes_at` and `c_bytes_to`** take `[u8]` by the expected type and by the argument, and are one
+`memcpy` each. No second name was needed (§4's fallback).
+
+**Black Hole** takes and answers `[u8]`; `crc32_u8` is new in `std/hash.bx`, slicing-by-8 because a
+`[u8]` element is guaranteed to index a 256-entry table (0.43-0.65 ms on a megabyte against
+1.8-2.0 ms a byte at a time); `std/array.bx` gains `array_u8_from_ints` and `array_ints_from_u8`.
+The decoder makes the output's room once, from the declared size (0.8 ms of the remainder).
+
+**The gate, measured on comet's 921,461-byte page module, this machine, in-process:**
+
+| | decode | vs xz |
+|---|---|---|
+| xz -9e (`lzma.decompress`) | 9.0 ms | 1.0× |
+| Black Hole fast, `[Int]` (1.9.1) | 23 ms | 2.5× |
+| Black Hole fast, `[u8]` | 15.0 ms | 1.66× |
+| + slicing-by-8 CRC and one allocation | **12.7-13.3 ms** | **1.41-1.47×** |
+| Black Hole dense, `[u8]` | 44 ms (was 62) | |
+
+Under the 1.5× gate. The `.bh` files are byte-identical before and after: the format did not change.
+In WebAssembly under node the decoder is 56,537 bytes and decodes the page in 28-38 ms (was 33-42).
+A Black Hole built by stage 1 writes the same file and decodes it correctly; it is slower, as all
+stage-1 output is.
+
+**What `[u8]` costs a reader:** nothing new to learn about integers. A byte reads as an `Int`;
+storing one that does not fit stops the program with the advice to take `bit_and(v, 255)`.

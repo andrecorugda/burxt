@@ -864,3 +864,30 @@ pure function array_split_at<T>(xs: [T], at: Int) -> ([T], [T]) {
 // Written down here rather than left as an absence, because the next person to reach for `chunks`
 // would otherwise spend an afternoon rediscovering it. Index the original array — the loop that
 // does it is the loop `chunks` would have run for you.
+
+// ============================================================================
+// BYTES: `[u8]` and `[Int]` (spec/N11-BYTES.md)
+// ============================================================================
+//
+// A `[u8]` stores each value in a byte and an `[Int]` in eight, and neither turns into the other
+// by itself: the conversion is a loop over every element, and Burxt does not hide loops. These are
+// the two loops, by name.
+
+// **Each value, stored a byte each.** A value outside 0 to 255 stops the program, as any store into
+// a `[u8]` does; take `bit_and(x, 255)` first if the low byte is what you mean.
+pure function array_u8_from_ints(xs: [Int]) -> [u8] allocates {
+    let mutable bytes: [u8] = [];
+    for x in xs {
+        push(bytes, x);
+    }
+    return bytes;
+}
+
+// **Each byte, as an Int**, 0 to 255.
+pure function array_ints_from_u8(bytes: [u8]) -> [Int] allocates {
+    let mutable xs: [Int] = [];
+    for b in bytes {
+        push(xs, b);
+    }
+    return xs;
+}

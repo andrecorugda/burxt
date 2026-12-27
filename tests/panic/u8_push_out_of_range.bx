@@ -1,0 +1,5 @@
+// spec/N11-BYTES.md §3.3: a computed value that does not fit stops the program; it is never cut down.
+let mutable bytes: [u8] = [];
+let value: Int = 100 * 3;
+push(bytes, value);
+print(len(bytes));

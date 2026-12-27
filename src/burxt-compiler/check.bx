@@ -35,6 +35,93 @@ function is_width(t: Type) -> Bool {
     return t.kind == 52;
 }
 
+// spec/N11-BYTES.md: a `[u8]` element is STORED as a byte and READ as an Int, so what an element
+// gives back is an Int. Every other element type reads back as itself. Stage-0's `element_value`.
+function element_value(t: Type) -> Type {
+    if is_width(t) {
+        return simple_type(40);
+    }
+    return t;
+}
+
+// Is this a `[u8]`?
+function (mutable self: Unit) holds_bytes(src: String, t: Type) -> Bool {
+    return t.kind == 47 && is_width(self.declared_type(src, t.scale));
+}
+
+// The `[u8]` rules live in helpers rather than inline, for the reason `builtin_type` records:
+// `type_of` and the statement checker are the recursion, and in stage-1's own output every local
+// and every struct temporary in a function is a stack slot in EVERY frame. Written inline, these
+// few lines were enough to run stage-2 out of its 8 MB stack compiling stage-1. A helper is on the
+// stack only while it runs.
+
+// What reading an element of this array gives.
+function (mutable self: Unit) element_read_type(src: String, holder: Type) -> Type {
+    return element_value(self.declared_type(src, holder.scale));
+}
+
+// A `[u8]` literal: each element is an Int, and a written-down one must fit a byte.
+function (mutable self: Unit) check_byte_literal(src: String, n: Node) -> Int {
+    let mutable i: Int = 0;
+    while i < n.b {
+        let child: Int = self.children[n.a + i];
+        let got: Type = self.type_of(src, child, simple_type(40));
+        if !is_unknown(got) && !self.fits(src, got, simple_type(40)) {
+            let complained: Int = self.complain_at(src, n.token,
+                        "element " + to_string(i + 1) + " should be Int, but it is " + self.show_type(src, got));
+        }
+        if self.is_written_int(child) {
+            let shown: Int = self.written_int(child);
+            if shown < 0 || shown > 255 {
+                let refused: Int = self.complain_at(src, n.token, byte_does_not_fit(shown));
+            }
+        }
+        i += 1;
+    }
+    return 0;
+}
+
+// `bytes[i] = 300`: refused when the holder is a `[u8]`.
+function (mutable self: Unit) check_byte_store(src: String, n: Node) -> Int {
+    let target: Node = self.nodes[n.a];
+    if !self.holds_bytes(src, self.type_at(target.a)) {
+        return 0;
+    }
+    let shown: Int = self.written_int(n.b);
+    if shown < 0 || shown > 255 {
+        let refused: Int = self.complain_at(src, n.token, byte_does_not_fit(shown));
+    }
+    return 0;
+}
+
+// Does this `c_bytes_at` call answer a `[u8]`? Only where one is expected (spec/N11-BYTES.md §4).
+function (mutable self: Unit) c_bytes_at_answers_bytes(src: String, called: Token, expected: Type) -> Bool {
+    return span_equal(src, called.start, called.length, "c_bytes_at") && self.holds_bytes(src, expected);
+}
+
+// A `[u8]` passed where a generic `[T]` is expected: refused with its own reason (§7.1). Answers
+// whether it complained, so the caller gives the general message only when this did not.
+function (mutable self: Unit) refused_bytes_as_generic(src: String, at: Int, declared: Type, actual: Type) -> Bool {
+    if declared.kind != 47 || !self.holds_bytes(src, actual) {
+        return false;
+    }
+    let named: Type = self.declared_type(src, declared.scale);
+    if named.kind != 50 {
+        return false;
+    }
+    let spelled: String = substring(src, named.name_start, named.name_length);
+    let complained: Int = self.complain_at(src, at,
+                "a `[u8]` cannot be passed where a generic `[" + spelled + "]` is expected yet — inside "
+                + "the function a `" + spelled + "` is a value, and `u8` exists only as storage. Write the "
+            + "loop over the bytes, or convert with `array_ints_from_u8` first.");
+    return true;
+}
+
+// The words for a constant that cannot be stored in a `[u8]`, the same as stage-0's.
+function byte_does_not_fit(value: Int) -> String {
+    return to_string(value) + " does not fit a `[u8]` element, which holds 0 to 255.";
+}
+
 // C's widths as Burxt sees them at the boundary. See N1-BOUNDARY-EXACTNESS: the
 // exactness rule lives in `as scaled`, and the widths themselves are C's business.
 //
@@ -339,7 +426,7 @@ function (mutable self: Unit) bind_type_arguments(src: String, generic: Int, arg
             let actual: Type = self.type_of(src, self.children[given.a + i], unknown_type());
             if !is_unknown(actual) {
                 let matched: Bool = self.unify(src, declared, actual);
-                if !matched {
+                if !matched && !self.refused_bytes_as_generic(src, at, declared, actual) {
                     let complained: Int = self.complain_at(src, at,
                                 "argument " + to_string(i + 1) + " does not fit "
                                 + self.show_type(src, declared) + ": it is "
@@ -671,6 +758,10 @@ function (self: Unit) resolve_shallow(src: String, t: Type) -> Type {
 // as it goes. The whole of stage-1's inference: structural, one direction, no backtracking —
 // the same shape stage-0 uses, so the two agree by construction rather than by coincidence.
 function (mutable self: Unit) unify(src: String, declared: Type, actual: Type) -> Bool {
+    // spec/N11-BYTES.md §7.1: `T` cannot stand for `u8`, which is never a value.
+    if declared.kind == 50 && is_width(actual) {
+        return false;
+    }
     if declared.kind == 50 {
         let already: Type = self.resolve_shallow(src, declared);
         if already.kind != 50 {
@@ -3234,6 +3325,10 @@ function (mutable self: Unit) type_of_inner(src: String, node: Int, expected: Ty
                         + "the literal has " + to_string(n.b) + ": a fixed array's length is "
                     + "part of its type");
         }
+        if is_width(want) {
+            let bytes: Int = self.check_byte_literal(src, n);
+            return expected;
+        }
         let mutable i: Int = 0;
         while i < n.b {
             let got: Type = self.type_of(src, self.children[n.a + i], want);
@@ -3319,7 +3414,7 @@ function (mutable self: Unit) type_of_inner(src: String, node: Int, expected: Ty
                 }
             }
         }
-        return self.declared_type(src, holder.scale);
+        return self.element_read_type(src, holder);
     }
 
     // Kind 21: the value being returned, which is what an elided `[>= $0.00]` on a return type
@@ -3814,6 +3909,11 @@ function (mutable self: Unit) type_of_inner(src: String, node: Int, expected: Ty
             // A builtin, or a name nobody declared. The compiler knows the builtins,
             // so the checker knows them too rather than staying silent about calls.
             let builtin: Type = self.builtin_type(src, t, n.token, n.a);
+            // spec/N11-BYTES.md §4: `c_bytes_at` answers the array the caller asked for — a
+            // `[u8]` where one is expected. Decided here because only this site sees `expected`.
+            if builtin.kind == 47 && expected.kind == 47 && self.c_bytes_at_answers_bytes(src, t, expected) {
+                return expected;
+            }
             if is_unknown(builtin) {
                 // B48. NAMES the function, because stage-0 does and the two must say the same
                 // thing. This divergence runs the other way from every other text row this week:
@@ -4271,7 +4371,7 @@ function (mutable self: Unit) check_stmt_node(src: String, stmt: Int, return_typ
                     + "function — Burxt does not shadow");
         }
         // The element is a COPY, and immutable: nothing may be written back through it.
-        let element: Type = self.declared_type(src, holder.scale);
+        let element: Type = self.element_read_type(src, holder);
         let base: Int = len(self.bindings);
         self.depth += 1;
         push(self.bindings, Binding { start: name.start, length: name.length, bound_type: element,
@@ -4392,6 +4492,11 @@ function (mutable self: Unit) check_stmt_node(src: String, stmt: Int, return_typ
         if !is_unknown(got) && !is_unknown(want) && !self.fits(src, got, want) {
             let complained: Int = self.complain_at(src, n.token,
                     "cannot assign " + self.show_type(src, got) + " to " + self.show_type(src, want));
+        }
+        // spec/N11-BYTES.md §3.3: `bytes[i] = 300` is refused now; a computed value is checked when
+        // it runs. The element reads as Int, so it is the HOLDER that says this is a byte.
+        if target.kind == 12 && self.is_written_int(n.b) {
+            let stored: Int = self.check_byte_store(src, n);
         }
         // B44. Assigning a WHOLE fixed array — `kept = h.xs` — is deferred in stage-0 and was
         // accepted here, so the two compilers disagreed about whether the program exists. Region-

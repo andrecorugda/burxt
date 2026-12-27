@@ -7519,13 +7519,15 @@ fn black_hole_gives_back_every_byte_and_dense_beats_xz() {
     let program = r#"use "{LIB}/blackhole.bx";
 use "{LIB}/files.bx";
 use "{LIB}/string.bx";
+use "{LIB}/array.bx";
 use "./corpus.bx";
 
 function both(name: String, data: [Int]) -> Int touches files {
     let mutable good: Int = 0;
     let mut_modes: [Int] = [0, 1];
+    let bytes: [u8] = array_u8_from_ints(data);
     for mode in mut_modes {
-        let packed: [Int] = blackhole_pack(data, mode);
+        let packed: [u8] = blackhole_pack(bytes, mode);
         match blackhole_unpack(packed, 1024 * 1024 * 1024) {
             Error(why) => { print(name + " mode " + to_string(mode) + " refused: " + why); }
             Ok(back) => {
@@ -7537,7 +7539,7 @@ function both(name: String, data: [Int]) -> Int touches files {
         }
         let mutable suffix: String = ".fast";
         if mode == 1 { suffix = ".dense"; }
-        let w: Int = write_bytes(name + suffix, packed);
+        let w: Int = write_bytes(name + suffix, array_ints_from_u8(packed));
     }
     let r: Int = write_bytes(name + ".raw", data);
     return good;
@@ -7619,18 +7621,19 @@ print("round-trip " + to_string(good) + " of " + to_string(2 * files));
 #[test]
 fn black_hole_refuses_a_hostile_file_by_name() {
     let program = r#"use "{LIB}/blackhole.bx";
+use "{LIB}/array.bx";
 use "./corpus.bx";
 
-function say(file: [Int], limit: Int) -> String {
+function say(file: [u8], limit: Int) -> String {
     match blackhole_unpack(file, limit) {
         Error(why) => { return why; }
         Ok(back) => { return "ACCEPTED " + to_string(len(back)); }
     }
 }
 
-let data: [Int] = corpus_input("words");
-let packed: [Int] = blackhole_pack(data, 1);
-let mutable lie: [Int] = [];
+let data: [u8] = array_u8_from_ints(corpus_input("words"));
+let packed: [u8] = blackhole_pack(data, 1);
+let mutable lie: [u8] = [];
 for b in packed { push(lie, b); }
 lie[0] = 80;
 print(say(lie, 1000000000));
@@ -7642,13 +7645,13 @@ lie[5] = 7;
 print(say(lie, 1000000000));
 lie[5] = 1;
 print(say(packed, 1000));
-let cut: [Int] = [66, 75, 72, 76, 1, 1, 200, 200, 200, 200];
+let cut: [u8] = [66, 75, 72, 76, 1, 1, 200, 200, 200, 200];
 print(say(cut, 1000000000));
 // One stored node that reads stream 1 when only stream 0 exists: a forward reference.
-let forward: [Int] = [66, 75, 72, 76, 1, 0, 3, 6, 1, 0, 0, 1, 1, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+let forward: [u8] = [66, 75, 72, 76, 1, 0, 3, 6, 1, 0, 0, 1, 1, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
 print(say(forward, 1000000000));
 // The header declares less memory than the recipe needs.
-let stingy: [Int] = [66, 75, 72, 76, 1, 0, 3, 2, 1, 0, 0, 1, 0, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+let stingy: [u8] = [66, 75, 72, 76, 1, 0, 3, 2, 1, 0, 0, 1, 0, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
 print(say(stingy, 1000000000));
 print(say(packed, 1000000000));
 
@@ -7662,11 +7665,11 @@ for name in sources {
     let original: [Int] = corpus_input(name);
     let mut_modes: [Int] = [0, 1];
     for mode in mut_modes {
-        let good: [Int] = blackhole_pack(original, mode);
+        let good: [u8] = blackhole_pack(array_u8_from_ints(original), mode);
         let mutable k: Int = 0;
         while k < 375 {
             seed = corpus_next(seed);
-            let mutable m: [Int] = [];
+            let mutable m: [u8] = [];
             for b in good { push(m, b); }
             let how: Int = remainder(seed, 3);
             seed = corpus_next(seed);
@@ -7735,7 +7738,7 @@ external function bh_input_size() -> Int touches input;
 external function bh_output() -> CPointer touches input;
 external function bh_refused(why: String) -> Int touches input;
 function bh_open(memory_limit: Int) -> Int touches input {{
-    let file: [Int] = c_bytes_at(bh_input(), bh_input_size());
+    let file: [u8] = c_bytes_at(bh_input(), bh_input_size());
     match blackhole_unpack(file, memory_limit) {{
         Error(why) => {{ let _r: Int = bh_refused(why); return 1; }}
         Ok(bytes) => {{ let _w: Int = c_bytes_to(bh_output(), bytes); return 0; }}
@@ -7818,6 +7821,7 @@ fn a_runtime_message_is_one_constant_however_many_functions_raise_it() {
 fn crc32_with_its_table_agrees_with_the_bit_at_a_time_definition() {
     let program = r#"use "{LIB}/hash.bx";
 use "{LIB}/files.bx";
+use "{LIB}/array.bx";
 use "./corpus.bx";
 
 let data: [Int] = corpus_input("random");
@@ -7831,10 +7835,12 @@ while n < 600 {
     for b in piece { slow = crc32_byte(slow, b); }
     slow = bit_and(bit_xor(slow, 0xFFFFFFFF), 0xFFFFFFFF);
     if crc32(piece) != slow { disagree += 1; print("length " + to_string(n) + " disagrees"); }
+    if crc32_u8(array_u8_from_ints(piece)) != slow { disagree += 1; print("length " + to_string(n) + " disagrees, crc32_u8"); }
     n += 1;
 }
 print("disagreements " + to_string(disagree));
 print("whole " + to_string(len(data)) + " " + to_string(crc32(data)));
+print("whole_u8 " + to_string(crc32_u8(array_u8_from_ints(data))));
 let w: Int = write_bytes("random.raw", data);
 "#;
     let (said, complaint, ok, scratch) = run_with_deflate_corpus("crc-table", program);
@@ -7857,6 +7863,8 @@ let w: Int = write_bytes("random.raw", data);
     }
     let zlib = child.wait_with_output().expect("python3");
     assert_eq!(String::from_utf8_lossy(&zlib.stdout).trim(), parts[2], "zlib's CRC-32 of the same bytes");
+    let by8 = said.lines().find(|l| l.starts_with("whole_u8 ")).expect("a crc32_u8 line").to_string();
+    assert_eq!(by8.split_whitespace().nth(1), Some(parts[2]), "crc32_u8 (slicing-by-8) and crc32 on the same bytes");
 }
 
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**

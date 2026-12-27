@@ -1,0 +1,6 @@
+// spec/N11-BYTES.md §3.6, the reverse direction.
+function count(bytes: [u8]) -> Int {
+    return len(bytes);
+}
+let xs: [Int] = [1, 2];
+print(count(xs));

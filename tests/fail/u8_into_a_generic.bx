@@ -1,0 +1,7 @@
+// spec/N11-BYTES.md §7.1: a generic `T` cannot stand for `u8`, which exists only as storage.
+function first<T>(xs: [T]) -> T {
+    return xs[0];
+}
+let bytes: [u8] = [7];
+let x: Int = first(bytes);
+print(x);

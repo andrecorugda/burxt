@@ -1,0 +1,1 @@
+`u8` is a storage width: it exists only as an array element (`[u8]`) or at the C boundary.

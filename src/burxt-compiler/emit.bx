@@ -379,6 +379,22 @@ function (self: Unit) is_aggregate_written(src: String, written: Type) -> Bool {
 // `burxt.push`'s third argument, as the operand to write: "1" when a value of this type arrives
 // as an ADDRESS, "0" when it arrives as itself. The same question `is_aggregate_written` answers
 // for the reader, spelled once so a push and the `xs[i]` that reads it back cannot disagree.
+// How many BYTES one element of a growable array takes: 1 for a `[u8]` (spec/N11-BYTES.md),
+// otherwise eight per cell. The runtime's array header holds this number.
+function (mutable self: Unit) element_bytes(src: String, element: Type) -> Int {
+    if is_width(element) {
+        return 1;
+    }
+    return 8 * self.cells_of(src, element);
+}
+
+// The range check every store into a `[u8]` passes through. Answers the same value, checked.
+function (mutable self: Unit) emit_byte_check(value: String) -> String {
+    let checked: String = self.fresh();
+    let called: Int = self.write_body("  " + checked + " = call i64 @burxt.byte(i64 " + value + ")\n");
+    return checked;
+}
+
 function (self: Unit) by_ref_flag(src: String, element: Type) -> String {
     if self.is_aggregate_written(src, element) {
         return "1";
@@ -567,6 +583,14 @@ function (mutable self: Unit) emit_element(src: String, holder: Type, base: Stri
         }
         let as_ptr: String = self.fresh();
         let cast: Int = self.write_body("  " + as_ptr + " = inttoptr i64 " + at + " to ptr\n");
+        // A `[u8]` element is one byte, read back ZERO-extended: 200 is 200, never -56.
+        if is_width(element) {
+            let byte: String = self.fresh();
+            let loaded_byte: Int = self.write_body("  " + byte + " = load i8, ptr " + as_ptr + "\n");
+            let widened: String = self.fresh();
+            let zext: Int = self.write_body("  " + widened + " = zext i8 " + byte + " to i64\n");
+            return widened;
+        }
         let reg: String = self.fresh();
         let loaded: Int = self.write_body("  " + reg + " = load i64, ptr " + as_ptr + "\n");
         return reg;
@@ -830,10 +854,13 @@ function (mutable self: Unit) emit_expr(src: String, node: Int) -> String {
             let element: Type = self.declared_type(src, mine.scale);
             let reg: String = self.fresh();
             let made: Int = self.write_body("  " + reg + " = call i64 @burxt.new_array(i64 "
-                    + to_string(self.cells_of(src, element)) + ")\n");
+                    + to_string(self.element_bytes(src, element)) + ")\n");
             let mutable k: Int = 0;
             while k < n.b {
-                let value: String = self.emit_expr(src, self.children[n.a + k]);
+                let mutable value: String = self.emit_expr(src, self.children[n.a + k]);
+                if is_width(element) {
+                    value = self.emit_byte_check(value);
+                }
                 let pushed: String = self.fresh();
                 let added: Int = self.write_body("  " + pushed + " = call i64 @burxt.push(i64 "
                             + reg + ", i64 " + value + ", i64 "
@@ -1198,6 +1225,14 @@ function (mutable self: Unit) emit_expr(src: String, node: Int) -> String {
         let t: Token = self.tokens[n.token];
         let list: Node = self.nodes[n.a];
         let called: String = substring(src, t.start, t.length);
+        if called == "c_bytes_at" && self.holds_bytes(src, self.type_at(node)) && list.b == 2 {
+            let pointer: String = self.emit_expr(src, self.children[list.a]);
+            let count: String = self.emit_expr(src, self.children[list.a + 1]);
+            let copied: String = self.fresh();
+            let saw: Int = self.write_body("  " + copied + " = call i64 @burxt.c_u8s_at(i64 " + pointer
+                    + ", i64 " + count + ")\n");
+            return copied;
+        }
         if builtin_arity(called) >= 0 {
             return self.emit_builtin(src, n, called);
         }
@@ -2185,11 +2220,15 @@ function (mutable self: Unit) emit_builtin(src: String, n: Node, called: String)
         // first argument is a `[T]`; the guard is for the impossible input, not for a real one.
         let holder: Type = self.type_at(self.children[list.a]);
         let mutable by_ref: String = "0";
+        let mutable value: String = second;
         if holder.kind == 47 {
             by_ref = self.by_ref_flag(src, self.declared_type(src, holder.scale));
+            if is_width(self.declared_type(src, holder.scale)) {
+                value = self.emit_byte_check(second);
+            }
         }
         let visited: Int = self.write_body("  " + reg + " = call i64 @burxt.push(i64 " + first
-                + ", i64 " + second + ", i64 " + by_ref + ")\n");
+                + ", i64 " + value + ", i64 " + by_ref + ")\n");
         return reg;
     }
     if called == "truncate" {
@@ -2251,6 +2290,12 @@ function (mutable self: Unit) emit_builtin(src: String, n: Node, called: String)
         let visited: Int = self.write_body("  " + answer
                 + " = call i64 @burxt.c_bytes_at(i64 " + first + ", i64 " + second + ")\n");
         return answer;
+    }
+    if called == "c_bytes_to" && self.holds_bytes(src, self.type_at(self.children[list.a + 1])) {
+        let copied: String = self.fresh();
+        let saw: Int = self.write_body("  " + copied
+                + " = call i64 @burxt.c_u8s_to(i64 " + first + ", i64 " + second + ")\n");
+        return copied;
     }
     if called == "c_bytes_to" {
         let written: String = self.fresh();
@@ -2420,6 +2465,13 @@ function (mutable self: Unit) emit_stmt(src: String, node: Int) -> Int {
         }
         if self.is_aggregate_written(src, into) {
             return self.copy_cells(src, at, value, self.cells_of(src, into));
+        }
+        // `bytes[i] = v` into a `[u8]`: checked, then one byte stored (spec/N11-BYTES.md §3.3).
+        if target.kind == 12 && self.holds_bytes(src, self.type_at(target.a)) {
+            let fits: String = self.emit_byte_check(value);
+            let narrow: String = self.fresh();
+            let cut: Int = self.write_body("  " + narrow + " = trunc i64 " + fits + " to i8\n");
+            return self.write_body("  store i8 " + narrow + ", ptr " + at + "\n");
         }
         return self.write_body("  store i64 " + value + ", ptr " + at + "\n");
     }
@@ -4373,15 +4425,15 @@ function (self: Unit) declaration_node(src: String, start: Int, length: Int) -> 
 // a builder written as one long concatenation is paid by the NEXT stage, not by the reader.
 function handle_runtime_ir() -> String {
     // M17. `hold` files a value and answers `(generation << 32) | slot`; `held` gives it
-            // back or refuses by name. The generation is what an index alone cannot do: a host
-            // that kept a handle across a later call finds the slot still LIVE, so an index check
-            // passes and it silently reads the wrong value. That is the use-after-free this
-            // exists to refuse, and it is the case that actually happens.
-            //
-            // Stage-1 hands classes around as region pointers already, so nothing is copied here
-            // — where stage-0, whose classes are struct values, has to copy into the region
-            // first. The two compilers agree on BEHAVIOUR and never on representation.
-            return "define i64 @burxt.hold(i64 %p, i64 %tag) \{\n"
+    // back or refuses by name. The generation is what an index alone cannot do: a host
+    // that kept a handle across a later call finds the slot still LIVE, so an index check
+    // passes and it silently reads the wrong value. That is the use-after-free this
+    // exists to refuse, and it is the case that actually happens.
+    //
+    // Stage-1 hands classes around as region pointers already, so nothing is copied here
+    // — where stage-0, whose classes are struct values, has to copy into the region
+    // first. The two compilers agree on BEHAVIOUR and never on representation.
+    return "define i64 @burxt.hold(i64 %p, i64 %tag) \{\n"
             + "entry:\n"
             + "  %n = load i64, ptr @burxt.handle.next\n"
             + "  %slot = and i64 %n, 1023\n"
@@ -4451,6 +4503,79 @@ function handle_runtime_ir() -> String {
             + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.handle_type_msg)\n"
             + "  call void @exit(i32 70)\n"
             + "  unreachable\n\}\n\n";
+}
+
+// spec/N11-BYTES.md's runtime, in its own function for the reason above `handle_runtime_ir`: each
+// line joined onto `runtime_ir`'s one long concatenation is a level of recursion when the checker
+// types it, and stage-2 compiling stage-1 is that checker's deepest input. Inline, these ran stage-2
+// past its 8 MB stack (measured: it then needed 8.5); here they are one term.
+function byte_runtime_ir() -> String {
+    // A value stored into a `[u8]` holds 0 to 255, or the program stops (§3.3). One unsigned compare
+    // covers both ends, because a negative value is a huge unsigned one. Never truncates: that is
+    // the whole difference between `[u8]` and C's `uint8_t`.
+    return "define i64 @burxt.byte(i64 %v) \{\n"
+            + "entry:\n"
+            + "  %bad = icmp ugt i64 %v, 255\n"
+            + "  br i1 %bad, label %does_not_fit, label %ok\n"
+            + "does_not_fit:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.u8_msg, i64 %v)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "ok:\n"
+            + "  ret i64 %v\n\}\n\n"
+            // `c_bytes_at` answering a `[u8]`: C's bytes as C holds them, in one copy.
+            + "define i64 @burxt.c_u8s_at(i64 %p, i64 %n) \{\n"
+            + "entry:\n"
+            + "  %isnull = icmp eq i64 %p, 0\n"
+            + "  br i1 %isnull, label %nobytes, label %counted\n"
+            + "nobytes:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.null_bytes_msg)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "counted:\n"
+            + "  %negative = icmp slt i64 %n, 0\n"
+            + "  br i1 %negative, label %badcount, label %begin\n"
+            + "badcount:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.neg_bytes_msg)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "begin:\n"
+            + "  %xs = call i64 @burxt.new_array(i64 1)\n"
+            + "  %some = icmp sgt i64 %n, 0\n"
+            + "  %cap = select i1 %some, i64 %n, i64 1\n"
+            + "  %buf = call i64 @burxt.alloc(i64 %cap)\n"
+            + "  %bufp = inttoptr i64 %buf to ptr\n"
+            + "  %srcp = inttoptr i64 %p to ptr\n"
+            + "  %copied = call ptr @memcpy(ptr %bufp, ptr %srcp, i64 %n)\n"
+            + "  %h = inttoptr i64 %xs to ptr\n"
+            + "  store i64 %n, ptr %h\n"
+            + "  %capp = getelementptr i64, ptr %h, i64 1\n"
+            + "  store i64 %cap, ptr %capp\n"
+            + "  %datap = getelementptr i64, ptr %h, i64 2\n"
+            + "  store i64 %buf, ptr %datap\n"
+            + "  ret i64 %xs\n\}\n\n"
+            // `c_bytes_to` from a `[u8]`: every element is a byte already, so there is no range to
+            // check — one copy.
+            + "define i64 @burxt.c_u8s_to(i64 %p, i64 %xs) \{\n"
+            + "entry:\n"
+            + "  %isnull = icmp eq i64 %p, 0\n"
+            + "  br i1 %isnull, label %tobad, label %toready\n"
+            + "tobad:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.null_to_msg)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "toready:\n"
+            + "  %h = inttoptr i64 %xs to ptr\n"
+            + "  %n = load i64, ptr %h\n"
+            + "  %datap = getelementptr i64, ptr %h, i64 2\n"
+            + "  %data = load i64, ptr %datap\n"
+            + "  %srcp = inttoptr i64 %data to ptr\n"
+            + "  %dstp = inttoptr i64 %p to ptr\n"
+            + "  %copied = call ptr @memcpy(ptr %dstp, ptr %srcp, i64 %n)\n"
+            + "  ret i64 %n\n\}\n\n"
+            + "@burxt.u8_msg = private unnamed_addr constant [137 x i8] "
+            + "c\"burxt runtime error: a [u8] element holds 0 to 255, and this value is %lld \\E2\\80\\94 "
+            + "take `bit_and(v, 255)` if the low byte is what you mean.\\0A\\00\"\n";
 }
 
 function runtime_ir() -> String {
@@ -4636,6 +4761,7 @@ function runtime_ir() -> String {
             // Reading n bytes used to cost n squared, because a bounds check is a length and a length
             // was a strlen. 102400 statements took 31.67 seconds; they take 0.05 now.
             + handle_runtime_ir()
+            + byte_runtime_ir()
             + "define i64 @burxt.alloc_string(i64 %len) \{\n"
             + "entry:\n"
             + "  %total = add i64 %len, 9\n"
@@ -4941,8 +5067,7 @@ function runtime_ir() -> String {
             + "  %doubled = mul i64 %cap, 2\n"
             + "  %small = icmp slt i64 %doubled, 8\n"
             + "  %newcap = select i1 %small, i64 8, i64 %doubled\n"
-            + "  %cells = mul i64 %newcap, %elem\n"
-            + "  %bytes = mul i64 %cells, 8\n"
+            + "  %bytes = mul i64 %newcap, %elem\n"
             + "  %fresh = call i64 @burxt.alloc(i64 %bytes)\n"
             + "  %freshp = inttoptr i64 %fresh to ptr\n"
             + "  %old = load i64, ptr %datap\n"
@@ -4950,8 +5075,7 @@ function runtime_ir() -> String {
             + "  br i1 %empty, label %installed, label %move\n"
             + "move:\n"
             + "  %oldp = inttoptr i64 %old to ptr\n"
-            + "  %usedcells = mul i64 %len, %elem\n"
-            + "  %usedbytes = mul i64 %usedcells, 8\n"
+            + "  %usedbytes = mul i64 %len, %elem\n"
             + "  %moved = call ptr @memcpy(ptr %freshp, ptr %oldp, i64 %usedbytes)\n"
             + "  br label %installed\n"
             + "installed:\n"
@@ -4962,15 +5086,23 @@ function runtime_ir() -> String {
             + "  %data = load i64, ptr %datap\n"
             + "  %dp = inttoptr i64 %data to ptr\n"
             + "  %offset = mul i64 %len, %elem\n"
-            + "  %slot = getelementptr i64, ptr %dp, i64 %offset\n"
+            + "  %slot = getelementptr i8, ptr %dp, i64 %offset\n"
             + "  %wide = icmp ne i64 %by_ref, 0\n"
             + "  br i1 %wide, label %copy, label %store_one\n"
             + "copy:\n"
             + "  %vp = inttoptr i64 %value to ptr\n"
-            + "  %vbytes = mul i64 %elem, 8\n"
-            + "  %copied = call ptr @memcpy(ptr %slot, ptr %vp, i64 %vbytes)\n"
+            + "  %copied = call ptr @memcpy(ptr %slot, ptr %vp, i64 %elem)\n"
             + "  br label %done\n"
+            // One byte wide is a `[u8]` and nothing else: every other element is whole 8-byte cells.
+            // The value was range-checked by `@burxt.byte` before it got here.
             + "store_one:\n"
+            + "  %isbyte = icmp eq i64 %elem, 1\n"
+            + "  br i1 %isbyte, label %store_byte, label %store_cell\n"
+            + "store_byte:\n"
+            + "  %narrow = trunc i64 %value to i8\n"
+            + "  store i8 %narrow, ptr %slot\n"
+            + "  br label %done\n"
+            + "store_cell:\n"
             + "  store i64 %value, ptr %slot\n"
             + "  br label %done\n"
             + "done:\n"
@@ -5015,7 +5147,7 @@ function runtime_ir() -> String {
             + "  %elem = load i64, ptr %elemp\n"
             + "  %offset = mul i64 %i, %elem\n"
             + "  %dp = inttoptr i64 %data to ptr\n"
-            + "  %slot = getelementptr i64, ptr %dp, i64 %offset\n"
+            + "  %slot = getelementptr i8, ptr %dp, i64 %offset\n"
             + "  %answer = ptrtoint ptr %slot to i64\n"
             + "  ret i64 %answer\n\}\n\n"
             // The driver's four: the arguments the program was started with, and the two
@@ -5265,7 +5397,7 @@ function runtime_ir() -> String {
             + "begin:\n"
             + "  %ip = alloca i64\n"
             + "  store i64 0, ptr %ip\n"
-            + "  %xs = call i64 @burxt.new_array(i64 1)\n"
+            + "  %xs = call i64 @burxt.new_array(i64 8)\n"
             + "  br label %bloop\n"
             + "bloop:\n"
             + "  %i = load i64, ptr %ip\n"
@@ -5308,8 +5440,9 @@ function runtime_ir() -> String {
             + "  %toip = alloca i64\n"
             + "  store i64 0, ptr %toip\n"
             + "  %todst = inttoptr i64 %p to ptr\n"
-            // An array header is [len, cap, data, element width], and the width is counted in i64
-            // cells — the layout `@burxt.slot` reads, mirrored here rather than assumed. Reading
+            // An array header is [len, cap, data, element width], and the width is counted in BYTES
+            // (8 per cell; 1 for a `[u8]`, spec/N11-BYTES.md) — the layout `@burxt.slot` reads,
+            // mirrored here rather than assumed. Reading
             // field 0 as the data pointer looked right and is the LENGTH; the fixture would have
             // caught it, but only after writing the length into somebody's socket address.
             + "  %tohdr = inttoptr i64 %xs to ptr\n"
@@ -5722,17 +5855,17 @@ function overflow_helper(name: String, intrinsic: String) -> String {
     let mutable small: String = "";
     if name == "mul" {
         small = "  %alo = trunc i64 %a to i32\n"
-            + "  %aback = sext i32 %alo to i64\n"
-            + "  %afits = icmp eq i64 %aback, %a\n"
-            + "  %blo = trunc i64 %b to i32\n"
-            + "  %bback = sext i32 %blo to i64\n"
-            + "  %bfits = icmp eq i64 %bback, %b\n"
-            + "  %bothfit = and i1 %afits, %bfits\n"
-            + "  br i1 %bothfit, label %small, label %wide\n"
-            + "small:\n"
-            + "  %product = mul nsw i64 %a, %b\n"
-            + "  ret i64 %product\n"
-            + "wide:\n";
+                + "  %aback = sext i32 %alo to i64\n"
+                + "  %afits = icmp eq i64 %aback, %a\n"
+                + "  %blo = trunc i64 %b to i32\n"
+                + "  %bback = sext i32 %blo to i64\n"
+                + "  %bfits = icmp eq i64 %bback, %b\n"
+                + "  %bothfit = and i1 %afits, %bfits\n"
+                + "  br i1 %bothfit, label %small, label %wide\n"
+                + "small:\n"
+                + "  %product = mul nsw i64 %a, %b\n"
+                + "  ret i64 %product\n"
+                + "wide:\n";
     }
     return "define i64 @burxt.checked." + name + "(i64 %a, i64 %b) \{\n"
             + "entry:\n"

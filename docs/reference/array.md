@@ -86,6 +86,8 @@ One removal fixed both halves of roadmap A4 — `pure` on a method, and `pure` r
 | [`array_zip`](#array-zip) | function | The two arrays walked together, stopping at the shorter. `zip([1,2,3], ["a","b"])` has two pairs. |
 | [`array_enumerate`](#array-enumerate) | function | Every element with its index. `enumerate(["a","b"])` is `[(0,"a"), (1,"b")]`. |
 | [`array_split_at`](#array-split-at) | function | Two arrays: everything before `at`, and everything from `at`. A negative `at` is 0 and one past the end is the whole arr |
+| [`array_u8_from_ints`](#array-u8-from-ints) | function | **Each value, stored a byte each.** A value outside 0 to 255 stops the program, as any store into a `[u8]` does; take `b |
+| [`array_ints_from_u8`](#array-ints-from-u8) | function | **Each byte, as an Int**, 0 to 255. |
 
 ## Functions
 {: #functions}
@@ -537,6 +539,28 @@ Clamped rather than refused, unlike indexing. `xs[i]` out of range is a mistake 
 **§B54 lived in this function**, and it was nothing to do with the function: `math_clamp` is generic and calls its type parameter `T`, this one is generic and calls its type parameter `T`, and stage-1's emitter let the caller's binding shadow the callee's — so a call whose arguments are two Ints was emitted as the String copy and the program segfaulted. Fixed in `emit.bx`, not here. The function was taken out for one version rather than shipped with a warning.
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L832)
+
+### `array_u8_from_ints`
+{: #array-u8-from-ints}
+
+```burxt
+pure function array_u8_from_ints(xs: [Int]) -> [u8] allocates
+```
+
+**Each value, stored a byte each.** A value outside 0 to 255 stops the program, as any store into a `[u8]` does; take `bit_and(x, 255)` first if the low byte is what you mean.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L878)
+
+### `array_ints_from_u8`
+{: #array-ints-from-u8}
+
+```burxt
+pure function array_ints_from_u8(bytes: [u8]) -> [Int] allocates
+```
+
+**Each byte, as an Int**, 0 to 255.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L887)
 
 
 {% endraw %}

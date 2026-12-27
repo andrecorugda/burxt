@@ -4,7 +4,7 @@
 // container, the recipe and the check that runs before a single byte is decoded, and two blocks —
 // `stored`, and `copy`, whose instructions are read through `predict`'s binary range coder.
 //
-//     let packed: [Int] = blackhole_pack(bytes, BH_DENSE);
+//     let packed: [u8] = blackhole_pack(bytes, BH_DENSE);
 //     match blackhole_unpack(packed, 64 * 1024 * 1024) {
 //         Ok(back) => { ... }                 // every byte, exactly
 //         Error(why) => { print(why); }       // the rule the file broke, named
@@ -162,7 +162,7 @@ class BhReader {
     overrun: Bool,      // read past the stream: the file is refused once the block finishes
 }
 
-function bh_next(mutable r: BhReader, data: [Int]) -> Int {
+function bh_next(mutable r: BhReader, data: [u8]) -> Int {
     if r.at < r.end {
         let b: Int = data[r.at];
         r.at += 1;
@@ -172,7 +172,7 @@ function bh_next(mutable r: BhReader, data: [Int]) -> Int {
     return 0;
 }
 
-function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> Int {
+function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [u8]) -> Int {
     let prob: Int = p[at];
     let bound: Int = shift_right_zeros(r.range, 11) * prob;
     let mutable bit: Int = 0;
@@ -193,7 +193,7 @@ function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> 
 }
 
 // `count` bits at even odds, most significant first: the middle bits of a far distance.
-function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int {
+function bh_direct(mutable r: BhReader, count: Int, data: [u8]) -> Int {
     let mutable value: Int = 0;
     let mutable i: Int = 0;
     while i < count {
@@ -217,7 +217,7 @@ function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int {
 // the coder's state in an object, which WebAssembly reloads and stores around every call: profiled
 // in node it was a third of all decoding time. These loops are `bh_bit` written out, bit for bit the
 // same arithmetic, with `range`, `code` and the read position held in locals and stored back once.
-function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int {
+function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [u8]) -> Int {
     let mutable range: Int = r.range;
     let mutable code: Int = r.code;
     let mutable at: Int = r.at;
@@ -255,7 +255,7 @@ function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, da
     return m - shift_left(1, bits);
 }
 
-function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int {
+function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [u8]) -> Int {
     let mutable m: Int = 1;
     let mutable value: Int = 0;
     let mutable i: Int = 0;
@@ -268,7 +268,7 @@ function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits:
     return value;
 }
 
-function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [Int]) -> Int {
+function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [u8]) -> Int {
     if bh_bit(r, p, base, data) == 0 {
         return bh_tree(r, p, base + 2 + pos_state * 8, 3, data);
     }
@@ -278,7 +278,7 @@ function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: 
     return 16 + bh_tree(r, p, base + 258, 8, data);
 }
 
-function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [Int]) -> Int {
+function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [u8]) -> Int {
     let slot: Int = bh_tree(r, p, BH_SLOT + length_state * 64, 6, data);
     if slot < 4 {
         return slot;
@@ -295,8 +295,8 @@ function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, d
 // **The `copy` block.** Rebuilds `size` bytes from the range-coded instructions in
 // `data[from .. end]`. Every way the instructions can lie — a copy from before the start, a copy past
 // the declared size, a stream that ends early — is refused by name; nothing is trusted.
-function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[Int], String> {
-    let mutable out: [Int] = [];
+function bh_copy_block(data: [u8], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[u8], String> {
+    let mutable out: [u8] = [];
     if size == 0 {
         return Result.Ok(out);
     }
@@ -315,6 +315,15 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
     if r.code >= r.range {
         return Result.Error("a copy stream starts with a code outside its range");
     }
+    // The output's room, made once: `size` is declared, and was held to the memory limit before
+    // decoding began. Growing by doubling instead copies every byte about twice and touches twice
+    // the pages; `truncate` keeps the room and empties it.
+    let mutable z: Int = 0;
+    while z < size {
+        push(out, 0);
+        z += 1;
+    }
+    let _room: Int = truncate(out, 0);
     let lc: Int = cfg.lc;
     let mutable p: [Int] = bh_new_model(lc, cfg.lp);
     let mutable q: [Int] = [];
@@ -340,7 +349,7 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
 // Chromium 2026-12-27: comet's page decoded in about 60 ms as one call. Native code is unaffected.
 // State that lives across slices is in `BhCopy`; inside a slice it is in locals.
 class BhCopy {
-    out: [Int],
+    out: [u8],
     p: [Int],
     q: [Int],
     tables: BhTables,
@@ -355,11 +364,11 @@ class BhCopy {
 
 const BH_SLICE: Int = 16384;
 
-function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [Int], size: Int, cfg: BhConfig) -> Int {
+function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [u8], size: Int, cfg: BhConfig) -> Int {
     let lc: Int = cfg.lc;
     let pb_mask: Int = shift_left(1, cfg.pb) - 1;
     let lp_mask: Int = shift_left(1, cfg.lp) - 1;
-    let mutable out: [Int] = st.out;
+    let mutable out: [u8] = st.out;
     let mutable p: [Int] = st.p;
     let mutable q: [Int] = st.q;
     let tables: BhTables = st.tables;
@@ -539,7 +548,7 @@ pure function bh_new_enc() -> BhEnc {
             rep0: 0, rep1: 0, rep2: 0, rep3: 0, pos: 0 };
 }
 
-function bh_shift_low(mutable w: BhEnc, mutable out: [Int]) -> Int {
+function bh_shift_low(mutable w: BhEnc, mutable out: [u8]) -> Int {
     if w.low < 4278190080 || w.low >= 4294967296 {
         let carry: Int = shift_right_zeros(w.low, 32);
         let mutable temp: Int = w.cache;
@@ -555,7 +564,7 @@ function bh_shift_low(mutable w: BhEnc, mutable out: [Int]) -> Int {
     return 0;
 }
 
-function bh_put_bit(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], at: Int, bit: Int) -> Int {
+function bh_put_bit(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], at: Int, bit: Int) -> Int {
     let prob: Int = p[at];
     let bound: Int = shift_right_zeros(w.range, 11) * prob;
     if bit == 0 {
@@ -573,7 +582,7 @@ function bh_put_bit(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], at: 
     return 0;
 }
 
-function bh_put_direct(mutable w: BhEnc, mutable out: [Int], value: Int, count: Int) -> Int {
+function bh_put_direct(mutable w: BhEnc, mutable out: [u8], value: Int, count: Int) -> Int {
     let mutable i: Int = count - 1;
     while i >= 0 {
         w.range = shift_right_zeros(w.range, 1);
@@ -589,7 +598,7 @@ function bh_put_direct(mutable w: BhEnc, mutable out: [Int], value: Int, count: 
     return 0;
 }
 
-function bh_put_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
+function bh_put_tree(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
     let mutable m: Int = 1;
     let mutable i: Int = bits - 1;
     while i >= 0 {
@@ -601,7 +610,7 @@ function bh_put_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], bas
     return 0;
 }
 
-function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
+function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int {
     let mutable m: Int = 1;
     let mutable i: Int = 0;
     while i < bits {
@@ -613,7 +622,7 @@ function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [I
     return 0;
 }
 
-function bh_put_length(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int {
+function bh_put_length(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int {
     if value < 8 {
         let _a: Int = bh_put_bit(w, out, p, base, 0);
         return bh_put_tree(w, out, p, base + 2 + pos_state * 8, 3, value);
@@ -627,7 +636,7 @@ function bh_put_length(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], b
     return bh_put_tree(w, out, p, base + 258, 8, value - 16);
 }
 
-function bh_put_distance(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], length_state: Int, d: Int) -> Int {
+function bh_put_distance(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], length_state: Int, d: Int) -> Int {
     let slot: Int = bh_distance_slot(d);
     let _s: Int = bh_put_tree(w, out, p, BH_SLOT + length_state * 64, 6, slot);
     if slot < 4 {
@@ -643,14 +652,14 @@ function bh_put_distance(mutable w: BhEnc, mutable out: [Int], mutable p: [Int],
     return bh_put_reverse_tree(w, out, p, BH_ALIGN, 4, bit_and(rest, 15));
 }
 
-pure function bh_literal_base(data: [Int], pos: Int, lc: Int, lp: Int) -> Int {
+pure function bh_literal_base(data: [u8], pos: Int, lc: Int, lp: Int) -> Int {
     let mutable prev: Int = 0;
     if pos > 0 { prev = data[pos - 1]; }
     let lp_mask: Int = shift_left(1, lp) - 1;
     return BH_LITERAL + 768 * (shift_left(bit_and(pos, lp_mask), lc) + shift_right_zeros(prev, 8 - lc));
 }
 
-function bh_put_literal(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], data: [Int], lc: Int, lp: Int) -> Int {
+function bh_put_literal(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], data: [u8], lc: Int, lp: Int) -> Int {
     let pos: Int = w.pos;
     let base: Int = bh_literal_base(data, pos, lc, lp);
     let byte: Int = data[pos];
@@ -683,7 +692,7 @@ function bh_put_literal(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], 
 }
 
 // One instruction, written as the reader will decode it, and the state moved past it.
-function bh_put_token(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], mutable q: [Int], data: [Int],
+function bh_put_token(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], mutable q: [Int], data: [u8],
         kind: Int, length: Int, d: Int, cfg: BhConfig, tables: BhTables) -> Int {
     let ps: Int = bit_and(w.pos, shift_left(1, cfg.pb) - 1);
     let state: Int = w.state;
@@ -748,7 +757,7 @@ function bh_put_token(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], mu
     return 0;
 }
 
-function bh_finish(mutable w: BhEnc, mutable out: [Int]) -> Int {
+function bh_finish(mutable w: BhEnc, mutable out: [u8]) -> Int {
     let mutable f: Int = 0;
     while f < 5 {
         let _s: Int = bh_shift_low(w, out);
@@ -829,7 +838,7 @@ pure function bh_length_price(prices: [Int], p: [Int], base: Int, pos_state: Int
     return first + bh_price(prices, p[base + 1], 1) + bh_tree_price(prices, p, base + 258, 8, value - 16);
 }
 
-pure function bh_literal_price(prices: [Int], p: [Int], data: [Int], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int {
+pure function bh_literal_price(prices: [Int], p: [Int], data: [u8], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int {
     let base: Int = bh_literal_base(data, pos, lc, lp);
     let byte: Int = data[pos];
     let mutable total: Int = 0;
@@ -946,7 +955,7 @@ class BhFinder {
     entered: Int,
 }
 
-pure function bh_hash(data: [Int], at: Int) -> Int {
+pure function bh_hash(data: [u8], at: Int) -> Int {
     return bit_and(data[at] * 506832829 + data[at + 1] * 2654435 + data[at + 2] * 40503, 262143);
 }
 
@@ -967,7 +976,7 @@ pure function bh_new_finder(count: Int) -> BhFinder allocates {
 }
 
 // Enters every position before `to` into the chains.
-function bh_enter(mutable f: BhFinder, data: [Int], to: Int) -> Int {
+function bh_enter(mutable f: BhFinder, data: [u8], to: Int) -> Int {
     while f.entered < to {
         let at: Int = f.entered;
         if at + 2 < len(data) {
@@ -982,7 +991,7 @@ function bh_enter(mutable f: BhFinder, data: [Int], to: Int) -> Int {
 
 // The copies that start at `at`, as pairs into `found` — length, then 0-based distance — each
 // longer than the one before and the nearest that reaches its length. At most `chain` candidates.
-function bh_matches(f: BhFinder, data: [Int], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int {
+function bh_matches(f: BhFinder, data: [u8], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int {
     truncate(found, 0);
     let count: Int = len(data);
     if at + 2 >= count {
@@ -1017,7 +1026,7 @@ function bh_matches(f: BhFinder, data: [Int], at: Int, chain: Int, nice: Int, mu
     return len(found);
 }
 
-pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int {
+pure function bh_match_length(data: [u8], at: Int, d: Int, room: Int) -> Int {
     if d >= at {
         return 0;
     }
@@ -1049,7 +1058,7 @@ const BH_NEVER: Int = 1000000000000;
 
 // What one literal at `pos` costs, the is-a-literal flag included, in the state and with the last
 // distance a path would have there.
-pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [Int], pos: Int, state: Int, rep0: Int,
+pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [u8], pos: Int, state: Int, rep0: Int,
         ps: Int, cfg: BhConfig) -> Int {
     let flag: Int = bh_price(prices, p[BH_IS_MATCH + state * 16 + ps], 0);
     if cfg.literal_model == 1 {
@@ -1059,7 +1068,7 @@ pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTable
     return flag + bh_literal_price(prices, p, data, pos, state, rep0, cfg.lc, cfg.lp);
 }
 
-function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
+function bh_compress_copy(data: [u8], chain: Int, nice: Int, cfg: BhConfig) -> [u8] {
     let n: Int = len(data);
     let tables: BhTables = bh_tables();
     let prices: [Int] = tables.prices;
@@ -1067,7 +1076,7 @@ function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> 
     let lp: Int = cfg.lp;
     let pb: Int = cfg.pb;
     let mutable w: BhEnc = bh_new_enc();
-    let mutable out: [Int] = [];
+    let mutable out: [u8] = [];
     let mutable p: [Int] = bh_new_model(lc, lp);
     let mutable q: [Int] = [];
     if cfg.literal_model == 1 {
@@ -1379,7 +1388,7 @@ const BH_BLOCK_COPY: Int = 1;
 // each in an 8-byte Int — so the limit stays honest whatever the representation (spec §12.1).
 const BH_COST_PER_BYTE: Int = 8;
 
-function bh_put_varint(mutable out: [Int], value: Int) -> Int {
+function bh_put_varint(mutable out: [u8], value: Int) -> Int {
     let mutable v: Int = value;
     while v >= 128 {
         push(out, 128 + bit_and(v, 127));
@@ -1391,7 +1400,7 @@ function bh_put_varint(mutable out: [Int], value: Int) -> Int {
 
 // One stream of the recipe. A class, because an array may not hold arrays directly.
 class BhStream {
-    bytes: [Int],
+    bytes: [u8],
 }
 
 class BhCursor {
@@ -1399,7 +1408,7 @@ class BhCursor {
     broken: Bool,
 }
 
-function bh_get_varint(mutable c: BhCursor, file: [Int]) -> Int {
+function bh_get_varint(mutable c: BhCursor, file: [u8]) -> Int {
     let mutable value: Int = 0;
     let mutable shift: Int = 0;
     while true {
@@ -1418,7 +1427,7 @@ function bh_get_varint(mutable c: BhCursor, file: [Int]) -> Int {
     return value;
 }
 
-function bh_get_byte(mutable c: BhCursor, file: [Int]) -> Int {
+function bh_get_byte(mutable c: BhCursor, file: [u8]) -> Int {
     if c.at >= len(file) {
         c.broken = true;
         return 0;
@@ -1429,8 +1438,8 @@ function bh_get_byte(mutable c: BhCursor, file: [Int]) -> Int {
 }
 
 // A whole file around one recipe of one node.
-function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [Int], data: [Int]) -> [Int] {
-    let mutable out: [Int] = [66, 75, 72, 76, BH_VERSION, mode];
+function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [u8], data: [u8]) -> [u8] {
+    let mutable out: [u8] = [66, 75, 72, 76, BH_VERSION, mode];
     let mutable memory: Int = len(stream) + size;
     if block == BH_BLOCK_COPY {
         memory += bh_copy_cells(BhConfig { lc: params[0], lp: params[1], pb: params[2],
@@ -1452,7 +1461,7 @@ function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [I
     for b in stream {
         push(out, b);
     }
-    let crc: Int = crc32(data);
+    let crc: Int = crc32_u8(data);
     let mutable k: Int = 0;
     while k < 4 {
         push(out, bit_and(shift_right_zeros(crc, 8 * k), 255));
@@ -1464,7 +1473,7 @@ function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [I
 // **Packs `data` losslessly.** `mode` is BH_FAST or BH_DENSE. The result is never larger than the
 // bytes stored as they are plus the header, and it is decoded with the real decoder before it is
 // returned: a file this function writes is a file the decoder has already reproduced.
-function blackhole_pack(data: [Int], mode: Int) -> [Int] {
+function blackhole_pack(data: [u8], mode: Int) -> [u8] {
     if mode == BH_DENSE {
         return bh_pack_tuned(data, mode, 1024, BH_MAX_MATCH,
                 BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
@@ -1475,13 +1484,13 @@ function blackhole_pack(data: [Int], mode: Int) -> [Int] {
 
 // The same, with every knob in the caller's hands: how many candidates a search walks, the length
 // past which a copy is taken without weighing, and the copy model's three context sizes.
-function bh_pack_tuned(data: [Int], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [Int] {
-    let stored: [Int] = bh_assemble(mode, len(data), BH_BLOCK_STORED, [], data, data);
+function bh_pack_tuned(data: [u8], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [u8] {
+    let stored: [u8] = bh_assemble(mode, len(data), BH_BLOCK_STORED, [], data, data);
     if len(data) == 0 {
         return stored;
     }
-    let stream: [Int] = bh_compress_copy(data, chain, nice, cfg);
-    let packed: [Int] = bh_assemble(mode, len(data), BH_BLOCK_COPY,
+    let stream: [u8] = bh_compress_copy(data, chain, nice, cfg);
+    let packed: [u8] = bh_assemble(mode, len(data), BH_BLOCK_COPY,
             [cfg.lc, cfg.lp, cfg.pb, cfg.literal_model, cfg.order2_bits], stream, data);
     if len(packed) >= len(stored) {
         return stored;
@@ -1510,7 +1519,7 @@ function bh_pack_tuned(data: [Int], mode: Int, chain: Int, nice: Int, cfg: BhCon
 // not know, if what it declares does not add up, or if what it declares exceeds the limit — all
 // before a single output byte is made. A block that would write past its declared size is refused
 // the moment it tries.
-function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], String> {
+function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String> {
     if len(file) < 4 || file[0] != 66 || file[1] != 75 || file[2] != 72 || file[3] != 76 {
         return Result.Error("not a Black Hole file: it does not start with the bytes BKHL");
     }
@@ -1652,7 +1661,7 @@ function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], Strin
     let mutable v: Int = 0;
     while v < node_count {
         let source: Int = inputs[v];
-        let mutable input: [Int] = file;
+        let mutable input: [u8] = file;
         let mutable lo: Int = 0;
         let mutable hi: Int = 0;
         if source < stored_count {
@@ -1663,7 +1672,7 @@ function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], Strin
             hi = len(input);
         }
         if blocks[v] == BH_BLOCK_STORED {
-            let mutable piece: [Int] = [];
+            let mutable piece: [u8] = [];
             let mutable b: Int = lo;
             while b < hi {
                 push(piece, input[b]);
@@ -1680,10 +1689,10 @@ function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], Strin
         }
         v += 1;
     }
-    let result: [Int] = streams[len(streams) - 1].bytes;
+    let result: [u8] = streams[len(streams) - 1].bytes;
     let at: Int = len(file) - 4;
     let expected: Int = file[at] + 256 * file[at + 1] + 65536 * file[at + 2] + 16777216 * file[at + 3];
-    if crc32(result) != expected {
+    if crc32_u8(result) != expected {
         return Result.Error("the output's CRC-32 does not match the one the file carries: the file is damaged");
     }
     return Result.Ok(result);
@@ -1817,7 +1826,7 @@ class BhLitContext {
     state: Int,
 }
 
-pure function bh_lit_context(out: [Int], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext {
+pure function bh_lit_context(out: [u8], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext {
     let mutable prev1: Int = 0;
     let mutable prev2: Int = 0;
     let mutable prev3: Int = 0;
@@ -1888,7 +1897,7 @@ function bh_lit_learn(mutable q: [Int], stretch: [Int], recip: [Int], s: BhLitSl
 }
 
 // A bit at a probability the coder does not own: `p1` is the chance it is 1, in 12 bits.
-function bh_bit_at(mutable r: BhReader, p1: Int, data: [Int]) -> Int {
+function bh_bit_at(mutable r: BhReader, p1: Int, data: [u8]) -> Int {
     let bound: Int = shift_right_zeros(r.range, 12) * (4096 - p1);
     let mutable bit: Int = 0;
     if r.code < bound {
@@ -1908,7 +1917,7 @@ function bh_bit_at(mutable r: BhReader, p1: Int, data: [Int]) -> Int {
     return bit;
 }
 
-function bh_put_bit_at(mutable w: BhEnc, mutable out: [Int], p1: Int, bit: Int) -> Int {
+function bh_put_bit_at(mutable w: BhEnc, mutable out: [u8], p1: Int, bit: Int) -> Int {
     let bound: Int = shift_right_zeros(w.range, 12) * (4096 - p1);
     if bit == 0 {
         w.range = bound;
@@ -1927,7 +1936,7 @@ function bh_put_bit_at(mutable w: BhEnc, mutable out: [Int], p1: Int, bit: Int) 
 // this loop, and building a `BhLitSlots` object for every bit costs it time the writer can afford.
 // The writer keeps the shared functions; the round-trip tests hold the two to the same arithmetic.
 function bh_get_mixed_literal(mutable r: BhReader, mutable q: [Int], t: BhTables,
-        x: BhLitContext, order2_bits: Int, data: [Int]) -> Int {
+        x: BhLitContext, order2_bits: Int, data: [u8]) -> Int {
     let stretch: [Int] = t.stretch;
     let recip: [Int] = t.recip;
     let mask: Int = shift_left(1, order2_bits) - 1;
@@ -1982,7 +1991,7 @@ function bh_get_mixed_literal(mutable r: BhReader, mutable q: [Int], t: BhTables
     return symbol - 256;
 }
 
-function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [Int], mutable q: [Int], stretch: [Int], points: [Int],
+function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [u8], mutable q: [Int], stretch: [Int], points: [Int],
         recip: [Int], x: BhLitContext, byte: Int, order2_bits: Int) -> Int {
     let mutable symbol: Int = 1;
     let mutable agree: Bool = x.expected >= 0;

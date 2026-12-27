@@ -1,0 +1,4 @@
+// spec/N11-BYTES.md §3.3: a constant that cannot fit is refused before the program runs.
+let mutable bytes: [u8] = [];
+push(bytes, 256);
+print(len(bytes));

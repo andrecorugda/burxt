@@ -788,7 +788,10 @@ impl<'ctx> CodeGen<'ctx> {
                 Ok(())
             }
             TypedStmtKind::AssignIndex { name, len, index, value } => {
-                let val = self.gen_expr(value)?;
+                let mut val = self.gen_expr(value)?;
+                if matches!(self.vars.get(name), Some((_, Type::Slice(e))) if crate::typeck::is_byte(e)) {
+                    val = self.build_byte(val.into_int_value())?.into();
+                }
                 let ptr = self.gen_element_ptr(name, *len, index)?;
                 self.builder.build_store(ptr, val).map_err(|e| e.to_string())?;
                 Ok(())
@@ -2609,6 +2612,9 @@ impl<'ctx> CodeGen<'ctx> {
             TypedExprKind::CBytesTo { pointer, bytes } => {
                 let ptr_val = self.gen_expr(pointer)?.into_pointer_value();
                 let arr = self.gen_expr(bytes)?.into_struct_value();
+                if matches!(&bytes.ty, Type::Slice(t) if crate::typeck::is_byte(t)) {
+                    return self.build_c_u8s_to(ptr_val, arr).map(Into::into);
+                }
                 self.build_c_bytes_to(ptr_val, arr).map(Into::into)
             }
             TypedExprKind::CStringAt(p) => {
@@ -3492,7 +3498,10 @@ impl<'ctx> CodeGen<'ctx> {
                 let data = self.build_alloc_array(&elem_ty, i64t.const_int(cap, false))?;
                 let ll_elem = self.llvm_type(&elem_ty);
                 for (i, el) in elems.iter().enumerate() {
-                    let v = self.gen_expr(el)?;
+                    let mut v = self.gen_expr(el)?;
+                    if crate::typeck::is_byte(&elem_ty) {
+                        v = self.build_byte(v.into_int_value())?.into();
+                    }
                     let p = unsafe {
                         self.builder.build_gep(
                             ll_elem,
@@ -3536,9 +3545,20 @@ impl<'ctx> CodeGen<'ctx> {
                     self.builder.build_gep(ll_elem, data, &[checked], "elem_ptr")
                 }
                 .map_err(|e| e.to_string())?;
-                self.builder
+                let loaded = self
+                    .builder
                     .build_load(ll_elem, p, "elem")
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string())?;
+                // spec/N11-BYTES.md: a byte is READ as an Int, 0 to 255 — zero-extended, never
+                // sign-extended, or 200 would read back as -56.
+                if crate::typeck::is_byte(&elem_ty) {
+                    return self
+                        .builder
+                        .build_int_z_extend(loaded.into_int_value(), i64t, "byte")
+                        .map(Into::into)
+                        .map_err(|e| e.to_string());
+                }
+                Ok(loaded)
             }
             TypedExprKind::Truncate { place, length } => {
                 let slot = self.gen_place_addr(place)?;
@@ -3551,7 +3571,10 @@ impl<'ctx> CodeGen<'ctx> {
                     other => return Err(format!("codegen bug: push to {}", other)),
                 };
                 let slot = self.gen_place_addr(place)?;
-                let v = self.gen_expr(value)?;
+                let mut v = self.gen_expr(value)?;
+                if crate::typeck::is_byte(&elem_ty) {
+                    v = self.build_byte(v.into_int_value())?.into();
+                }
                 self.build_push(&place.ty, &elem_ty, slot, v)
             }
             TypedExprKind::Index { base, len, index } => {
@@ -4023,6 +4046,12 @@ impl<'ctx> CodeGen<'ctx> {
             .into_int_value();
         let data = self.build_alloc_array(&elem_ty, cap)?;
 
+        // A `[u8]` holds C's bytes as C holds them: one copy, no loop (spec/N11-BYTES.md §4).
+        if crate::typeck::is_byte(&elem_ty) {
+            self.builder.build_memcpy(data, 1, p, 1, n).map_err(err)?;
+            return self.build_slice_value(slice_ty, data, n, cap);
+        }
+
         // One byte per element, ZERO-extended: a byte is 0..=255, and sign-extending 0xFF to -1 would
         // hand back a different number than C had. `write_bytes` truncates on the way out, so the two
         // are inverses.
@@ -4072,6 +4101,38 @@ impl<'ctx> CodeGen<'ctx> {
     ///
     /// Answers the count written, so `let n: Int = c_bytes_to(p, sockaddr);` reads like the `read`
     /// and `write` it exists to feed.
+    /// `c_bytes_to(p, bytes)` for a `[u8]`: every element is a byte already, so there is no range
+    /// to check — one copy (spec/N11-BYTES.md §4).
+    fn build_c_u8s_to(
+        &mut self,
+        p: PointerValue<'ctx>,
+        arr: inkwell::values::StructValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("codegen bug: c_bytes_to outside a function")?;
+        let null_bb = self.ctx.append_basic_block(function, "c_to_null");
+        let checked_bb = self.ctx.append_basic_block(function, "c_to_checked");
+        let is_null = self.builder.build_is_null(p, "c_to_is_null").map_err(err)?;
+        self.builder.build_conditional_branch(is_null, null_bb, checked_bb).map_err(err)?;
+        self.builder.position_at_end(null_bb);
+        self.build_panic(
+            "burxt runtime error: c_bytes_to was given a null pointer; ask c_is_null(p) first\n",
+        )?;
+        self.builder.position_at_end(checked_bb);
+        let data = self
+            .builder
+            .build_extract_value(arr, 0, "c_to_data")
+            .map_err(err)?
+            .into_pointer_value();
+        let n = self.builder.build_extract_value(arr, 1, "c_to_len").map_err(err)?.into_int_value();
+        self.builder.build_memcpy(p, 1, data, 1, n).map_err(err)?;
+        Ok(n)
+    }
+
     fn build_c_bytes_to(
         &mut self,
         p: PointerValue<'ctx>,
@@ -4819,6 +4880,62 @@ impl<'ctx> CodeGen<'ctx> {
             self.builder.position_at_end(bb);
         }
         self.index_check_fn = Some(f);
+        Ok(f)
+    }
+
+    /// Narrow an Int to a `[u8]` element, stopping the program if it does not fit (spec/N11-BYTES.md
+    /// §3.3). Never truncates: a store that does not fit is refused, as overflow is.
+    fn build_byte(&mut self, v: IntValue<'ctx>) -> Result<IntValue<'ctx>, String> {
+        let f = self.byte_fn()?;
+        let call = self
+            .builder
+            .build_call(f, &[v.into()], "byte")
+            .map_err(|e| e.to_string())?;
+        match call.try_as_basic_value() {
+            inkwell::values::ValueKind::Basic(v) => Ok(v.into_int_value()),
+            _ => Err("byte helper returned void".to_string()),
+        }
+    }
+
+    /// Get (or lazily define) `i8 @burxt.checked.byte(i64 %v)`.
+    fn byte_fn(&mut self) -> Result<FunctionValue<'ctx>, String> {
+        if let Some(f) = self.module.get_function("burxt.checked.byte") {
+            return Ok(f);
+        }
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let saved_block = self.builder.get_insert_block();
+        let i64t = self.ctx.i64_type();
+        let i8t = self.ctx.i8_type();
+        let fprintf = self.fprintf_fn();
+        let (stderr_g, _, exit) = self.panic_deps();
+        let f = self.module.add_function("burxt.checked.byte", i8t.fn_type(&[i64t.into()], false), None);
+        let entry = self.ctx.append_basic_block(f, "entry");
+        let bad_bb = self.ctx.append_basic_block(f, "does_not_fit");
+        let ok_bb = self.ctx.append_basic_block(f, "ok");
+        self.builder.position_at_end(entry);
+        let v = f.get_nth_param(0).unwrap().into_int_value();
+        // One unsigned compare covers both ends: a negative value is a huge unsigned one.
+        let bad = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::UGT, v, i64t.const_int(255, false), "bad")
+            .map_err(err)?;
+        self.builder.build_conditional_branch(bad, bad_bb, ok_bb).map_err(err)?;
+        self.builder.position_at_end(bad_bb);
+        let fmt = self.global_str(
+            "burxt runtime error: a [u8] element holds 0 to 255, and this value is %lld — take \
+             `bit_and(v, 255)` if the low byte is what you mean.\n",
+            "fmt_byte",
+        );
+        let stream = self.load_stderr(stderr_g)?;
+        let arguments: Vec<BasicMetadataValueEnum> = vec![stream.into(), fmt.into(), v.into()];
+        self.builder.build_call(fprintf, &arguments, "fprintf").map_err(err)?;
+        self.build_exit70(exit)?;
+        self.builder.position_at_end(ok_bb);
+        let narrow = self.builder.build_int_truncate(v, i8t, "narrow").map_err(err)?;
+        self.builder.build_return(Some(&narrow)).map_err(err)?;
+        if let Some(bb) = saved_block {
+            self.builder.position_at_end(bb);
+        }
         Ok(f)
     }
 

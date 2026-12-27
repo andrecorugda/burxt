@@ -146,7 +146,7 @@ class BhCopy
 
 **The copy block in slices of 16 KB of output, one call each.** A browser's WebAssembly engine starts every function in a quick baseline compiler and moves a busy one to its optimising compiler only between calls; a decoder that is one long call runs to the end unoptimised. Measured in Chromium 2026-12-27: comet's page decoded in about 60 ms as one call. Native code is unaffected. State that lives across slices is in `BhCopy`; inside a slice it is in locals.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L342)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L351)
 
 ### `BhEnc`
 {: #bhenc}
@@ -157,7 +157,7 @@ class BhEnc
 
 The writer's whole state: the range coder, and the model's memory of the instructions so far. It lives across every call, because the parser below decides a few thousand bytes at a time and each decision must be priced against the probabilities the reader will hold at that point.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L524)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L533)
 
 ### `BhPrices`
 {: #bhprices}
@@ -168,7 +168,7 @@ class BhPrices
 
 The price tables a chunk of parsing reads, rebuilt from the live probabilities at its start: lengths for every position state, and distances for every length state.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L866)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L875)
 
 ### `BhFinder`
 {: #bhfinder}
@@ -179,7 +179,7 @@ class BhFinder
 
 A hash of three bytes, and chains back through every earlier position with the same hash — over the whole input, not a 32 KB window: a 1 MB WebAssembly module repeats itself across its length.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L943)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L952)
 
 ### `BhStream`
 {: #bhstream}
@@ -190,7 +190,7 @@ class BhStream
 
 One stream of the recipe. A class, because an array may not hold arrays directly.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1393)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1402)
 
 ### `BhCursor`
 {: #bhcursor}
@@ -199,7 +199,7 @@ One stream of the recipe. A class, because an array may not hold arrays directly
 class BhCursor
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1397)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1406)
 
 ### `BhLitContext`
 {: #bhlitcontext}
@@ -210,7 +210,7 @@ class BhLitContext
 
 Everything a literal's bits are predicted from, fixed for the whole byte.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1812)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1821)
 
 ### `BhLitSlots`
 {: #bhlitslots}
@@ -221,7 +221,7 @@ class BhLitSlots
 
 The five slots of `q` one bit reads: four counters and the weight set. `symbol` is the bits of the byte so far behind a leading 1; `agree` says they match the expected byte's.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1837)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1846)
 
 ## Functions
 {: #functions}
@@ -328,7 +328,7 @@ How many values the copy model holds, both parts: the recipe check charges a fil
 {: #bh-next}
 
 ```burxt
-function bh_next(mutable r: BhReader, data: [Int]) -> Int
+function bh_next(mutable r: BhReader, data: [u8]) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L165)
@@ -337,7 +337,7 @@ function bh_next(mutable r: BhReader, data: [Int]) -> Int
 {: #bh-bit}
 
 ```burxt
-function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> Int
+function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [u8]) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L175)
@@ -346,7 +346,7 @@ function bh_bit(mutable r: BhReader, mutable p: [Int], at: Int, data: [Int]) -> 
 {: #bh-direct}
 
 ```burxt
-function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int
+function bh_direct(mutable r: BhReader, count: Int, data: [u8]) -> Int
 ```
 
 `count` bits at even odds, most significant first: the middle bits of a far distance.
@@ -357,7 +357,7 @@ function bh_direct(mutable r: BhReader, count: Int, data: [Int]) -> Int
 {: #bh-tree}
 
 ```burxt
-function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int
+function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [u8]) -> Int
 ```
 
 **The loops that decode several bits keep the coder in locals.** `bh_bit` is one call per bit with the coder's state in an object, which WebAssembly reloads and stores around every call: profiled in node it was a third of all decoding time. These loops are `bh_bit` written out, bit for bit the same arithmetic, with `range`, `code` and the read position held in locals and stored back once.
@@ -368,7 +368,7 @@ function bh_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, da
 {: #bh-reverse-tree}
 
 ```burxt
-function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [Int]) -> Int
+function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits: Int, data: [u8]) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L258)
@@ -377,7 +377,7 @@ function bh_reverse_tree(mutable r: BhReader, mutable p: [Int], base: Int, bits:
 {: #bh-length}
 
 ```burxt
-function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [Int]) -> Int
+function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: Int, data: [u8]) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L271)
@@ -386,7 +386,7 @@ function bh_length(mutable r: BhReader, mutable p: [Int], base: Int, pos_state: 
 {: #bh-distance}
 
 ```burxt
-function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [Int]) -> Int
+function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, data: [u8]) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L281)
@@ -395,7 +395,7 @@ function bh_distance(mutable r: BhReader, mutable p: [Int], length_state: Int, d
 {: #bh-copy-block}
 
 ```burxt
-function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[Int], String>
+function bh_copy_block(data: [u8], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[u8], String>
 ```
 
 **The `copy` block.** Rebuilds `size` bytes from the range-coded instructions in `data[from .. end]`. Every way the instructions can lie — a copy from before the start, a copy past the declared size, a stream that ends early — is refused by name; nothing is trusted.
@@ -406,10 +406,10 @@ function bh_copy_block(data: [Int], from: Int, end: Int, size: Int, cfg: BhConfi
 {: #bh-copy-run}
 
 ```burxt
-function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [Int], size: Int, cfg: BhConfig) -> Int
+function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [u8], size: Int, cfg: BhConfig) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L358)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L367)
 
 ### `bh_new_enc`
 {: #bh-new-enc}
@@ -418,108 +418,108 @@ function bh_copy_run(mutable st: BhCopy, mutable r: BhReader, data: [Int], size:
 pure function bh_new_enc() -> BhEnc
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L537)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L546)
 
 ### `bh_shift_low`
 {: #bh-shift-low}
 
 ```burxt
-function bh_shift_low(mutable w: BhEnc, mutable out: [Int]) -> Int
+function bh_shift_low(mutable w: BhEnc, mutable out: [u8]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L542)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L551)
 
 ### `bh_put_bit`
 {: #bh-put-bit}
 
 ```burxt
-function bh_put_bit(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], at: Int, bit: Int) -> Int
+function bh_put_bit(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], at: Int, bit: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L558)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L567)
 
 ### `bh_put_direct`
 {: #bh-put-direct}
 
 ```burxt
-function bh_put_direct(mutable w: BhEnc, mutable out: [Int], value: Int, count: Int) -> Int
+function bh_put_direct(mutable w: BhEnc, mutable out: [u8], value: Int, count: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L576)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L585)
 
 ### `bh_put_tree`
 {: #bh-put-tree}
 
 ```burxt
-function bh_put_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int
+function bh_put_tree(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L592)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L601)
 
 ### `bh_put_reverse_tree`
 {: #bh-put-reverse-tree}
 
 ```burxt
-function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int
+function bh_put_reverse_tree(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, bits: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L604)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L613)
 
 ### `bh_put_length`
 {: #bh-put-length}
 
 ```burxt
-function bh_put_length(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int
+function bh_put_length(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], base: Int, pos_state: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L616)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L625)
 
 ### `bh_put_distance`
 {: #bh-put-distance}
 
 ```burxt
-function bh_put_distance(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], length_state: Int, d: Int) -> Int
+function bh_put_distance(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], length_state: Int, d: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L630)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L639)
 
 ### `bh_literal_base`
 {: #bh-literal-base}
 
 ```burxt
-pure function bh_literal_base(data: [Int], pos: Int, lc: Int, lp: Int) -> Int
+pure function bh_literal_base(data: [u8], pos: Int, lc: Int, lp: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L646)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L655)
 
 ### `bh_put_literal`
 {: #bh-put-literal}
 
 ```burxt
-function bh_put_literal(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], data: [Int], lc: Int, lp: Int) -> Int
+function bh_put_literal(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], data: [u8], lc: Int, lp: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L653)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L662)
 
 ### `bh_put_token`
 {: #bh-put-token}
 
 ```burxt
-function bh_put_token(mutable w: BhEnc, mutable out: [Int], mutable p: [Int], mutable q: [Int], data: [Int],
+function bh_put_token(mutable w: BhEnc, mutable out: [u8], mutable p: [Int], mutable q: [Int], data: [u8],
 ```
 
 One instruction, written as the reader will decode it, and the state moved past it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L686)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L695)
 
 ### `bh_finish`
 {: #bh-finish}
 
 ```burxt
-function bh_finish(mutable w: BhEnc, mutable out: [Int]) -> Int
+function bh_finish(mutable w: BhEnc, mutable out: [u8]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L751)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L760)
 
 ### `bh_price_table`
 {: #bh-price-table}
@@ -530,7 +530,7 @@ pure function bh_price_table() -> [Int] allocates
 
 In sixteenths of a bit. The table is LZMA's integer construction: squaring a fixed-point number four times reads off four bits of its logarithm, so no float is needed to build it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L766)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L775)
 
 ### `bh_price`
 {: #bh-price}
@@ -539,7 +539,7 @@ In sixteenths of a bit. The table is LZMA's integer construction: squaring a fix
 pure function bh_price(prices: [Int], prob: Int, bit: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L788)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L797)
 
 ### `bh_tree_price`
 {: #bh-tree-price}
@@ -548,7 +548,7 @@ pure function bh_price(prices: [Int], prob: Int, bit: Int) -> Int
 pure function bh_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L795)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L804)
 
 ### `bh_reverse_tree_price`
 {: #bh-reverse-tree-price}
@@ -557,7 +557,7 @@ pure function bh_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value
 pure function bh_reverse_tree_price(prices: [Int], p: [Int], base: Int, bits: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L808)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L817)
 
 ### `bh_length_price`
 {: #bh-length-price}
@@ -566,16 +566,16 @@ pure function bh_reverse_tree_price(prices: [Int], p: [Int], base: Int, bits: In
 pure function bh_length_price(prices: [Int], p: [Int], base: Int, pos_state: Int, value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L821)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L830)
 
 ### `bh_literal_price`
 {: #bh-literal-price}
 
 ```burxt
-pure function bh_literal_price(prices: [Int], p: [Int], data: [Int], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int
+pure function bh_literal_price(prices: [Int], p: [Int], data: [u8], pos: Int, state: Int, rep0: Int, lc: Int, lp: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L832)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L841)
 
 ### `bh_build_prices`
 {: #bh-build-prices}
@@ -584,7 +584,7 @@ pure function bh_literal_price(prices: [Int], p: [Int], data: [Int], pos: Int, s
 pure function bh_build_prices(prices: [Int], p: [Int], pb: Int) -> BhPrices allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L874)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L883)
 
 ### `bh_distance_price`
 {: #bh-distance-price}
@@ -593,16 +593,16 @@ pure function bh_build_prices(prices: [Int], p: [Int], pb: Int) -> BhPrices allo
 pure function bh_distance_price(t: BhPrices, d: Int, length: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L929)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L938)
 
 ### `bh_hash`
 {: #bh-hash}
 
 ```burxt
-pure function bh_hash(data: [Int], at: Int) -> Int
+pure function bh_hash(data: [u8], at: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L949)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L958)
 
 ### `bh_new_finder`
 {: #bh-new-finder}
@@ -611,129 +611,129 @@ pure function bh_hash(data: [Int], at: Int) -> Int
 pure function bh_new_finder(count: Int) -> BhFinder allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L953)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L962)
 
 ### `bh_enter`
 {: #bh-enter}
 
 ```burxt
-function bh_enter(mutable f: BhFinder, data: [Int], to: Int) -> Int
+function bh_enter(mutable f: BhFinder, data: [u8], to: Int) -> Int
 ```
 
 Enters every position before `to` into the chains.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L970)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L979)
 
 ### `bh_matches`
 {: #bh-matches}
 
 ```burxt
-function bh_matches(f: BhFinder, data: [Int], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int
+function bh_matches(f: BhFinder, data: [u8], at: Int, chain: Int, nice: Int, mutable found: [Int]) -> Int
 ```
 
 The copies that start at `at`, as pairs into `found` — length, then 0-based distance — each longer than the one before and the nearest that reaches its length. At most `chain` candidates.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L985)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L994)
 
 ### `bh_match_length`
 {: #bh-match-length}
 
 ```burxt
-pure function bh_match_length(data: [Int], at: Int, d: Int, room: Int) -> Int
+pure function bh_match_length(data: [u8], at: Int, d: Int, room: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1020)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1029)
 
 ### `bh_literal_cost`
 {: #bh-literal-cost}
 
 ```burxt
-pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [Int], pos: Int, state: Int, rep0: Int,
+pure function bh_literal_cost(prices: [Int], p: [Int], q: [Int], tables: BhTables, data: [u8], pos: Int, state: Int, rep0: Int,
 ```
 
 What one literal at `pos` costs, the is-a-literal flag included, in the state and with the last distance a path would have there.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1052)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1061)
 
 ### `bh_compress_copy`
 {: #bh-compress-copy}
 
 ```burxt
-function bh_compress_copy(data: [Int], chain: Int, nice: Int, cfg: BhConfig) -> [Int]
+function bh_compress_copy(data: [u8], chain: Int, nice: Int, cfg: BhConfig) -> [u8]
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1062)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1071)
 
 ### `bh_put_varint`
 {: #bh-put-varint}
 
 ```burxt
-function bh_put_varint(mutable out: [Int], value: Int) -> Int
+function bh_put_varint(mutable out: [u8], value: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1382)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1391)
 
 ### `bh_get_varint`
 {: #bh-get-varint}
 
 ```burxt
-function bh_get_varint(mutable c: BhCursor, file: [Int]) -> Int
+function bh_get_varint(mutable c: BhCursor, file: [u8]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1402)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1411)
 
 ### `bh_get_byte`
 {: #bh-get-byte}
 
 ```burxt
-function bh_get_byte(mutable c: BhCursor, file: [Int]) -> Int
+function bh_get_byte(mutable c: BhCursor, file: [u8]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1421)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1430)
 
 ### `bh_assemble`
 {: #bh-assemble}
 
 ```burxt
-function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [Int], data: [Int]) -> [Int]
+function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [u8], data: [u8]) -> [u8]
 ```
 
 A whole file around one recipe of one node.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1432)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1441)
 
 ### `blackhole_pack`
 {: #blackhole-pack}
 
 ```burxt
-function blackhole_pack(data: [Int], mode: Int) -> [Int]
+function blackhole_pack(data: [u8], mode: Int) -> [u8]
 ```
 
 **Packs `data` losslessly.** `mode` is BH_FAST or BH_DENSE. The result is never larger than the bytes stored as they are plus the header, and it is decoded with the real decoder before it is returned: a file this function writes is a file the decoder has already reproduced.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1467)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1476)
 
 ### `bh_pack_tuned`
 {: #bh-pack-tuned}
 
 ```burxt
-function bh_pack_tuned(data: [Int], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [Int]
+function bh_pack_tuned(data: [u8], mode: Int, chain: Int, nice: Int, cfg: BhConfig) -> [u8]
 ```
 
 The same, with every knob in the caller's hands: how many candidates a search walks, the length past which a copy is taken without weighing, and the copy model's three context sizes.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1478)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1487)
 
 ### `blackhole_unpack`
 {: #blackhole-unpack}
 
 ```burxt
-function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], String>
+function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
 ```
 
 **The check, before any decoding**, and then the decoding. `memory_limit` is in real bytes: what the caller will let this decode spend. A file is refused, with the rule it broke named, if it is not a Black Hole file, if its recipe refers forwards or to a block or parameter this decoder does not know, if what it declares does not add up, or if what it declares exceeds the limit — all before a single output byte is made. A block that would write past its declared size is refused the moment it tries.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1513)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1522)
 
 ### `bh_literal_model_size`
 {: #bh-literal-model-size}
@@ -742,7 +742,7 @@ function blackhole_unpack(file: [Int], memory_limit: Int) -> Result<[Int], Strin
 pure function bh_literal_model_size(order2_bits: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1724)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1733)
 
 ### `bh_new_literal_model`
 {: #bh-new-literal-model}
@@ -751,7 +751,7 @@ pure function bh_literal_model_size(order2_bits: Int) -> Int
 pure function bh_new_literal_model(order2_bits: Int) -> [Int] allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1728)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1737)
 
 ### `bh_counter_p`
 {: #bh-counter-p}
@@ -762,7 +762,7 @@ pure function bh_counter_p(v: Int) -> Int
 
 A counter holds a 16-bit probability and how often it has been seen: `p * 1024 + n`. A new counter moves fast — the first bit it sees moves it two thirds of the way — and slows as `n` grows to its limit, so a context seen twice is not trusted like one seen a thousand times.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1750)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1759)
 
 ### `bh_reciprocals`
 {: #bh-reciprocals}
@@ -773,7 +773,7 @@ pure function bh_reciprocals() -> [Int] allocates
 
 `recip[n]` is 2^17 / (2n + 3): the step a counter seen `n` times takes, read from a table so a bit costs no division.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1756)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1765)
 
 ### `bh_counter_next`
 {: #bh-counter-next}
@@ -782,7 +782,7 @@ pure function bh_reciprocals() -> [Int] allocates
 pure function bh_counter_next(v: Int, bit: Int, limit: Int, recip: [Int]) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1766)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1775)
 
 ### `bh_squash_points`
 {: #bh-squash-points}
@@ -791,7 +791,7 @@ pure function bh_counter_next(v: Int, bit: Int, limit: Int, recip: [Int]) -> Int
 pure function bh_squash_points() -> [Int] allocates
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1776)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1785)
 
 ### `bh_squash`
 {: #bh-squash}
@@ -802,7 +802,7 @@ pure function bh_squash(points: [Int], d: Int) -> Int
 
 1 / (1 + e^(-d/256)), as a 12-bit probability.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1782)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1791)
 
 ### `bh_stretch_table`
 {: #bh-stretch-table}
@@ -813,16 +813,16 @@ pure function bh_stretch_table(points: [Int]) -> [Int] allocates
 
 The inverse, as a table over every 12-bit probability.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1792)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1801)
 
 ### `bh_lit_context`
 {: #bh-lit-context}
 
 ```burxt
-pure function bh_lit_context(out: [Int], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext
+pure function bh_lit_context(out: [u8], pos: Int, rep0: Int, state: Int, order2_bits: Int) -> BhLitContext
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1820)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1829)
 
 ### `bh_lit_slots`
 {: #bh-lit-slots}
@@ -831,7 +831,7 @@ pure function bh_lit_context(out: [Int], pos: Int, rep0: Int, state: Int, order2
 pure function bh_lit_slots(q: [Int], stretch: [Int], points: [Int], x: BhLitContext, symbol: Int,
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1847)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1856)
 
 ### `bh_lit_learn`
 {: #bh-lit-learn}
@@ -840,27 +840,27 @@ pure function bh_lit_slots(q: [Int], stretch: [Int], points: [Int], x: BhLitCont
 function bh_lit_learn(mutable q: [Int], stretch: [Int], recip: [Int], s: BhLitSlots, bit: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1874)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1883)
 
 ### `bh_bit_at`
 {: #bh-bit-at}
 
 ```burxt
-function bh_bit_at(mutable r: BhReader, p1: Int, data: [Int]) -> Int
+function bh_bit_at(mutable r: BhReader, p1: Int, data: [u8]) -> Int
 ```
 
 A bit at a probability the coder does not own: `p1` is the chance it is 1, in 12 bits.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1891)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1900)
 
 ### `bh_put_bit_at`
 {: #bh-put-bit-at}
 
 ```burxt
-function bh_put_bit_at(mutable w: BhEnc, mutable out: [Int], p1: Int, bit: Int) -> Int
+function bh_put_bit_at(mutable w: BhEnc, mutable out: [u8], p1: Int, bit: Int) -> Int
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1911)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1920)
 
 ### `bh_get_mixed_literal`
 {: #bh-get-mixed-literal}
@@ -871,16 +871,16 @@ function bh_get_mixed_literal(mutable r: BhReader, mutable q: [Int], t: BhTables
 
 The reader's copy of `bh_lit_slots` and `bh_lit_learn`, written out inline: the page waits on this loop, and building a `BhLitSlots` object for every bit costs it time the writer can afford. The writer keeps the shared functions; the round-trip tests hold the two to the same arithmetic.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1929)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1938)
 
 ### `bh_put_mixed_literal`
 {: #bh-put-mixed-literal}
 
 ```burxt
-function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [Int], mutable q: [Int], stretch: [Int], points: [Int],
+function bh_put_mixed_literal(mutable w: BhEnc, mutable out: [u8], mutable q: [Int], stretch: [Int], points: [Int],
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1985)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L1994)
 
 ### `bh_mixed_literal_price`
 {: #bh-mixed-literal-price}
@@ -891,7 +891,7 @@ pure function bh_mixed_literal_price(prices: [Int], q: [Int], stretch: [Int], po
 
 What the mixed model would charge for `byte`, in sixteenths of a bit, moving nothing.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L2005)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/blackhole.bx#L2014)
 
 
 {% endraw %}

@@ -1,0 +1,5 @@
+// spec/N11-BYTES.md §3.3: a negative value stored by index stops the program, as overflow does.
+let mutable bytes: [u8] = [0];
+let value: Int = 0 - 1;
+bytes[0] = value;
+print(bytes[0]);
