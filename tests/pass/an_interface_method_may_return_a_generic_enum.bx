@@ -1,0 +1,54 @@
+// An interface method may return an instantiation of a generic enum: `-> Option<Account>`, the
+// signature every repository interface has. The Rust compiler's generic expansion walked classes,
+// enums, functions and methods but skipped interface signatures, so the implementing method's
+// return became `Option$Account` while the interface's stayed `Option<Account>`, and the exact
+// comparison refused every implementation ("returns Option$Account but the interface declares
+// Option<Account>"). The self-hosted compiler accepted it. Found writing comet's SOLID sample.
+use "std/option.bx";
+use "std/result.bx";
+
+class Account { id: String, balance: Int }
+
+interface Store {
+    function find(self, id: String) -> Option<Account>
+    function check(self, id: String) -> Result<Int, String>
+    function save(mutable self, a: Account) -> Int
+}
+
+class Memory { items: [Account] }
+
+implement Store for Memory {
+    function (self) find(id: String) -> Option<Account> {
+        for a in self.items {
+            if a.id == id { return Option.Some(a); }
+        }
+        return Option.None;
+    }
+    function (self) check(id: String) -> Result<Int, String> {
+        for a in self.items {
+            if a.id == id { return Result.Ok(a.balance); }
+        }
+        return Result.Error("no account " + id);
+    }
+    function (mutable self) save(a: Account) -> Int {
+        let added: Int = push(self.items, a);
+        return len(self.items);
+    }
+}
+
+function describe(store: dynamic Store, id: String) -> String {
+    match store.find(id) {
+        None => { return id + ": none"; }
+        Some(a) => { return a.id + ": " + to_string(a.balance); }
+    }
+}
+
+let mutable memory: Memory = Memory { items: [] };
+let mutable store: dynamic Store = memory;
+let n: Int = store.save(Account { id: "A-1", balance: 120 });
+print(describe(store, "A-1"));
+print(describe(store, "Z-9"));
+match store.check("Z-9") {
+    Ok(b) => { print(b); }
+    Error(why) => { print(why); }
+}

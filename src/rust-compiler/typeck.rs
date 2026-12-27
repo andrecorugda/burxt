@@ -1439,6 +1439,23 @@ impl TypeChecker {
             }
             ex.ret = self.expand(&ex.ret)?;
         }
+        // An interface's signatures, too. This walk skipped them, so `-> Option<Account>` in an
+        // interface stayed a generic application while the implementing method's became
+        // `Option$Account`, and `check_impl`'s exact comparison refused every implementation of
+        // an interface returning a generic: the natural shape of any repository interface.
+        // Found writing a multi-file SOLID sample for comet (2026-12-27).
+        for t in &mut prog.interfaces {
+            self.current_span.set(t.span);
+            if !t.type_parameters.is_empty() {
+                continue;             // the generic itself: its instantiations are expanded where made
+            }
+            for signature in &mut t.methods {
+                for p in &mut signature.parameters {
+                    p.ty = self.expand(&p.ty)?;
+                }
+                signature.ret = self.expand(&signature.ret)?;
+            }
+        }
         for f in &mut prog.fns {
             self.current_span.set(f.span);
             self.expand_fn_types(&mut f.parameters, &mut f.ret, &mut f.body)?;
