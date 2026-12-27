@@ -7128,6 +7128,97 @@ fn a_burxt_deflate_stream_inflates_in_zlib() {
     assert!(count >= 30, "expected the whole corpus, checked {}", count);
 }
 
+/// **The dense writer's code lengths are optimal, and never longer than the format allows.**
+///
+/// spec/N10-BLACKHOLE.md stage 0. DEFLATE caps a literal or distance code at 15 bits and a
+/// code-length code at 7; an unlimited Huffman tree over skewed counts exceeds both (thirty
+/// Fibonacci counts would want 29 bits). So the lengths come from package-merge, which is optimal
+/// UNDER the cap. Known small answers pin optimality; the Fibonacci cases pin the cap and the Kraft
+/// sum, computed in integers: the code is decodable only if sum(2^(limit - length)) <= 2^limit.
+#[test]
+fn deflate_code_lengths_are_optimal_and_limited() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("burxt-lengths-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let program = scratch.join("lengths.bx");
+    let source = r#"use "{LIB}/deflate.bx";
+use "{LIB}/string.bx";
+
+function show(xs: [Int]) -> String {
+    let mutable parts: [String] = [];
+    for x in xs { push(parts, to_string(x)); }
+    return "[" + string_join(parts, ", ") + "]";
+}
+
+function power(n: Int) -> Int {
+    let mutable p: Int = 1;
+    let mutable i: Int = 0;
+    while i < n { p = p * 2; i = i + 1; }
+    return p;
+}
+
+function fibonacci(n: Int) -> [Int] {
+    let mutable out: [Int] = [];
+    let mutable a: Int = 1;
+    let mutable b: Int = 1;
+    let mutable i: Int = 0;
+    while i < n { push(out, a); let c: Int = a + b; a = b; b = c; i = i + 1; }
+    return out;
+}
+
+function judged(counts: [Int], limit: Int) -> String {
+    let lengths: [Int] = deflate_code_lengths(counts, limit);
+    let mutable longest: Int = 0;
+    let mutable kraft: Int = 0;
+    for l in lengths {
+        if l > longest { longest = l; }
+        if l > 0 { kraft = kraft + power(limit - l); }
+    }
+    let mutable fits: Int = 0;
+    if kraft <= power(limit) { fits = 1; }
+    return "ok " + to_string(longest) + " " + to_string(fits);
+}
+
+print(show(deflate_code_lengths([1, 1, 2, 4], 15)));
+print(show(deflate_code_lengths([0, 5, 0, 9], 15)));
+print(show(deflate_code_lengths([7, 0, 0], 15)));
+let none: [Int] = [];
+print(show(deflate_code_lengths(none, 15)));
+print(judged(fibonacci(30), 15));
+print(judged(fibonacci(19), 7));
+print(show(deflate_canonical_codes([2, 1, 3, 3])));
+"#
+    .replace("{LIB}", &root.join("lib").display().to_string());
+    fs::write(&program, source).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("run")
+        .arg(&program)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt run");
+    let said = String::from_utf8_lossy(&run.stdout).to_string();
+    let complaint = String::from_utf8_lossy(&run.stderr).to_string();
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(run.status.success(), "the program did not run:\n{}{}", said, complaint);
+    let printed: Vec<&str> = said.lines().filter(|l| !l.starts_with("compiled ")).collect();
+    assert_eq!(
+        printed,
+        vec![
+            "[3, 3, 2, 1]",
+            "[0, 1, 0, 1]",
+            "[1, 0, 0]",
+            "[]",
+            "ok 15 1",
+            "ok 7 1",
+            "[2, 0, 6, 7]",
+        ],
+        "code lengths:\n{}{}",
+        said,
+        complaint
+    );
+}
+
 /// **A ZIP written in Burxt must open in a reader that has never heard of Burxt.**
 ///
 /// `tests/pass/zip_writes_an_archive.bx` checks every field against the offsets the specification

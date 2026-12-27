@@ -168,6 +168,167 @@ function deflate_fill_tables(mutable state: Deflater) -> Int {
     return len(state.length_base) + len(state.dist_base);
 }
 
+// ---- code lengths for the dense writer (spec/N10-BLACKHOLE.md, stage 0) ----------------------
+
+// The length of every symbol's code, from how often each occurs: 0 for a symbol that never does.
+// **Optimal under `limit`** — DEFLATE allows 15 bits for a literal or distance code and 7 for a
+// code-length code, and a plain Huffman tree over skewed counts goes past both. Package-merge
+// (Larmore and Hirschberg) gives the cheapest code that respects the cap: the symbols are coins,
+// `limit - 1` rounds each pair up the cheapest coins into packages and merge them back with the
+// originals, and a symbol's length is how many of the first `2n - 2` items contain it.
+//
+// Ties break by symbol number, and a leaf goes before a package of equal weight, so the same counts
+// always give the same lengths — the size tests above this depend on it. One used symbol gets
+// length 1: a code needs at least one bit, and every inflater accepts a one-code table.
+pure function deflate_code_lengths(counts: [Int], limit: Int) -> [Int] allocates {
+    let mutable lengths: [Int] = [];
+    let mutable used: [Int] = [];
+    let mutable i: Int = 0;
+    while i < len(counts) {
+        push(lengths, 0);
+        if counts[i] > 0 {
+            // Insertion by (count, symbol): at most 288 symbols, and this keeps the order stable.
+            push(used, i);
+            let mutable at: Int = len(used) - 1;
+            while at > 0 && counts[used[at - 1]] > counts[i] {
+                used[at] = used[at - 1];
+                at = at - 1;
+            }
+            used[at] = i;
+        }
+        i = i + 1;
+    }
+    let m: Int = len(used);
+    if m == 0 {
+        return lengths;
+    }
+    if m == 1 {
+        lengths[used[0]] = 1;
+        return lengths;
+    }
+
+    // Every item is a node: a leaf (`leaf` = its place in `used`) or a package of two nodes.
+    let mutable weight: [Int] = [];
+    let mutable leaf: [Int] = [];
+    let mutable left: [Int] = [];
+    let mutable right: [Int] = [];
+    let mutable leaves: [Int] = [];
+    let mutable k: Int = 0;
+    while k < m {
+        push(weight, counts[used[k]]);
+        push(leaf, k);
+        push(left, 0 - 1);
+        push(right, 0 - 1);
+        push(leaves, k);
+        k = k + 1;
+    }
+    let mutable row: [Int] = leaves;
+    let mutable round: Int = 1;
+    while round < limit {
+        let mutable packages: [Int] = [];
+        let mutable p: Int = 0;
+        while p + 1 < len(row) {
+            push(weight, weight[row[p]] + weight[row[p + 1]]);
+            push(leaf, 0 - 1);
+            push(left, row[p]);
+            push(right, row[p + 1]);
+            push(packages, len(weight) - 1);
+            p = p + 2;
+        }
+        let mutable merged: [Int] = [];
+        let mutable a: Int = 0;
+        let mutable b: Int = 0;
+        while a < len(leaves) || b < len(packages) {
+            if b >= len(packages) || (a < len(leaves) && weight[leaves[a]] <= weight[packages[b]]) {
+                push(merged, leaves[a]);
+                a = a + 1;
+            } else {
+                push(merged, packages[b]);
+                b = b + 1;
+            }
+        }
+        row = merged;
+        round = round + 1;
+    }
+
+    // Count how often each leaf appears inside the first 2m - 2 items.
+    let mutable seen: [Int] = [];
+    let mutable s: Int = 0;
+    while s < m {
+        push(seen, 0);
+        s = s + 1;
+    }
+    // A stack with its own depth. A package nests at most `limit` deep and each step replaces one
+    // entry with two, so 2 * limit + 2 slots always suffice; they are made once and reused.
+    let mutable stack: [Int] = [];
+    let mutable slot: Int = 0;
+    while slot < 2 * limit + 2 {
+        push(stack, 0);
+        slot = slot + 1;
+    }
+    let mutable depth: Int = 0;
+    let mutable t: Int = 0;
+    while t < 2 * m - 2 {
+        stack[0] = row[t];
+        depth = 1;
+        while depth > 0 {
+            depth = depth - 1;
+            let node: Int = stack[depth];
+            if leaf[node] >= 0 {
+                seen[leaf[node]] = seen[leaf[node]] + 1;
+            } else {
+                stack[depth] = left[node];
+                stack[depth + 1] = right[node];
+                depth = depth + 2;
+            }
+        }
+        t = t + 1;
+    }
+    let mutable u: Int = 0;
+    while u < m {
+        lengths[used[u]] = seen[u];
+        u = u + 1;
+    }
+    return lengths;
+}
+
+// The canonical code for every symbol, from its length — RFC 1951 §3.2.2, exactly: shorter codes
+// first, and within one length in symbol order. A length of 0 gets code 0 and is never written.
+pure function deflate_canonical_codes(lengths: [Int]) -> [Int] allocates {
+    let mutable longest: Int = 0;
+    for l in lengths {
+        if l > longest { longest = l; }
+    }
+    let mutable per_length: [Int] = [];
+    let mutable next: [Int] = [];
+    let mutable i: Int = 0;
+    while i <= longest + 1 {
+        push(per_length, 0);
+        push(next, 0);
+        i = i + 1;
+    }
+    for l in lengths {
+        if l > 0 { per_length[l] = per_length[l] + 1; }
+    }
+    let mutable code: Int = 0;
+    let mutable bits: Int = 1;
+    while bits <= longest {
+        code = (code + per_length[bits - 1]) * 2;
+        next[bits] = code;
+        bits = bits + 1;
+    }
+    let mutable codes: [Int] = [];
+    for l in lengths {
+        if l > 0 {
+            push(codes, next[l]);
+            next[l] = next[l] + 1;
+        } else {
+            push(codes, 0);
+        }
+    }
+    return codes;
+}
+
 // A length becomes the largest code whose base does not exceed it, plus the difference in extra
 // bits. Walked from the top so the first match is the right one.
 function deflate_put_length(mutable state: Deflater, mutable out: [Int], length: Int) -> Int {
