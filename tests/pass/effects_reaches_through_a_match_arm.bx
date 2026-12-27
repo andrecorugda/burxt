@@ -1,0 +1,14 @@
+// `burxt effects` must walk the arms of a `match`. The call that reaches the clock is in an arm and
+// nowhere else. The Burxt compiler used to walk a match's arm-list position and length as if they
+// were statements, so what it reported depended on how many nodes the imported libraries held.
+use "../../lib/os.bx";
+
+function stamp() -> Int touches clock { return os_now(); }
+
+region main {
+    let chosen: Option<Int> = Option.Some(1);
+    match chosen {
+        None => { print("none"); }
+        Some(n) => { print(stamp() > n); }
+    }
+}

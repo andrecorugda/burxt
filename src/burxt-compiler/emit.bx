@@ -1971,8 +1971,8 @@ function (mutable self: Unit) decimal_format(scale: Int) -> String {
 // product is too fine and must be divided down, negative means the dividend must be scaled
 // up first. `dividing` picks which operand becomes the divisor.
 //
-// The arithmetic itself is in the runtime helpers `decimal_ir` writes: each does the work in
-// 64 bits when the exact intermediate fits and in 128 otherwise, and checks the narrowing.
+// The arithmetic itself is in the runtime helpers `decimal_ir` writes: each does the work in one
+// 64-bit word when the exact intermediate fits and in two otherwise, and checks the range.
 function (mutable self: Unit) emit_rounded(left: String, right: String, shift: Int, contract: Int,
         dividing: Int) -> String {
     let mutable mode: String = "half_up";
@@ -1993,24 +1993,14 @@ function (mutable self: Unit) emit_rounded(left: String, right: String, shift: I
         symbol = "mul." + mode;
         third = ", i64 " + to_string(power_of_ten(shift));
     } else {
-        // 10^shift is past an Int, so it is written out rather than computed here.
+        // 10^shift is past an Int, so it is divided in two steps: by 10^18, then by the rest.
         symbol = "far." + mode;
-        third = ", i128 1" + zeros_text(shift);
+        third = ", i64 " + to_string(power_of_ten(shift - 18));
     }
     let reg: String = self.fresh();
     let called: Int = self.write_body("  " + reg + " = call i64 @burxt.dec." + symbol
             + "(i64 " + left + ", i64 " + right + third + ")\n");
     return reg;
-}
-
-function zeros_text(count: Int) -> String {
-    let mutable zeros: String = "";
-    let mutable i: Int = 0;
-    while i < count {
-        zeros = zeros + "0";
-        i += 1;
-    }
-    return zeros;
 }
 
 function (mutable self: Unit) emit_decimal_print(value: String, scale: Int) -> Int {
@@ -4856,14 +4846,6 @@ function runtime_ir() -> String {
             // data pointer, and the ELEMENT WIDTH in cells. The width is stored rather than
             // baked into the call, so one `push` serves scalars and structs both — it copies
             // eight bytes or the whole element depending on what the header says.
-            // Rounding, in i128 so no intermediate can overflow: every operand reaching here
-            // came from i64s. The tie test is |r| * 2 against |d|, which is exact rather than
-            // a comparison against half of something.
-            //
-            // HalfEven is the default in financial regulation because it does not bias upward
-            // over many transactions; HalfUp is the one people expect from school.
-            + round_helper("half_even")
-            + round_helper("half_up")
             // A `Decimal` to text, in Burxt, with no `snprintf` in the path.
             //
             // **This is the last inch of the money thesis.** The arithmetic is exact — scaled
@@ -5756,60 +5738,19 @@ function divide_guard(prefix: String) -> String {
             + "  unreachable\n";
 }
 
-// One rounding helper per mode, differing only in the tie rule. Written as text with the
-// mode's name substituted, because the two bodies are otherwise identical and a copy would
-// be two places to fix a bug in.
-function round_helper(mode: String) -> String {
-    let mutable tie: String = "";
-    if mode == "half_even" {
-        // A tie goes to the even quotient, so repeated rounding does not drift upward.
-        tie = "  %gt = icmp sgt i128 %r2, %absd\n"
-                + "  %eq = icmp eq i128 %r2, %absd\n"
-                + "  %lsb = and i128 %q, 1\n"
-                + "  %odd = icmp ne i128 %lsb, 0\n"
-                + "  %toeven = and i1 %eq, %odd\n"
-                + "  %bump = or i1 %gt, %toeven\n";
-    } else {
-        tie = "  %bump = icmp sge i128 %r2, %absd\n";
-    }
-    return "define i128 @burxt.round." + mode + "(i128 %p, i128 %d) \{\n"
-            + "entry:\n"
-            + "  %zero = icmp eq i128 %d, 0\n"
-            + "  br i1 %zero, label %by_zero, label %divide\n"
-            + "by_zero:\n"
-            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.divzero_msg)\n"
-            + "  call void @exit(i32 70)\n"
-            + "  unreachable\n"
-            + "divide:\n"
-            + "  %q = sdiv i128 %p, %d\n"
-            + "  %r = srem i128 %p, %d\n"
-            + "  %rneg = sub i128 0, %r\n"
-            + "  %risneg = icmp slt i128 %r, 0\n"
-            + "  %absr = select i1 %risneg, i128 %rneg, i128 %r\n"
-            + "  %dneg = sub i128 0, %d\n"
-            + "  %disneg = icmp slt i128 %d, 0\n"
-            + "  %absd = select i1 %disneg, i128 %dneg, i128 %d\n"
-            + "  %r2 = mul i128 %absr, 2\n"
-            + tie
-            // Away from zero means toward the true quotient's sign, which is sign(p)*sign(d).
-            + "  %pneg = icmp slt i128 %p, 0\n"
-            + "  %opposite = xor i1 %pneg, %disneg\n"
-            + "  %dir = select i1 %opposite, i128 -1, i128 1\n"
-            + "  %delta = select i1 %bump, i128 %dir, i128 0\n"
-            + "  %answer = add i128 %q, %delta\n"
-            + "  ret i128 %answer\n\}\n\n";
-}
-
 // Decimal multiply and divide without 128 bits where 64 will do. The Rust compiler's
 // `build_dec_mul` and its neighbours are the same set, and say why: a 32-bit target gets i128 from
-// compiler-rt calls, which a browser host supplies in BigInt. In its own functions for the reason
-// above `handle_runtime_ir`.
+// compiler-rt calls, which a browser host supplies in BigInt, so none is emitted: an exact product
+// past one word is held in two. In its own functions for the reason above `handle_runtime_ir`.
 //
 // **The bound for a product.** Let x = a ^ (a >> 63): a when a >= 0, -a-1 otherwise. z leading
 // zeros in x mean |a| <= 2^(64-z), so |a*b| <= 2^(128-za-zb), and za + zb >= 66 puts it at or
 // under 2^62.
 function decimal_ir() -> String {
     return decimal_fits_ir()
+            + decimal_umulhi_ir()
+            + decimal_digit_ir()
+            + decimal_udivlu_ir()
             + decimal_widen_ir()
             + decimal_mode_ir("half_even")
             + decimal_mode_ir("half_up");
@@ -5817,6 +5758,7 @@ function decimal_ir() -> String {
 
 function decimal_mode_ir(mode: String) -> String {
     return decimal_round_ir(mode)
+            + decimal_finish_ir(mode)
             + decimal_mul_ir(mode)
             + decimal_div_ir(mode)
             + decimal_far_ir(mode);
@@ -5834,23 +5776,102 @@ function decimal_fits_ir() -> String {
             + "  %bz = call i64 @llvm.ctlz.i64(i64 %bx, i1 false)\n"
             + "  %zeros = add i64 %az, %bz\n"
             + "  %fits = icmp uge i64 %zeros, 66\n"
-            + "  ret i1 %fits\n\}\n\n"
-            // Narrow a 128-bit answer to an i64, and die if it was never going to fit.
-            + "define i64 @burxt.dec.narrow(i128 %v) \{\n"
-            + "entry:\n"
-            + "  %t = trunc i128 %v to i64\n"
-            + "  %back = sext i64 %t to i128\n"
-            + "  %same = icmp eq i128 %v, %back\n"
-            + "  br i1 %same, label %ok, label %over\n"
-            + "over:\n"
-            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.overflow_msg)\n"
-            + "  call void @exit(i32 70)\n"
-            + "  unreachable\n"
-            + "ok:\n"
-            + "  ret i64 %t\n\}\n\n";
+            + "  ret i1 %fits\n\}\n\n";
 }
 
-// `burxt.round.<mode>` for operands that are already i64. Magnitudes are compared UNSIGNED: |d| may
+// The high 64 bits of an unsigned product, from four 32x32 partial products; `mul` gives the low ones.
+function decimal_umulhi_ir() -> String {
+    return "define i64 @burxt.dec.umulhi(i64 %a, i64 %b) \{\n"
+            + "entry:\n"
+            + "  %al = and i64 %a, 4294967295\n"
+            + "  %ah = lshr i64 %a, 32\n"
+            + "  %bl = and i64 %b, 4294967295\n"
+            + "  %bh = lshr i64 %b, 32\n"
+            + "  %p0 = mul i64 %al, %bl\n"
+            + "  %p1 = mul i64 %al, %bh\n"
+            + "  %p2 = mul i64 %ah, %bl\n"
+            + "  %p3 = mul i64 %ah, %bh\n"
+            + "  %c0 = lshr i64 %p0, 32\n"
+            + "  %c1 = and i64 %p1, 4294967295\n"
+            + "  %c2 = and i64 %p2, 4294967295\n"
+            + "  %mid1 = add i64 %c0, %c1\n"
+            + "  %mid = add i64 %mid1, %c2\n"
+            + "  %u1 = lshr i64 %p1, 32\n"
+            + "  %u2 = lshr i64 %p2, 32\n"
+            + "  %um = lshr i64 %mid, 32\n"
+            + "  %h1 = add i64 %p3, %u1\n"
+            + "  %h2 = add i64 %h1, %u2\n"
+            + "  %hi = add i64 %h2, %um\n"
+            + "  ret i64 %hi\n"
+            + "\}\n"
+            + "\n";
+}
+
+// One 32-bit digit of a long division by a normalised divisor `vn1:vn0`: the estimate num / vn1,
+// corrected at most twice (Knuth's Algorithm D, as in Hacker's Delight `divlu`).
+function decimal_digit_ir() -> String {
+    return "define i64 @burxt.dec.digit(i64 %num, i64 %vn1, i64 %vn0, i64 %next) \{\n"
+            + "entry:\n"
+            + "  %q0 = udiv i64 %num, %vn1\n"
+            + "  %used = mul i64 %q0, %vn1\n"
+            + "  %rhat0 = sub i64 %num, %used\n"
+            + "  %big1 = icmp uge i64 %q0, 4294967296\n"
+            + "  %left1 = mul i64 %q0, %vn0\n"
+            + "  %shifted1 = shl i64 %rhat0, 32\n"
+            + "  %right1 = or i64 %shifted1, %next\n"
+            + "  %above1 = icmp ugt i64 %left1, %right1\n"
+            + "  %wrong1 = or i1 %big1, %above1\n"
+            + "  %small1 = icmp ult i64 %rhat0, 4294967296\n"
+            + "  %fix1 = and i1 %wrong1, %small1\n"
+            + "  %one1 = zext i1 %fix1 to i64\n"
+            + "  %q1 = sub i64 %q0, %one1\n"
+            + "  %back1 = select i1 %fix1, i64 %vn1, i64 0\n"
+            + "  %rhat1 = add i64 %rhat0, %back1\n"
+            + "  %big2 = icmp uge i64 %q1, 4294967296\n"
+            + "  %left2 = mul i64 %q1, %vn0\n"
+            + "  %shifted2 = shl i64 %rhat1, 32\n"
+            + "  %right2 = or i64 %shifted2, %next\n"
+            + "  %above2 = icmp ugt i64 %left2, %right2\n"
+            + "  %wrong2 = or i1 %big2, %above2\n"
+            + "  %small2 = icmp ult i64 %rhat1, 4294967296\n"
+            + "  %fix2 = and i1 %wrong2, %small2\n"
+            + "  %one2 = zext i1 %fix2 to i64\n"
+            + "  %q2 = sub i64 %q1, %one2\n"
+            + "  %back2 = select i1 %fix2, i64 %vn1, i64 0\n"
+            + "  %rhat2 = add i64 %rhat1, %back2\n"
+            + "  ret i64 %q2\n"
+            + "\}\n"
+            + "\n";
+}
+
+// The quotient of (u1 * 2^64 + u0) / v, all unsigned, for u1 < v. Both are shifted until the top
+// bit of the divisor is set.
+function decimal_udivlu_ir() -> String {
+    return "declare i64 @llvm.fshl.i64(i64, i64, i64)\n"
+            + "define i64 @burxt.dec.udivlu(i64 %u1, i64 %u0, i64 %v) \{\n"
+            + "entry:\n"
+            + "  %s = call i64 @llvm.ctlz.i64(i64 %v, i1 true)\n"
+            + "  %vs = shl i64 %v, %s\n"
+            + "  %vn1 = lshr i64 %vs, 32\n"
+            + "  %vn0 = and i64 %vs, 4294967295\n"
+            + "  %un32 = call i64 @llvm.fshl.i64(i64 %u1, i64 %u0, i64 %s)\n"
+            + "  %un10 = shl i64 %u0, %s\n"
+            + "  %un1 = lshr i64 %un10, 32\n"
+            + "  %un0 = and i64 %un10, 4294967295\n"
+            + "  %q1 = call i64 @burxt.dec.digit(i64 %un32, i64 %vn1, i64 %vn0, i64 %un1)\n"
+            + "  %top = shl i64 %un32, 32\n"
+            + "  %topnext = or i64 %top, %un1\n"
+            + "  %used = mul i64 %q1, %vs\n"
+            + "  %un21 = sub i64 %topnext, %used\n"
+            + "  %q0 = call i64 @burxt.dec.digit(i64 %un21, i64 %vn1, i64 %vn0, i64 %un0)\n"
+            + "  %upper = shl i64 %q1, 32\n"
+            + "  %q = or i64 %upper, %q0\n"
+            + "  ret i64 %q\n"
+            + "\}\n"
+            + "\n";
+}
+
+// p / d rounded by the contract, for operands that are one word each. Magnitudes are compared UNSIGNED: |d| may
 // be 2^63, and |r| < |d| so 2|r| < 2^64. MIN / -1 is the one quotient that is not an i64.
 function decimal_round_ir(mode: String) -> String {
     let mutable tie: String = "  %bump = icmp uge i64 %r2, %absd\n";
@@ -5898,6 +5919,70 @@ function decimal_round_ir(mode: String) -> String {
             + "  ret i64 %answer\n\}\n\n";
 }
 
+// Divide the 128-bit magnitude hi:lo by the unsigned d, round by the contract, give it the sign of
+// `sign`, and die if that is not an Int. hi >= d means the quotient needs more than 64 bits.
+function decimal_finish_ir(mode: String) -> String {
+    let mutable tie: String = "  %up = icmp uge i64 %r, %rest\n";
+    if mode == "half_even" {
+        tie = "  %gt = icmp ugt i64 %r, %rest\n"
+                + "  %eq = icmp eq i64 %r, %rest\n"
+                + "  %lsb = and i64 %q, 1\n"
+                + "  %odd = icmp ne i64 %lsb, 0\n"
+                + "  %toeven = and i1 %eq, %odd\n"
+                + "  %up = or i1 %gt, %toeven\n";
+    }
+    return "define i64 @burxt.dec.finish." + mode + "(i64 %hi, i64 %lo, i64 %d, i64 %sign) \{\n"
+            + "entry:\n"
+            + "  %zero = icmp eq i64 %d, 0\n"
+            + "  br i1 %zero, label %by_zero, label %nonzero\n"
+            + "by_zero:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.divzero_msg)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "nonzero:\n"
+            + "  %wide = icmp uge i64 %hi, %d\n"
+            + "  br i1 %wide, label %over, label %divide\n"
+            + "divide:\n"
+            + "  %q = call i64 @burxt.dec.udivlu(i64 %hi, i64 %lo, i64 %d)\n"
+            + "  %used = mul i64 %q, %d\n"
+            + "  %r = sub i64 %lo, %used\n"
+            // r < d, so comparing it with d - r is comparing 2r with d without the overflow.
+            + "  %rest = sub i64 %d, %r\n"
+            + tie
+            // The largest magnitude with this sign: 2^63 - 1, or 2^63 when negative.
+            + "  %negative = lshr i64 %sign, 63\n"
+            + "  %limit = add i64 9223372036854775807, %negative\n"
+            + "  %qbig = icmp ugt i64 %q, %limit\n"
+            + "  br i1 %qbig, label %over, label %range\n"
+            + "range:\n"
+            + "  %bump = zext i1 %up to i64\n"
+            + "  %m = add i64 %q, %bump\n"
+            + "  %past = icmp ugt i64 %m, %limit\n"
+            + "  br i1 %past, label %over, label %ok\n"
+            + "over:\n"
+            + "  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.overflow_msg)\n"
+            + "  call void @exit(i32 70)\n"
+            + "  unreachable\n"
+            + "ok:\n"
+            + "  %isneg = icmp slt i64 %sign, 0\n"
+            + "  %flipped = sub i64 0, %m\n"
+            + "  %answer = select i1 %isneg, i64 %flipped, i64 %m\n"
+            + "  ret i64 %answer\n\}\n\n";
+}
+
+// hi:lo = |a| * |b|, and %sign, whose sign bit is the product's.
+function decimal_product_ir() -> String {
+    return "  %aneg = sub i64 0, %a\n"
+            + "  %aisneg = icmp slt i64 %a, 0\n"
+            + "  %ma = select i1 %aisneg, i64 %aneg, i64 %a\n"
+            + "  %bneg = sub i64 0, %b\n"
+            + "  %bisneg = icmp slt i64 %b, 0\n"
+            + "  %mb = select i1 %bisneg, i64 %bneg, i64 %b\n"
+            + "  %hi = call i64 @burxt.dec.umulhi(i64 %ma, i64 %mb)\n"
+            + "  %lo = mul i64 %ma, %mb\n"
+            + "  %sign = xor i64 %a, %b\n";
+}
+
 // round(a * b / pow), for pow from 10^1 to 10^18.
 function decimal_mul_ir(mode: String) -> String {
     return "define i64 @burxt.dec.mul." + mode + "(i64 %a, i64 %b, i64 %pow) \{\n"
@@ -5909,12 +5994,9 @@ function decimal_mul_ir(mode: String) -> String {
             + "  %near = call i64 @burxt.dec.round." + mode + "(i64 %product, i64 %pow)\n"
             + "  ret i64 %near\n"
             + "wide:\n"
-            + "  %aw = sext i64 %a to i128\n"
-            + "  %bw = sext i64 %b to i128\n"
-            + "  %raw = mul i128 %aw, %bw\n"
-            + "  %dw = sext i64 %pow to i128\n"
-            + "  %rounded = call i128 @burxt.round." + mode + "(i128 %raw, i128 %dw)\n"
-            + "  %answer = call i64 @burxt.dec.narrow(i128 %rounded)\n"
+            + decimal_product_ir()
+            + "  %answer = call i64 @burxt.dec.finish." + mode
+            + "(i64 %hi, i64 %lo, i64 %pow, i64 %sign)\n"
             + "  ret i64 %answer\n\}\n\n";
 }
 
@@ -5929,10 +6011,9 @@ function decimal_widen_ir() -> String {
             + "  %near = mul nsw i64 %a, %b\n"
             + "  br label %have\n"
             + "wide:\n"
-            + "  %aw = sext i64 %a to i128\n"
-            + "  %bw = sext i64 %b to i128\n"
-            + "  %raw = mul i128 %aw, %bw\n"
-            + "  %far = call i64 @burxt.dec.narrow(i128 %raw)\n"
+            + decimal_product_ir()
+            // Dividing by 1 drops nothing and leaves only the range check.
+            + "  %far = call i64 @burxt.dec.finish.half_up(i64 %hi, i64 %lo, i64 1, i64 %sign)\n"
             + "  br label %have\n"
             + "have:\n"
             + "  %p = phi i64 [ %near, %small ], [ %far, %wide ]\n"
@@ -5966,24 +6047,55 @@ function decimal_div_ir(mode: String) -> String {
             + "  %near = call i64 @burxt.dec.round." + mode + "(i64 %scaled, i64 %b)\n"
             + "  ret i64 %near\n"
             + "wide:\n"
-            + "  %aw = sext i64 %a to i128\n"
-            + "  %pw = sext i64 %pow to i128\n"
-            + "  %raw = mul i128 %aw, %pw\n"
-            + "  %bw = sext i64 %b to i128\n"
-            + "  %rounded = call i128 @burxt.round." + mode + "(i128 %raw, i128 %bw)\n"
-            + "  %answer = call i64 @burxt.dec.narrow(i128 %rounded)\n"
+            // a * pow as two words; pow is positive, so the sign is that of a / b.
+            + "  %aneg = sub i64 0, %a\n"
+            + "  %aisneg = icmp slt i64 %a, 0\n"
+            + "  %ma = select i1 %aisneg, i64 %aneg, i64 %a\n"
+            + "  %hi = call i64 @burxt.dec.umulhi(i64 %ma, i64 %pow)\n"
+            + "  %lo = mul i64 %ma, %pow\n"
+            + "  %bneg = sub i64 0, %b\n"
+            + "  %bisneg = icmp slt i64 %b, 0\n"
+            + "  %mb = select i1 %bisneg, i64 %bneg, i64 %b\n"
+            + "  %sign = xor i64 %a, %b\n"
+            + "  %answer = call i64 @burxt.dec.finish." + mode
+            + "(i64 %hi, i64 %lo, i64 %mb, i64 %sign)\n"
             + "  ret i64 %answer\n\}\n\n";
 }
 
-// round(a * b / pow) where pow is past an i64, so there is no 64-bit path.
+// round(a * b / (10^18 * pow)), for pow from 10^1 to 10^18, where the divisor is past 64 bits:
+// divide by 10^18, then by pow. The quotient is under 2^63, since |a * b| <= 2^126.
 function decimal_far_ir(mode: String) -> String {
-    return "define i64 @burxt.dec.far." + mode + "(i64 %a, i64 %b, i128 %pow) \{\n"
+    let mutable tie: String = "  %up = icmp uge i64 %r2, %rest\n";
+    if mode == "half_even" {
+        tie = "  %gt = icmp ugt i64 %r2, %rest\n"
+                + "  %eq = icmp eq i64 %r2, %rest\n"
+                + "  %lsb = and i64 %q, 1\n"
+                + "  %odd = icmp ne i64 %lsb, 0\n"
+                + "  %sticky = icmp ne i64 %r1, 0\n"
+                + "  %away = or i1 %odd, %sticky\n"
+                + "  %tied = and i1 %eq, %away\n"
+                + "  %up = or i1 %gt, %tied\n";
+    }
+    return "define i64 @burxt.dec.far." + mode + "(i64 %a, i64 %b, i64 %pow) \{\n"
             + "entry:\n"
-            + "  %aw = sext i64 %a to i128\n"
-            + "  %bw = sext i64 %b to i128\n"
-            + "  %raw = mul i128 %aw, %bw\n"
-            + "  %rounded = call i128 @burxt.round." + mode + "(i128 %raw, i128 %pow)\n"
-            + "  %answer = call i64 @burxt.dec.narrow(i128 %rounded)\n"
+            + decimal_product_ir()
+            + "  %top = udiv i64 %hi, 1000000000000000000\n"
+            + "  %over = urem i64 %hi, 1000000000000000000\n"
+            + "  %low = call i64 @burxt.dec.udivlu(i64 %over, i64 %lo, i64 1000000000000000000)\n"
+            + "  %used1 = mul i64 %low, 1000000000000000000\n"
+            + "  %r1 = sub i64 %lo, %used1\n"
+            // `top` is at most 4 and `pow` at least 10, so this quotient fits 64 bits.
+            + "  %q = call i64 @burxt.dec.udivlu(i64 %top, i64 %low, i64 %pow)\n"
+            + "  %used2 = mul i64 %q, %pow\n"
+            + "  %r2 = sub i64 %low, %used2\n"
+            // The remainder is r2 * 10^18 + r1, and 10^18 * pow is even.
+            + "  %rest = sub i64 %pow, %r2\n"
+            + tie
+            + "  %bump = zext i1 %up to i64\n"
+            + "  %m = add i64 %q, %bump\n"
+            + "  %isneg = icmp slt i64 %sign, 0\n"
+            + "  %flipped = sub i64 0, %m\n"
+            + "  %answer = select i1 %isneg, i64 %flipped, i64 %m\n"
             + "  ret i64 %answer\n\}\n\n";
 }
 

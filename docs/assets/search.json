@@ -4201,6 +4201,20 @@
  },
  {
   "kind": "function",
+  "name": "os_is_utf8",
+  "text": "lib/os.bx",
+  "url": "/reference/os.html#os-is-utf8",
+  "where": "pure function os_is_utf8(bytes: [u8], size: Int) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "os_text_of_bytes",
+  "text": "lib/os.bx",
+  "url": "/reference/os.html#os-text-of-bytes",
+  "where": "pure function os_text_of_bytes(bytes: [u8], size: Int) -> String"
+ },
+ {
+  "kind": "function",
   "name": "os_read_all",
   "text": "lib/os.bx",
   "url": "/reference/os.html#os-read-all",

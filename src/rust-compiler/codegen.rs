@@ -23,18 +23,18 @@
 //!     "%lld.%0*lld" so 5997 with scale 2 prints "59.97" — never a float.
 //!
 //! Rounding:
-//!   * Operations that round (Decimal*Decimal, division) call a tiny generated
-//!     helper `@burxt.round.<mode>(p, d)` = p/d rounded per the mode, built
-//!     from sdiv/srem plus a tie adjustment. One helper per mode per module,
-//!     created lazily — keeps expression codegen simple and the IR readable.
-//!   * Those helpers work in **i128**, and so do the hidden intermediates
-//!     (the double-scale product A*B and the pre-scaled dividend A*10^S).
-//!     Values are i64; only intermediates need the extra headroom, and this
-//!     is where the old compiler reported "overflow" for results that fit
-//!     perfectly. The final narrowing back to i64 is checked, so the
-//!     overflow error now fires only when the RESULT genuinely doesn't fit.
-//!   * **128 bits only when 64 will not do** (`@burxt.dec.*`): a 32-bit target
-//!     pays a compiler-rt call for every i128 multiply and divide.
+//!   * Operations that round (Decimal*Decimal, division) call small generated
+//!     helpers, `@burxt.dec.*`: truncating division plus a tie adjustment by
+//!     the contract. One per operation and mode per module, created lazily —
+//!     keeps expression codegen simple and the IR readable.
+//!   * The hidden intermediates (the double-scale product A*B and the
+//!     pre-scaled dividend A*10^S) get 128 bits of headroom. Values are i64;
+//!     only intermediates need more, and this is where the old compiler
+//!     reported "overflow" for results that fit perfectly. The final narrowing
+//!     back to i64 is checked, so the overflow error fires only when the
+//!     RESULT genuinely doesn't fit.
+//!   * **No i128 is emitted**: a 32-bit target pays a compiler-rt call for every
+//!     i128 multiply and divide, so the 128 bits are two i64 halves.
 //!
 //! Runtime checks (silently wrong numbers are never an option):
 //!   * Every +, -, * goes through `@burxt.checked.<op>`, built on LLVM's
@@ -65,8 +65,6 @@ pub struct CodeGen<'ctx> {
     builder: Builder<'ctx>,
     /// name -> (stack slot, type); reset per function
     vars: HashMap<String, (PointerValue<'ctx>, Type)>,
-    /// lazily created rounding helpers, one per mode used by the program
-    round_fns: HashMap<Rounding, FunctionValue<'ctx>>,
     /// lazily created overflow-checked arithmetic helpers, one per operator
     checked_fns: HashMap<BinOp, FunctionValue<'ctx>>,
     /// user function name -> its LLVM function (mangled `bx.<name>`)
@@ -79,8 +77,6 @@ pub struct CodeGen<'ctx> {
     cdouble_fn: Option<FunctionValue<'ctx>>,
     /// lazily created array bounds-check helper
     index_check_fn: Option<FunctionValue<'ctx>>,
-    /// lazily created i128 -> i64 checked narrowing helper
-    narrow_check_fn: Option<FunctionValue<'ctx>>,
     /// lazily created string byte-scan helpers
     /// the bump cursor for region allocation — ONE logical offset across every chunk, so a
     /// region mark is an integer and the chunk table is `alloc_fn`'s business alone
@@ -239,14 +235,12 @@ impl<'ctx> CodeGen<'ctx> {
             module,
             builder,
             vars: HashMap::new(),
-            round_fns: HashMap::new(),
             checked_fns: HashMap::new(),
             user_fns: HashMap::new(),
             extern_sigs: HashMap::new(),
             cint_fn: None,
             cdouble_fn: None,
             index_check_fn: None,
-            narrow_check_fn: None,
             heap: None,
             alloc_fn: None,
             strings: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -2392,36 +2386,10 @@ impl<'ctx> CodeGen<'ctx> {
                 ))
             }
             Type::Decimal { scale, .. } => {
-                // Split |scaled value| into integer and fractional parts, exactly.
-                // The sign is printed separately: deriving it from int_part alone
-                // would drop it for values like -0.50, where int_part is 0.
-                // The split happens in i128 so that the most negative
-                // representable value stays printable (|i64::MIN| needs 64
-                // unsigned bits), and the parts print with %llu — they are
-                // magnitudes, never negative.
-                let val = val.into_int_value();
-                let i64t = self.ctx.i64_type();
-                let i128t = self.ctx.i128_type();
-
-                let is_neg = self
-                    .builder
-                    .build_int_compare(inkwell::IntPredicate::SLT, val, i64t.const_zero(), "is_neg")
-                    .map_err(|e| e.to_string())?;
-                let wide = self.widen(val)?;
-                let abs = self.build_abs_wide(wide)?;
-
-                let minus = self.global_str("-", "str_minus");
-                let empty = self.global_str("", "str_empty");
-                let sign = self
-                    .builder
-                    .build_select(is_neg, minus, empty, "sign")
-                    .map_err(|e| e.to_string())?;
-
                 // **Rendered in Burxt, not by the host's `snprintf`.** See `build_decimal_text`
                 // — the arithmetic was always exact and the last step, turning it into the
-                // characters a reader sees, used to be whatever libc the target had. `%s` and
-                // `sign` above are now unused by this path and stay only for the `Int` branch.
-                let _ = (is_neg, abs, sign, i128t, wide);
+                // characters a reader sees, used to be whatever libc the target had.
+                let val = val.into_int_value();
                 let text = self.build_decimal_text(val, *scale)?;
                 let fmt = self.global_str("%s", "fmt_dec_text");
                 let arguments: Vec<BasicMetadataValueEnum> = vec![fmt.into(), text.into()];
@@ -2745,15 +2713,8 @@ impl<'ctx> CodeGen<'ctx> {
                                 if shift <= 18 {
                                     self.build_dec_mul(mode, l, r, shift as u32)
                                 } else {
-                                    // 10^shift does not fit an i64, so there is no i64 path.
-                                    let l128 = self.widen(l)?;
-                                    let r128 = self.widen(r)?;
-                                    let raw = self
-                                        .builder
-                                        .build_int_mul(l128, r128, "mul_raw")
-                                        .map_err(|e| e.to_string())?;
-                                    let pow = self.pow10_i128(shift as u32);
-                                    self.build_round_div(mode, raw, pow)
+                                    // 10^shift does not fit an i64, so it is divided in two steps.
+                                    self.build_dec_far(mode, l, r, shift as u32)
                                 }
                             }
                         } else {
@@ -7515,33 +7476,15 @@ impl<'ctx> CodeGen<'ctx> {
         Ok(f)
     }
 
-    /// Emit a call to `round(p / d)` under the given mode.
-    fn build_round_div(
-        &mut self,
-        mode: Rounding,
-        p: IntValue<'ctx>,
-        d: IntValue<'ctx>,
-    ) -> Result<IntValue<'ctx>, String> {
-        let f = self.round_fn(mode)?;
-        let call = self
-            .builder
-            .build_call(f, &[p.into(), d.into()], "round")
-            .map_err(|e| e.to_string())?;
-        let wide = match call.try_as_basic_value() {
-            inkwell::values::ValueKind::Basic(v) => v.into_int_value(),
-            _ => return Err("rounding helper returned void".to_string()),
-        };
-        self.build_narrow_to_i64(wide)
-    }
-
     // ---- Decimal multiply and divide without 128 bits where 64 will do --------------------------
     //
     // A 32-bit target gets 128-bit multiply and divide by calling compiler-rt (`__multi3`,
-    // `__divti3`, `__udivti3`), which a browser host supplies in BigInt: 660 ns a multiply in wasm
-    // against 5 ns natively. So each helper below does the whole operation in i64 when the exact
-    // intermediate fits one, and takes the i128 path otherwise. Both give the same result — the
-    // i64 path computes the same exact quotient, remainder and tie — and the IR does not depend on
-    // the target. `decimal_ir` in the Burxt compiler is the same set.
+    // `__divti3`, `__udivti3`), which a browser host supplies in BigInt: about 850 ns a multiply in
+    // wasm against 6 ns natively. So no i128 is emitted at all. Each helper below does the whole
+    // operation in i64 when the exact intermediate fits one; otherwise it holds the exact product as
+    // an unsigned magnitude in two 64-bit halves, divides it by long division on 32-bit digits, and
+    // applies the sign at the end. Both paths compute the same exact quotient, remainder and tie,
+    // and the IR does not depend on the target. `decimal_ir` in the Burxt compiler is the same set.
     //
     // **The bound for a product.** Let x = a ^ (a >> 63), which is a when a >= 0 and -a-1
     // otherwise. If x has z leading zeros then x < 2^(64-z), so |a| <= 2^(64-z). Hence
@@ -7722,11 +7665,8 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder.build_return(Some(&answer)).map_err(err)?;
 
                 self.builder.position_at_end(slow_bb);
-                let a128 = self.widen(args[0])?;
-                let b128 = self.widen(args[1])?;
-                let raw = self.builder.build_int_mul(a128, b128, "mul_raw").map_err(err)?;
-                let d128 = self.widen(args[2])?;
-                let answer = self.build_round_div(mode, raw, d128)?;
+                let (hi, lo, sign) = self.build_wide_product(args[0], args[1])?;
+                let answer = self.build_dec_finish(mode, hi, lo, args[2], sign)?;
                 self.builder.build_return(Some(&answer)).map_err(err)?;
 
                 if let Some(bb) = saved_block {
@@ -7769,17 +7709,18 @@ impl<'ctx> CodeGen<'ctx> {
                 self.builder.build_unconditional_branch(have_bb).map_err(err)?;
 
                 // Widening only grows a magnitude, so a product outside i64 has already
-                // overflowed: narrow it first, and the i128 never has to hold product * 10^18.
+                // overflowed: narrow it first. Dividing the 128-bit product by 1 drops nothing and
+                // leaves only the range check.
                 self.builder.position_at_end(slow_bb);
-                let a128 = self.widen(args[0])?;
-                let b128 = self.widen(args[1])?;
-                let raw = self.builder.build_int_mul(a128, b128, "mul_raw").map_err(err)?;
-                let narrowed = self.build_narrow_to_i64(raw)?;
+                let (hi, lo, sign) = self.build_wide_product(args[0], args[1])?;
+                let by_one = i64t.const_int(1, false);
+                let narrowed = self.build_dec_finish(Rounding::HalfUp, hi, lo, by_one, sign)?;
+                let slow_end = self.builder.get_insert_block().ok_or("codegen bug: no block")?;
                 self.builder.build_unconditional_branch(have_bb).map_err(err)?;
 
                 self.builder.position_at_end(have_bb);
                 let product = self.builder.build_phi(i64t, "exact").map_err(err)?;
-                product.add_incoming(&[(&small, entry_fast), (&narrowed, slow_bb)]);
+                product.add_incoming(&[(&small, entry_fast), (&narrowed, slow_end)]);
                 let product = product.as_basic_value().into_int_value();
                 // p * pow is an i64 exactly when p is within [MIN / pow, MAX / pow]; truncation
                 // toward zero makes both of those the right ends.
@@ -7844,13 +7785,14 @@ impl<'ctx> CodeGen<'ctx> {
                 let answer = self.build_dec_round(mode, scaled, args[1])?;
                 self.builder.build_return(Some(&answer)).map_err(err)?;
 
+                // a * 10^scale as two halves; 10^scale is positive, so the sign is that of a / b.
                 self.builder.position_at_end(slow_bb);
-                let a128 = self.widen(args[0])?;
-                let pow128 = self.widen(args[2])?;
-                let scaled =
-                    self.builder.build_int_mul(a128, pow128, "div_prescale").map_err(err)?;
-                let b128 = self.widen(args[1])?;
-                let answer = self.build_round_div(mode, scaled, b128)?;
+                let abs_a = self.build_abs_wide(args[0])?;
+                let hi = self.build_umulhi(abs_a, args[2])?;
+                let lo = self.builder.build_int_mul(abs_a, args[2], "prescaled_lo").map_err(err)?;
+                let abs_b = self.build_abs_wide(args[1])?;
+                let sign = self.builder.build_xor(args[0], args[1], "sign_of").map_err(err)?;
+                let answer = self.build_dec_finish(mode, hi, lo, abs_b, sign)?;
                 self.builder.build_return(Some(&answer)).map_err(err)?;
 
                 if let Some(bb) = saved_block {
@@ -7862,185 +7804,355 @@ impl<'ctx> CodeGen<'ctx> {
         self.call_dec(f, &[a.into(), b.into(), pow.into()])
     }
 
-    /// Sign-extend an i64 value to i128 for intermediate arithmetic.
-    fn widen(&self, v: IntValue<'ctx>) -> Result<IntValue<'ctx>, String> {
-        self.builder
-            .build_int_s_extend(v, self.ctx.i128_type(), "widen")
-            .map_err(|e| e.to_string())
+    // ---- 128 bits, in two 64-bit halves --------------------------------------------------------
+
+    /// The high 64 bits of the unsigned product `a * b`, from four 32x32 partial products. The low
+    /// 64 bits are the ordinary wrapping `mul`.
+    fn build_umulhi(
+        &mut self,
+        a: IntValue<'ctx>,
+        b: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let name = "burxt.dec.umulhi";
+        let f = match self.module.get_function(name) {
+            Some(f) => f,
+            None => {
+                let err = |e: inkwell::builder::BuilderError| e.to_string();
+                let saved_block = self.builder.get_insert_block();
+                let (f, args) = self.open_dec_fn(name, 2);
+                let i64t = self.ctx.i64_type();
+                let half = i64t.const_int(32, false);
+                let low = i64t.const_int(0xffff_ffff, false);
+                let al = self.builder.build_and(args[0], low, "al").map_err(err)?;
+                let ah = self.builder.build_right_shift(args[0], half, false, "ah").map_err(err)?;
+                let bl = self.builder.build_and(args[1], low, "bl").map_err(err)?;
+                let bh = self.builder.build_right_shift(args[1], half, false, "bh").map_err(err)?;
+                let p0 = self.builder.build_int_mul(al, bl, "p0").map_err(err)?;
+                let p1 = self.builder.build_int_mul(al, bh, "p1").map_err(err)?;
+                let p2 = self.builder.build_int_mul(ah, bl, "p2").map_err(err)?;
+                let p3 = self.builder.build_int_mul(ah, bh, "p3").map_err(err)?;
+                // The middle column: three values under 2^32, so it cannot wrap.
+                let c0 = self.builder.build_right_shift(p0, half, false, "c0").map_err(err)?;
+                let c1 = self.builder.build_and(p1, low, "c1").map_err(err)?;
+                let c2 = self.builder.build_and(p2, low, "c2").map_err(err)?;
+                let mid = self.builder.build_int_add(c0, c1, "mid1").map_err(err)?;
+                let mid = self.builder.build_int_add(mid, c2, "mid").map_err(err)?;
+                let u1 = self.builder.build_right_shift(p1, half, false, "u1").map_err(err)?;
+                let u2 = self.builder.build_right_shift(p2, half, false, "u2").map_err(err)?;
+                let um = self.builder.build_right_shift(mid, half, false, "um").map_err(err)?;
+                let hi = self.builder.build_int_add(p3, u1, "hi1").map_err(err)?;
+                let hi = self.builder.build_int_add(hi, u2, "hi2").map_err(err)?;
+                let hi = self.builder.build_int_add(hi, um, "hi").map_err(err)?;
+                self.builder.build_return(Some(&hi)).map_err(err)?;
+                if let Some(bb) = saved_block {
+                    self.builder.position_at_end(bb);
+                }
+                f
+            }
+        };
+        self.call_dec(f, &[a.into(), b.into()])
     }
 
-    /// 10^scale as an i128 constant (scale <= 18, so this always fits).
-    fn pow10_i128(&self, exp: u32) -> IntValue<'ctx> {
-        self.ctx
-            .i128_type()
-            .const_int_arbitrary_precision(&pow10_words(exp))
+    /// `|a| * |b|` as (high half, low half), and a value whose sign bit is the product's sign.
+    fn build_wide_product(
+        &mut self,
+        a: IntValue<'ctx>,
+        b: IntValue<'ctx>,
+    ) -> Result<(IntValue<'ctx>, IntValue<'ctx>, IntValue<'ctx>), String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let abs_a = self.build_abs_wide(a)?;
+        let abs_b = self.build_abs_wide(b)?;
+        let hi = self.build_umulhi(abs_a, abs_b)?;
+        let lo = self.builder.build_int_mul(abs_a, abs_b, "product_lo").map_err(err)?;
+        let sign = self.builder.build_xor(a, b, "sign_of").map_err(err)?;
+        Ok((hi, lo, sign))
     }
 
-    /// Narrow i128 -> i64, dying loudly if the value does not fit. This is the
-    /// ONLY place the overflow error can now come from for decimal
-    /// multiplication and division — so when it fires, the RESULT really
-    /// doesn't fit, not merely an intermediate.
-    fn build_narrow_to_i64(&mut self, v: IntValue<'ctx>) -> Result<IntValue<'ctx>, String> {
-        let f = self.narrow_fn()?;
-        let call = self
-            .builder
-            .build_call(f, &[v.into()], "narrow")
-            .map_err(|e| e.to_string())?;
-        match call.try_as_basic_value() {
-            inkwell::values::ValueKind::Basic(v) => Ok(v.into_int_value()),
-            _ => Err("narrowing helper returned void".to_string()),
-        }
-    }
-
-    /// Get (or lazily define) `i64 @burxt.checked.narrow(i128)`.
-    fn narrow_fn(&mut self) -> Result<FunctionValue<'ctx>, String> {
-        if let Some(f) = self.narrow_check_fn {
+    /// One 32-bit digit of a long division by a normalised divisor `vn1:vn0`: the estimate
+    /// `num / vn1` corrected at most twice (Knuth's Algorithm D, as in Hacker's Delight `divlu`).
+    fn dec_digit_fn(&mut self) -> Result<FunctionValue<'ctx>, String> {
+        let name = "burxt.dec.digit";
+        if let Some(f) = self.module.get_function(name) {
             return Ok(f);
         }
         let err = |e: inkwell::builder::BuilderError| e.to_string();
+        use inkwell::IntPredicate::*;
         let saved_block = self.builder.get_insert_block();
-
+        let (f, args) = self.open_dec_fn(name, 4);
+        let (num, vn1, vn0, next) = (args[0], args[1], args[2], args[3]);
         let i64t = self.ctx.i64_type();
-        let i128t = self.ctx.i128_type();
-        let fn_ty = i64t.fn_type(&[i128t.into()], false);
-        let f = self.module.add_function("burxt.checked.narrow", fn_ty, None);
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let panic_bb = self.ctx.append_basic_block(f, "doesnt_fit");
-        let ok_bb = self.ctx.append_basic_block(f, "ok");
-
-        self.builder.position_at_end(entry);
-        let v = f.get_nth_param(0).unwrap().into_int_value();
-        // Round-trip through i64: if truncating then sign-extending changes
-        // the value, it never fitted.
-        let trunc = self.builder.build_int_truncate(v, i64t, "trunc").map_err(err)?;
-        let back = self.builder.build_int_s_extend(trunc, i128t, "back").map_err(err)?;
-        let fits = self
-            .builder
-            .build_int_compare(inkwell::IntPredicate::EQ, v, back, "fits")
-            .map_err(err)?;
-        self.builder.build_conditional_branch(fits, ok_bb, panic_bb).map_err(err)?;
-
-        self.builder.position_at_end(panic_bb);
-        self.build_panic(
-            "burxt runtime error: arithmetic overflow — the exact result no \
-             longer fits in the value range\n",
-        )?;
-
-        self.builder.position_at_end(ok_bb);
-        self.builder.build_return(Some(&trunc)).map_err(err)?;
-
+        let half = i64t.const_int(32, false);
+        let base = i64t.const_int(1 << 32, false);
+        let zero = i64t.const_zero();
+        let mut q = self.builder.build_int_unsigned_div(num, vn1, "q").map_err(err)?;
+        let used = self.builder.build_int_mul(q, vn1, "used").map_err(err)?;
+        let mut rhat = self.builder.build_int_sub(num, used, "rhat").map_err(err)?;
+        for _ in 0..2 {
+            let big = self.builder.build_int_compare(UGE, q, base, "big").map_err(err)?;
+            let left = self.builder.build_int_mul(q, vn0, "left").map_err(err)?;
+            let shifted = self.builder.build_left_shift(rhat, half, "shifted").map_err(err)?;
+            let right = self.builder.build_or(shifted, next, "right").map_err(err)?;
+            let above = self.builder.build_int_compare(UGT, left, right, "above").map_err(err)?;
+            let wrong = self.builder.build_or(big, above, "wrong").map_err(err)?;
+            // Once rhat has reached 2^32 the estimate is right, and `right` above has wrapped.
+            let small = self.builder.build_int_compare(ULT, rhat, base, "small").map_err(err)?;
+            let fix = self.builder.build_and(wrong, small, "fix").map_err(err)?;
+            let one = self.builder.build_int_z_extend(fix, i64t, "one").map_err(err)?;
+            q = self.builder.build_int_sub(q, one, "q_fixed").map_err(err)?;
+            let back = self
+                .builder
+                .build_select(fix, vn1, zero, "back")
+                .map_err(err)?
+                .into_int_value();
+            rhat = self.builder.build_int_add(rhat, back, "rhat_fixed").map_err(err)?;
+        }
+        self.builder.build_return(Some(&q)).map_err(err)?;
         if let Some(bb) = saved_block {
             self.builder.position_at_end(bb);
         }
-        self.narrow_check_fn = Some(f);
         Ok(f)
     }
 
-    /// Get (or lazily define) the rounding helper for `mode`:
-    ///   i64 @burxt.round.<mode>(i64 %p, i64 %d) = p/d rounded per the mode.
-    ///
-    /// Both modes start from truncating division (q = sdiv, r = srem) and then
-    /// decide whether to bump q one step away from zero:
-    ///   RoundHalfUp:   bump when 2|r| >= |d|            (ties away from zero)
-    ///   RoundHalfEven: bump when 2|r| >  |d|, or on an
-    ///                  exact tie (2|r| == |d|) when q is odd (ties to even)
-    fn round_fn(&mut self, mode: Rounding) -> Result<FunctionValue<'ctx>, String> {
-        if let Some(f) = self.round_fns.get(&mode) {
-            return Ok(*f);
-        }
-        let saved_block = self.builder.get_insert_block();
-
-        // The helper works in i128: the caller's operands are widened i64s or
-        // a pre-scaled product, so no intermediate here can overflow.
-        let i128t = self.ctx.i128_type();
-        let fn_ty = i128t.fn_type(&[i128t.into(), i128t.into()], false);
-        let name = match mode {
-            Rounding::HalfEven => "burxt.round.half_even",
-            Rounding::HalfUp => "burxt.round.half_up",
-        };
-        let f = self.module.add_function(name, fn_ty, None);
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let div0_bb = self.ctx.append_basic_block(f, "div_by_zero");
-        let main_bb = self.ctx.append_basic_block(f, "main");
-        self.builder.position_at_end(entry);
-
-        let p = f.get_nth_param(0).unwrap().into_int_value();
-        let d = f.get_nth_param(1).unwrap().into_int_value();
-
-        let err = |e: inkwell::builder::BuilderError| e.to_string();
-
-        // The only division that cannot produce a value is d == 0 (i128 has
-        // room for every quotient of our i64-derived operands). It becomes a
-        // named runtime error instead of a raw SIGFPE.
-        let is_zero = self
-            .builder
-            .build_int_compare(inkwell::IntPredicate::EQ, d, i128t.const_zero(), "d_is_zero")
-            .map_err(err)?;
-        self.builder.build_conditional_branch(is_zero, div0_bb, main_bb).map_err(err)?;
-
-        self.builder.position_at_end(div0_bb);
-        self.build_panic("burxt runtime error: division by zero\n")?;
-
-        self.builder.position_at_end(main_bb);
-        let q = self.builder.build_int_signed_div(p, d, "q").map_err(err)?;
-        let r = self.builder.build_int_signed_rem(p, d, "r").map_err(err)?;
-        let abs_r = self.build_abs_wide(r)?;
-        let abs_d = self.build_abs_wide(d)?;
-        let two = i128t.const_int(2, false);
-        // In i128 the tie test cannot overflow: |r| < |d| <= 10^36 or so.
-        let r2 = self.builder.build_int_mul(abs_r, two, "r2").map_err(err)?;
-
-        use inkwell::IntPredicate::*;
-        let need_bump = match mode {
-            Rounding::HalfUp => self
-                .builder
-                .build_int_compare(SGE, r2, abs_d, "half_or_more")
-                .map_err(err)?,
-            Rounding::HalfEven => {
-                let gt = self.builder.build_int_compare(SGT, r2, abs_d, "over_half").map_err(err)?;
-                let eq = self.builder.build_int_compare(EQ, r2, abs_d, "exact_tie").map_err(err)?;
-                let q_lsb = self
-                    .builder
-                    .build_and(q, i128t.const_int(1, false), "q_lsb")
-                    .map_err(err)?;
-                let q_odd = self
-                    .builder
-                    .build_int_compare(NE, q_lsb, i128t.const_zero(), "q_odd")
-                    .map_err(err)?;
-                let tie_to_even = self.builder.build_and(eq, q_odd, "tie_to_even").map_err(err)?;
-                self.builder.build_or(gt, tie_to_even, "need_bump").map_err(err)?
+    /// The 64-bit quotient of `(u1 * 2^64 + u0) / v`, all unsigned, for `u1 < v`. The remainder is
+    /// `u0 - q * v`, wrapping.
+    fn build_udivlu(
+        &mut self,
+        u1: IntValue<'ctx>,
+        u0: IntValue<'ctx>,
+        v: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let name = "burxt.dec.udivlu";
+        let f = match self.module.get_function(name) {
+            Some(f) => f,
+            None => {
+                let err = |e: inkwell::builder::BuilderError| e.to_string();
+                let digit = self.dec_digit_fn()?;
+                let saved_block = self.builder.get_insert_block();
+                let (f, args) = self.open_dec_fn(name, 3);
+                let (u1, u0, v) = (args[0], args[1], args[2]);
+                let i64t = self.ctx.i64_type();
+                let half = i64t.const_int(32, false);
+                let low = i64t.const_int(0xffff_ffff, false);
+                let ctlz = inkwell::intrinsics::Intrinsic::find("llvm.ctlz")
+                    .and_then(|i| i.get_declaration(&self.module, &[i64t.into()]))
+                    .ok_or("cannot declare llvm.ctlz")?;
+                let fshl = inkwell::intrinsics::Intrinsic::find("llvm.fshl")
+                    .and_then(|i| i.get_declaration(&self.module, &[i64t.into()]))
+                    .ok_or("cannot declare llvm.fshl")?;
+                // Normalise: shift the divisor until its top bit is set, and the dividend with it.
+                let zero_is_poison = self.ctx.bool_type().const_int(1, false);
+                let s = self.call_dec(ctlz, &[v.into(), zero_is_poison.into()])?;
+                let vs = self.builder.build_left_shift(v, s, "vs").map_err(err)?;
+                let vn1 = self.builder.build_right_shift(vs, half, false, "vn1").map_err(err)?;
+                let vn0 = self.builder.build_and(vs, low, "vn0").map_err(err)?;
+                let un32 = self.call_dec(fshl, &[u1.into(), u0.into(), s.into()])?;
+                let un10 = self.builder.build_left_shift(u0, s, "un10").map_err(err)?;
+                let un1 = self.builder.build_right_shift(un10, half, false, "un1").map_err(err)?;
+                let un0 = self.builder.build_and(un10, low, "un0").map_err(err)?;
+                let q1 = self.call_dec(digit, &[un32.into(), vn1.into(), vn0.into(), un1.into()])?;
+                let top = self.builder.build_left_shift(un32, half, "top").map_err(err)?;
+                let top = self.builder.build_or(top, un1, "top_next").map_err(err)?;
+                let used = self.builder.build_int_mul(q1, vs, "used").map_err(err)?;
+                let un21 = self.builder.build_int_sub(top, used, "un21").map_err(err)?;
+                let q0 = self.call_dec(digit, &[un21.into(), vn1.into(), vn0.into(), un0.into()])?;
+                let upper = self.builder.build_left_shift(q1, half, "upper").map_err(err)?;
+                let q = self.builder.build_or(upper, q0, "quotient").map_err(err)?;
+                self.builder.build_return(Some(&q)).map_err(err)?;
+                if let Some(bb) = saved_block {
+                    self.builder.position_at_end(bb);
+                }
+                f
             }
         };
-
-        // "away from zero" = in the direction of the true quotient's sign,
-        // which is sign(p) * sign(d).
-        let p_neg = self.builder.build_int_compare(SLT, p, i128t.const_zero(), "p_neg").map_err(err)?;
-        let d_neg = self.builder.build_int_compare(SLT, d, i128t.const_zero(), "d_neg").map_err(err)?;
-        let opposite = self.builder.build_xor(p_neg, d_neg, "opposite_signs").map_err(err)?;
-        let minus_one = i128t.const_all_ones(); // -1
-        let one = i128t.const_int(1, false);
-        let bump = self
-            .builder
-            .build_select(opposite, minus_one, one, "bump_dir")
-            .map_err(err)?
-            .into_int_value();
-        let delta = self
-            .builder
-            .build_select(need_bump, bump, i128t.const_zero(), "delta")
-            .map_err(err)?
-            .into_int_value();
-        let rounded = self.builder.build_int_add(q, delta, "rounded").map_err(err)?;
-        self.builder.build_return(Some(&rounded)).map_err(err)?;
-
-        if let Some(b) = saved_block {
-            self.builder.position_at_end(b);
-        }
-        self.round_fns.insert(mode, f);
-        Ok(f)
+        self.call_dec(f, &[u1.into(), u0.into(), v.into()])
     }
 
-    /// abs(x) for a WIDE (i128) value. No overflow check is needed: every
-    /// value reaching here came from i64s, so its negation always fits.
+    /// Whether to step the unsigned quotient `q` away from zero, for a remainder `r` of a division
+    /// by `r + rest`. `sticky` says the true remainder is a little more than `r`.
+    fn build_bump(
+        &mut self,
+        mode: Rounding,
+        q: IntValue<'ctx>,
+        r: IntValue<'ctx>,
+        rest: IntValue<'ctx>,
+        sticky: Option<IntValue<'ctx>>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        use inkwell::IntPredicate::*;
+        let i64t = self.ctx.i64_type();
+        let bump = match mode {
+            Rounding::HalfUp => {
+                self.builder.build_int_compare(UGE, r, rest, "half_or_more").map_err(err)?
+            }
+            Rounding::HalfEven => {
+                let gt = self.builder.build_int_compare(UGT, r, rest, "over_half").map_err(err)?;
+                let eq = self.builder.build_int_compare(EQ, r, rest, "exact_tie").map_err(err)?;
+                let q_lsb = self
+                    .builder
+                    .build_and(q, i64t.const_int(1, false), "q_lsb")
+                    .map_err(err)?;
+                let mut up = self
+                    .builder
+                    .build_int_compare(NE, q_lsb, i64t.const_zero(), "q_odd")
+                    .map_err(err)?;
+                if let Some(sticky) = sticky {
+                    up = self.builder.build_or(up, sticky, "past_tie").map_err(err)?;
+                }
+                let tie = self.builder.build_and(eq, up, "tie_away").map_err(err)?;
+                self.builder.build_or(gt, tie, "need_bump").map_err(err)?
+            }
+        };
+        self.builder.build_int_z_extend(bump, i64t, "bump").map_err(err)
+    }
+
+    /// `i64 @burxt.dec.finish.<mode>(i64 hi, i64 lo, i64 d, i64 sign)`: divide the 128-bit
+    /// magnitude `hi:lo` by the unsigned `d`, round by the contract, give it the sign of `sign`,
+    /// and die if that is not an i64.
+    fn build_dec_finish(
+        &mut self,
+        mode: Rounding,
+        hi: IntValue<'ctx>,
+        lo: IntValue<'ctx>,
+        d: IntValue<'ctx>,
+        sign: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let name = format!("burxt.dec.finish.{}", rounding_name(mode));
+        let f = match self.module.get_function(&name) {
+            Some(f) => f,
+            None => {
+                let err = |e: inkwell::builder::BuilderError| e.to_string();
+                use inkwell::IntPredicate::*;
+                let saved_block = self.builder.get_insert_block();
+                let (f, args) = self.open_dec_fn(&name, 4);
+                let (hi, lo, d, sign) = (args[0], args[1], args[2], args[3]);
+                let i64t = self.ctx.i64_type();
+                let zero = i64t.const_zero();
+                let div0_bb = self.ctx.append_basic_block(f, "div_by_zero");
+                let nonzero_bb = self.ctx.append_basic_block(f, "nonzero");
+                let divide_bb = self.ctx.append_basic_block(f, "divide");
+                let range_bb = self.ctx.append_basic_block(f, "range");
+                let over_bb = self.ctx.append_basic_block(f, "doesnt_fit");
+                let ok_bb = self.ctx.append_basic_block(f, "ok");
+                let is_zero = self.builder.build_int_compare(EQ, d, zero, "d_is_zero").map_err(err)?;
+                self.builder.build_conditional_branch(is_zero, div0_bb, nonzero_bb).map_err(err)?;
+                self.builder.position_at_end(div0_bb);
+                self.build_panic("burxt runtime error: division by zero\n")?;
+
+                // hi >= d means the quotient needs more than 64 bits.
+                self.builder.position_at_end(nonzero_bb);
+                let wide = self.builder.build_int_compare(UGE, hi, d, "too_wide").map_err(err)?;
+                self.builder.build_conditional_branch(wide, over_bb, divide_bb).map_err(err)?;
+
+                self.builder.position_at_end(divide_bb);
+                let q = self.build_udivlu(hi, lo, d)?;
+                let used = self.builder.build_int_mul(q, d, "used").map_err(err)?;
+                let r = self.builder.build_int_sub(lo, used, "r").map_err(err)?;
+                // r < d, so comparing it with d - r is comparing 2r with d without the overflow.
+                let rest = self.builder.build_int_sub(d, r, "rest").map_err(err)?;
+                let bump = self.build_bump(mode, q, r, rest, None)?;
+                // The largest magnitude with this sign: 2^63 - 1, or 2^63 when negative.
+                let negative = self
+                    .builder
+                    .build_right_shift(sign, i64t.const_int(63, false), false, "negative")
+                    .map_err(err)?;
+                let max = i64t.const_int(i64::MAX as u64, false);
+                let limit = self.builder.build_int_add(max, negative, "limit").map_err(err)?;
+                let big = self.builder.build_int_compare(UGT, q, limit, "q_too_big").map_err(err)?;
+                self.builder.build_conditional_branch(big, over_bb, range_bb).map_err(err)?;
+
+                self.builder.position_at_end(range_bb);
+                let m = self.builder.build_int_add(q, bump, "magnitude").map_err(err)?;
+                let past = self.builder.build_int_compare(UGT, m, limit, "past").map_err(err)?;
+                self.builder.build_conditional_branch(past, over_bb, ok_bb).map_err(err)?;
+
+                self.builder.position_at_end(over_bb);
+                self.build_panic(
+                    "burxt runtime error: arithmetic overflow — the exact result no \
+                     longer fits in the value range\n",
+                )?;
+
+                self.builder.position_at_end(ok_bb);
+                let answer = self.build_apply_sign(m, sign)?;
+                self.builder.build_return(Some(&answer)).map_err(err)?;
+                if let Some(bb) = saved_block {
+                    self.builder.position_at_end(bb);
+                }
+                f
+            }
+        };
+        self.call_dec(f, &[hi.into(), lo.into(), d.into(), sign.into()])
+    }
+
+    /// `magnitude`, negated when the sign bit of `sign` is set.
+    fn build_apply_sign(
+        &mut self,
+        magnitude: IntValue<'ctx>,
+        sign: IntValue<'ctx>,
+    ) -> Result<IntValue<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let zero = self.ctx.i64_type().const_zero();
+        let is_neg = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, sign, zero, "is_neg")
+            .map_err(err)?;
+        let flipped = self.builder.build_int_sub(zero, magnitude, "flipped").map_err(err)?;
+        Ok(self
+            .builder
+            .build_select(is_neg, flipped, magnitude, "signed")
+            .map_err(err)?
+            .into_int_value())
+    }
+
+    /// `round(a * b / 10^shift)` for 19 <= shift <= 36, where the divisor is past 64 bits: divide
+    /// by 10^18, then by 10^(shift - 18). The quotient is under 2^63, since |a * b| <= 2^126.
+    fn build_dec_far(
+        &mut self,
+        mode: Rounding,
+        a: IntValue<'ctx>,
+        b: IntValue<'ctx>,
+        shift: u32,
+    ) -> Result<IntValue<'ctx>, String> {
+        let name = format!("burxt.dec.far.{}", rounding_name(mode));
+        let i64t = self.ctx.i64_type();
+        let second = i64t.const_int(10u64.pow(shift - 18), false);
+        let f = match self.module.get_function(&name) {
+            Some(f) => f,
+            None => {
+                let err = |e: inkwell::builder::BuilderError| e.to_string();
+                use inkwell::IntPredicate::*;
+                let saved_block = self.builder.get_insert_block();
+                let (f, args) = self.open_dec_fn(&name, 3);
+                let pow = args[2];
+                let e18 = i64t.const_int(10u64.pow(18), false);
+                let (hi, lo, sign) = self.build_wide_product(args[0], args[1])?;
+                let top = self.builder.build_int_unsigned_div(hi, e18, "top").map_err(err)?;
+                let over = self.builder.build_int_unsigned_rem(hi, e18, "over").map_err(err)?;
+                let low = self.build_udivlu(over, lo, e18)?;
+                let used1 = self.builder.build_int_mul(low, e18, "used1").map_err(err)?;
+                let r1 = self.builder.build_int_sub(lo, used1, "r1").map_err(err)?;
+                // `top` is at most 4 and `pow` at least 10, so this quotient fits 64 bits.
+                let q = self.build_udivlu(top, low, pow)?;
+                let used2 = self.builder.build_int_mul(q, pow, "used2").map_err(err)?;
+                let r2 = self.builder.build_int_sub(low, used2, "r2").map_err(err)?;
+                // The remainder is r2 * 10^18 + r1, and 10^18 * pow is even.
+                let rest = self.builder.build_int_sub(pow, r2, "rest").map_err(err)?;
+                let sticky = self
+                    .builder
+                    .build_int_compare(NE, r1, i64t.const_zero(), "sticky")
+                    .map_err(err)?;
+                let bump = self.build_bump(mode, q, r2, rest, Some(sticky))?;
+                let m = self.builder.build_int_add(q, bump, "magnitude").map_err(err)?;
+                let answer = self.build_apply_sign(m, sign)?;
+                self.builder.build_return(Some(&answer)).map_err(err)?;
+                if let Some(bb) = saved_block {
+                    self.builder.position_at_end(bb);
+                }
+                f
+            }
+        };
+        self.call_dec(f, &[a.into(), b.into(), second.into()])
+    }
+
     fn build_abs_wide(&mut self, x: IntValue<'ctx>) -> Result<IntValue<'ctx>, String> {
         let zero = x.get_type().const_zero();
         let neg = self.builder.build_int_neg(x, "neg").map_err(|e| e.to_string())?;
@@ -8403,16 +8515,7 @@ pub struct Layout {
     pub field_offsets: Vec<u64>,
 }
 
-/// 10^scale as the 64-bit words LLVM wants for an i128 constant.
-/// scale is capped at 18, so the value always fits in the low word.
-fn pow10_words(exp: u32) -> [u64; 2] {
-    // Mixed-scale multiplication can need 10^(s1+s2), up to 10^36, which no
-    // longer fits one 64-bit word.
-    let v: u128 = 10u128.pow(exp);
-    [(v & u64::MAX as u128) as u64, (v >> 64) as u64]
-}
-
-/// The scale of a Decimal type; a codegen bug anywhere else.
+/// The name a rounding mode has in a helper symbol.
 fn rounding_name(mode: Rounding) -> &'static str {
     match mode {
         Rounding::HalfEven => "half_even",

@@ -3945,6 +3945,7 @@ fn the_two_compilers_report_the_same_reach() {
     // module and a real example, so the agreement is held over programs nobody wrote for it.
     let mut programs: Vec<PathBuf> = vec![
         root.join("tests/pass/effects_reaches_files_and_clock.bx"),
+        root.join("tests/pass/effects_reaches_through_a_match_arm.bx"),
         root.join("lib/files.bx"),
         root.join("lib/os.bx"),
     ];
@@ -7819,6 +7820,123 @@ function bh_open(memory_limit: Int) -> Int touches input {{
     let _ = fs::remove_dir_all(&scratch);
     assert!(bytes.windows(10).any(|w| w == b"bx.bh_open"), "the module does not export bx.bh_open");
     assert!(size < 65536, "the decoder is {} bytes of wasm; the spec's limit is 65,536", size);
+}
+
+/// **`os_read_line` hands on the bytes it was given.** Text takes one copy through C; a line with a
+/// zero byte, or one that is not UTF-8, cannot, and is built another way. All three answer the same:
+/// CRLF and LF alike, an empty line distinct from the end, a last line with no newline kept.
+#[test]
+fn os_read_line_hands_on_the_bytes_it_was_given() {
+    use std::io::Write as _;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = std::env::temp_dir().join(format!("burxt-read-line-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("lines.bx");
+    fs::write(
+        &source,
+        r#"use "std/os.bx";
+let mutable more: Bool = true;
+while more {
+    match os_read_line() {
+        None => { more = false; print("end"); }
+        Some(line) => {
+            let mutable shown: String = to_string(len(line)) + ":";
+            let mutable i: Int = 0;
+            while i < len(line) {
+                shown = shown + " " + to_string(byte_at(line, i));
+                i += 1;
+            }
+            print(shown);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let program = scratch.join("lines");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(&source)
+        .arg("-o")
+        .arg(&program)
+        .env("BURXT_LIB", root.join("lib"))
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "lines.bx did not build:\n{}", String::from_utf8_lossy(&built.stderr));
+    let mut child = Command::new(&program)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("run");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"ab\r\n\xc3\xa9\n\n\r\na\0b\r\n\xff\xed\xa0\x80\nlast\r")
+        .unwrap();
+    let out = child.wait_with_output().expect("wait");
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "2: 97 98\n2: 195 169\n0:\n0:\n3: 97 0 98\n4: 255 237 160 128\n4: 108 97 115 116\nend\n"
+    );
+}
+
+/// **Decimal multiply and divide on wasm32 need no 128-bit helper, at any magnitude.** LLVM lowers an
+/// `i128` multiply or divide to `__multi3`, `__divti3` and friends, which `wasm32-unknown-unknown`
+/// does not have: a browser host supplies them in BigInt, about 850 ns a multiply against 6. So the
+/// wide paths are written in 64-bit arithmetic, and the object must not even ask for those names.
+/// Every shape is here — nothing dropped, up to 18 digits dropped, more than 18, Decimal by Decimal
+/// and Decimal by Int — with operands the optimiser cannot see. An undefined symbol's name is spelled
+/// in the object, so the bytes are searched and no `llvm-nm` is needed.
+#[test]
+fn decimal_arithmetic_on_wasm32_calls_no_128_bit_helpers() {
+    let scratch = std::env::temp_dir().join(format!("burxt-dec-wasm-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    fs::create_dir_all(&scratch).unwrap();
+    let source = scratch.join("dec.bx");
+    fs::write(
+        &source,
+        r#"function exact(a: Decimal<2>, b: Decimal<2>) -> Decimal<4> { return a * b; }
+function even(a: Decimal<9>, b: Decimal<9>) -> Decimal<9, RoundHalfEven> { return a * b; }
+function up(a: Decimal<9>, b: Decimal<9>) -> Decimal<9, RoundHalfUp> { return a * b; }
+function far(a: Decimal<18>, b: Decimal<18>) -> Decimal<2, RoundHalfEven> { return a * b; }
+function ratio(a: Decimal<9, RoundHalfEven>, b: Decimal<9, RoundHalfEven>) -> Decimal<9, RoundHalfEven> { return a / b; }
+function split(a: Decimal<2, RoundHalfUp>, b: Int) -> Decimal<2, RoundHalfUp> { return a / b; }
+let mutable x: Decimal<9> = 19.99;
+let mutable small: Decimal<2> = 19.99;
+let mutable fine: Decimal<18> = 1.5;
+let mutable r: Decimal<9, RoundHalfEven> = 7.25;
+let mutable s: Decimal<2, RoundHalfUp> = 7.25;
+if argument_count() > 100 { x = 3.0; small = 3.0; fine = 2.5; r = 2.5; s = 2.5; }
+print(exact(small, small));
+print(even(x, x));
+print(up(x, x));
+print(far(fine, fine));
+print(ratio(r, r));
+print(split(s, argument_count() + 3));
+"#,
+    )
+    .unwrap();
+    let object = scratch.join("dec.o");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(&source)
+        .args(["--target", "wasm32-unknown-unknown", "-o"])
+        .arg(&object)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "dec.bx did not build:\n{}", String::from_utf8_lossy(&built.stderr));
+    let bytes = fs::read(&object).unwrap();
+    let _ = fs::remove_dir_all(&scratch);
+    for helper in ["__multi3", "__divti3", "__udivti3", "__modti3", "__umodti3"] {
+        assert!(
+            !bytes.windows(helper.len()).any(|w| w == helper.as_bytes()),
+            "a wasm32 object doing only Decimal multiply and divide asks its host for {helper}"
+        );
+    }
 }
 
 /// **A runtime message is one constant, however many functions can raise it.** The stack guard in

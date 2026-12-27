@@ -118,7 +118,7 @@ function calls_under(unit: Unit, src: String, node: Int, mutable out: [String]) 
         return 1;
     }
     // An interpolated string, a slice literal, a tuple, an argument list — a counted child list.
-    if n.kind == 5 || n.kind == 17 || n.kind == 18 || n.kind == 19 || n.kind == 20 {
+    if n.kind == 5 || n.kind == 17 || n.kind == 18 || n.kind == 19 {
         let mutable i: Int = 0;
         while i < n.b {
             let walked: Int = calls_under(unit, src, unit.children[n.a + i], out);
@@ -126,12 +126,34 @@ function calls_under(unit: Unit, src: String, node: Int, mutable out: [String]) 
         }
         return 1;
     }
-    // The statements. `let`, assignment, `return`, `print`, `push`, `truncate` hold an expression
-    // in `a` and sometimes a second in `b`; the block-carrying ones hold a block in `b` or `c`.
+    // Statements, kind by kind for the reason above: several keep a flag or a count where another
+    // keeps a child. `match` keeps the start and length of its arm list in `b` and `c`; walked as
+    // nodes they landed wherever the numbers pointed, and a library that grew by one function
+    // changed what a program that never called it was reported to reach.
     if n.kind >= 60 && n.kind <= 74 {
+        if n.kind == 60 || n.kind == 73 {            // `let`, `const`: `a` is the type
+            return calls_under(unit, src, n.b, out);
+        }
+        if n.kind == 67 || n.kind == 68 {            // `break`, `continue`
+            return 0;
+        }
         let first: Int = calls_under(unit, src, n.a, out);
-        let second: Int = calls_under(unit, src, n.b, out);
-        let third: Int = calls_under(unit, src, n.c, out);
+        if n.kind == 71 {                            // `match`: the subject, then each arm's body
+            let mutable i: Int = 0;
+            while i < n.c {
+                let arm: Node = unit.nodes[unit.children[n.b + i]];
+                let walked: Int = calls_under(unit, src, arm.a, out);
+                i += 1;
+            }
+            return 1;
+        }
+        // Assignment, `if`, `while`, `for` have a second child; `if` and a range `for` a third.
+        if n.kind == 61 || n.kind == 65 || n.kind == 66 || n.kind == 72 || n.kind == 74 {
+            let second: Int = calls_under(unit, src, n.b, out);
+        }
+        if n.kind == 65 || n.kind == 74 {
+            let third: Int = calls_under(unit, src, n.c, out);
+        }
         return 1;
     }
     return 0;

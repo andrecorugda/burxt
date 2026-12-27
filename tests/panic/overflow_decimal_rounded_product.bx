@@ -1,0 +1,5 @@
+// A product past 64 bits that is still past a Decimal<2> once the extra digits are rounded away.
+let a: Decimal<2> = 92233720368547758.07;
+let b: Decimal<2> = 2.00;
+let c: Decimal<2, RoundHalfEven> = a * b;
+print(c);

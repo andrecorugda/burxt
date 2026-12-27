@@ -37,6 +37,8 @@ So `os_platform` shelling out to `uname` and `os_sleep` calling `usleep` are no 
 | [`os_capture`](#os-capture) | function | Run a command and answer what it printed, standard output and standard error **merged in the order the process wrote the |
 | [`os_read_byte`](#os-read-byte) | function | One byte of standard input, or -1 at the end. The whole of the input, a byte at a time, is what a program can do today — |
 | [`os_read_line`](#os-read-line) | function | One line of standard input, without its newline, or None at end of input. |
+| [`os_is_utf8`](#os-is-utf8) | function | Whether the first `size` bytes are UTF-8 by RFC 3629: no overlong form, no surrogate, nothing past U+10FFFF. No looser t |
+| [`os_text_of_bytes`](#os-text-of-bytes) | function | The first `size` bytes as a String, for a line that cannot cross through `c_string_at`. Small pieces joined in pairs: me |
 | [`os_read_all`](#os-read-all) | function | — |
 | [`os_env`](#os-env) | function | An environment variable, or a stated absence. |
 | [`os_env_or`](#os-env-or) | function | The same question with a stated fallback, for the common case where a missing setting has a sensible default. Separate f |
@@ -212,6 +214,28 @@ A bare `\r` before the newline is dropped, so a CRLF client and an LF client are
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L220)
 
+### `os_is_utf8`
+{: #os-is-utf8}
+
+```burxt
+pure function os_is_utf8(bytes: [u8], size: Int) -> Bool
+```
+
+Whether the first `size` bytes are UTF-8 by RFC 3629: no overlong form, no surrogate, nothing past U+10FFFF. No looser than what `c_string_at` accepts, which is what keeps it from refusing.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L268)
+
+### `os_text_of_bytes`
+{: #os-text-of-bytes}
+
+```burxt
+pure function os_text_of_bytes(bytes: [u8], size: Int) -> String
+```
+
+The first `size` bytes as a String, for a line that cannot cross through `c_string_at`. Small pieces joined in pairs: memory grows with the length times its logarithm, not with its square.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L305)
+
 ### `os_read_all`
 {: #os-read-all}
 
@@ -219,7 +243,7 @@ A bare `\r` before the newline is dropped, so a CRLF client and an LF client are
 function os_read_all() -> String touches input
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L250)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L333)
 
 ### `os_env`
 {: #os-env}
@@ -234,7 +258,7 @@ An environment variable, or a stated absence.
 
 `touches input` because the value came from outside the program. Whether reading the environment deserves an effect of its own is an open question — see spec/FAR-HORIZON-ROADMAP.md M2 — but `input` is honest today: it is a value the process was started with.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L278)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L361)
 
 ### `os_env_or`
 {: #os-env-or}
@@ -245,7 +269,7 @@ function os_env_or(name: String, fallback: String) -> String touches input
 
 The same question with a stated fallback, for the common case where a missing setting has a sensible default. Separate from `os_env` rather than a parameter with a default, because Burxt has no default arguments — and because the two really are different questions.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L290)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L373)
 
 ### `os_set_env`
 {: #os-set-env}
@@ -262,7 +286,7 @@ Set an environment variable for this process and every child it starts afterward
 
 `touches input` and not an effect of its own. The environment is process state that Burxt has no effect for, and `input` is the one that already names it — `os_env` reads through the same effect, and reading and writing the same place should not be filed apart. Whether process state deserves its own effect is spec/FAR-HORIZON-ROADMAP.md M2, the same open question `os_env` points at.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L310)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L393)
 
 ### `os_pid`
 {: #os-pid}
@@ -275,7 +299,7 @@ The process's own id.
 
 Small, and reused by the kernel once the process is gone, so it is a fine way to keep two concurrent programs from choosing the same scratch name and **not** a secret. `lib/files.bx` puts it in a temp directory's name for the first reason and relies on `mkdir` for the second — see §B3 there, which is the row this function closed.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L320)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L403)
 
 ### `os_cwd`
 {: #os-cwd}
@@ -290,7 +314,7 @@ The directory the process is running in, or a stated absence.
 
 The buffer is this function's: `getcwd` fills memory the caller owns, so nothing here has to free something C allocated, and `c_string_at` copies the bytes out before the `free`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L332)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L415)
 
 ### `os_platform`
 {: #os-platform}
@@ -307,7 +331,7 @@ Two decisions worth stating. `darwin` comes back as `"macos"`, because that is t
 
 Empty when `uname` is not on the PATH, which is a stated failure rather than a guess.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L360)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L443)
 
 ### `os_sleep`
 {: #os-sleep}
@@ -326,7 +350,7 @@ Every retry loop, every poll of a file that another process is writing, and ever
 
 **A signal cuts the wait short and answers `false`**, having slept less than asked. It is not retried, because "sleep at least this long" and "return when something happened" are different intents and only the caller knows which one it had.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L394)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L477)
 
 ### `os_trim_ascii`
 {: #os-trim-ascii}
@@ -337,7 +361,7 @@ pure function os_trim_ascii(text: String) -> String
 
 Spaces, tabs, carriage returns and newlines off both ends. Local rather than `lib/string.bx`'s `string_trim`, for the reason the whole of this file is: `use "lib/os.bx"` should pull in the operating system and not two thousand lines of string handling.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L414)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L497)
 
 ### `os_is_space`
 {: #os-is-space}
@@ -346,7 +370,7 @@ Spaces, tabs, carriage returns and newlines off both ends. Local rather than `li
 pure function os_is_space(b: Int) -> Bool
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L427)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L510)
 
 ### `os_fork`
 {: #os-fork}
@@ -363,7 +387,7 @@ Splits this process in two. Answers **0 in the child** and the child's pid in th
 
 **The child must not fall out of the bottom of the caller's loop.** A child that keeps looping forks again, and a program that forks in a loop it never leaves is a fork bomb. Every use of this looks like `if os_fork() == 0 { ...work...; return; }`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L479)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L562)
 
 ### `os_wait_for_child`
 {: #os-wait-for-child}
@@ -376,7 +400,7 @@ Waits for any child to finish and answers its pid, or -1 when there are none lef
 
 The exit STATUS is discarded, and that is a limit with a name rather than an oversight: `waitpid` reports it by filling an `int` the caller supplies, and reading it back means `c_bytes_at` on four bytes plus the `WIFEXITED`/`WEXITSTATUS` bit-twiddling that C hides in macros. Reachable now that `c_bytes_to` exists — every piece is here — and not yet written. `os_wait_for_child_status` is what it would be called.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L491)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L574)
 
 ### `os_flush`
 {: #os-flush}
@@ -389,7 +413,7 @@ Empties every output buffer. Answers whether it worked.
 
 `print` is buffered, so output written just before a crash, a `fork` or an `exec` can be lost or duplicated. `os_fork` calls this for you; a program that hands its stdout to something else mid-run wants it directly.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L500)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L583)
 
 ### `os_env_missing`
 {: #os-env-missing}
@@ -404,7 +428,7 @@ A null `CPointer`, for the C calls that want one.
 
 **The header above is the reason this is worth a paragraph.** The absence of a null pointer was written down as a fact and used to justify choosing `usleep` over `nanosleep`. It was never a fact about the language, only about the syntax, and nobody tried the four-line workaround for long enough that it became load-bearing.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L515)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L598)
 
 ### `os_rlimit_as`
 {: #os-rlimit-as}
@@ -431,7 +455,7 @@ Measured from `bits/resource.h` on this machine and from the BSD header, because
 
 **So the numbering is asked of the kernel rather than assumed.** `RLIM_NLIMITS` is 16 on Linux and 9 on the BSDs, so resource 9 is valid on Linux and out of range everywhere else — `getrlimit(9, ...)` succeeding is the kernel saying "Linux numbering" in its own words. That is a positive answer rather than an inference from a failure, which is the distinction that cost a CI runner two hours when `net_uses_bsd_sockaddr` asked the question the other way round.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L549)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L632)
 
 ### `os_rlimit_nofile`
 {: #os-rlimit-nofile}
@@ -440,7 +464,7 @@ Measured from `bits/resource.h` on this machine and from the BSD header, because
 function os_rlimit_nofile() -> Int touches input
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L559)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L642)
 
 ### `os_rlimit_nproc`
 {: #os-rlimit-nproc}
@@ -449,7 +473,7 @@ function os_rlimit_nofile() -> Int touches input
 function os_rlimit_nproc() -> Int touches input
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L569)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L652)
 
 ### `os_set_limit`
 {: #os-set-limit}
@@ -462,7 +486,7 @@ function os_set_limit(resource: Int, value: Int) -> Bool touches commands
 
 Both fields are set to the same value, which is deliberate: raising a limit later needs privilege a sandboxed child does not have and should not be given. A limit you can undo is not a limit.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L585)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L668)
 
 ### `os_limit_cpu`
 {: #os-limit-cpu}
@@ -475,7 +499,7 @@ function os_limit_cpu(seconds: Int) -> Bool touches commands
 
 The kernel sends SIGXCPU at the soft limit and SIGKILL at the hard one; both are set here, so a program that ignores the first does not get to ignore the second. It counts CPU time, not wall-clock — a child that sleeps for an hour spends no CPU and this will not stop it. That is what `os_die_after` is for, and the two are not alternatives.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L612)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L695)
 
 ### `os_limit_memory`
 {: #os-limit-memory}
@@ -488,7 +512,7 @@ Address space, in bytes. Past it, `malloc` answers null rather than the kernel k
 
 **This is the one that bounds a Burxt program's arena**, which reserves its region up front — so a limit below the reservation means the program fails to start rather than failing partway, and that is the better failure.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L623)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L706)
 
 ### `os_limit_files`
 {: #os-limit-files}
@@ -499,7 +523,7 @@ function os_limit_files(count: Int) -> Bool touches commands, input
 
 Open file descriptors, and child processes. Both bound what a runaway can take from the machine rather than from itself — a program that cannot fork cannot fork-bomb.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L631)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L714)
 
 ### `os_limit_processes`
 {: #os-limit-processes}
@@ -508,7 +532,7 @@ Open file descriptors, and child processes. Both bound what a runaway can take f
 function os_limit_processes(count: Int) -> Bool touches commands, input
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L637)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L720)
 
 ### `os_die_after`
 {: #os-die-after}
@@ -523,7 +547,7 @@ The timer does NOT survive `fork`, so a child that needs one must set its own. T
 
 `tests/pass/net_loopback.bx` calls this on itself for exactly that reason, after blocking a CI runner for a full hour twice.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L652)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/os.bx#L735)
 
 
 {% endraw %}
