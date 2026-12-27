@@ -78,9 +78,17 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.8.1
+## Status — 1.8.2
 
-**Released.** 1.8.1 fixes four things a public service and the release build found in its first day.
+**Released.** 1.8.2 fixes one thing a multi-file program found.
+
+- **An interface could not declare a method returning `Option<T>` or `Result<T, E>`.** Every
+  implementation was refused with "returns Option$Account but the interface declares
+  Option<Account>", because interface signatures skipped the step that names a generic's
+  instantiation. A repository interface, `find(self, id: String) -> Option<Account>`, is the
+  first thing a layered program declares, and it now compiles.
+
+1.8.1 fixed four things a public service and the release build found in its first day.
 
 - **`std/json.bx` used quadratic memory** on text with many characters to escape. Every newline
   copied everything built so far, so a megabyte of program output cost about 9 GB. One visitor's
