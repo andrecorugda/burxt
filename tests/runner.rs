@@ -17004,6 +17004,115 @@ print(rounds);
     );
 }
 
+/// **A loop body that only USES an array does not save and restore the bump cursor.**
+///
+/// Stage-1's release pass asked "is this value region storage?" and read a yes as "something was
+/// built here", so a block that merely named an array counted as allocating, and every loop
+/// touching one stored the cursor back on every pass. That store is to a global LLVM must assume
+/// the array aliases, so it also reloaded the header each time: the sieve ran 35% slower from
+/// stage-1 than from stage-0 (measured 2026-12-28) with the same printed answer, which is why no
+/// fixture saw it. The same loop now also takes its element size as a constant.
+///
+/// Both directions, because a check that only asserts absence passes on a compiler that never
+/// releases anything: a loop body that BUILDS a String must still restore the cursor.
+#[test]
+fn a_loop_that_only_uses_an_array_is_not_released_by_stage_1() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("stage1-loop-release");
+    fs::create_dir_all(&scratch).unwrap();
+    let program = "\
+function touch(n: Int) -> Int {
+    let mutable marks: [u8] = [];
+    let mutable k: Int = 0;
+    while k < n { push(marks, 1); k = k + 1; }
+    let mutable j: Int = 0;
+    while j < n {
+        marks[j] = 0;
+        j = j + 1;
+    }
+    return len(marks);
+}
+function build(n: Int) -> Int {
+    let mutable total: Int = 0;
+    let mutable i: Int = 0;
+    while i < n {
+        let label: String = \"row {i}\";
+        total = total + len(label);
+        i = i + 1;
+    }
+    return total;
+}
+print(touch(3) + build(3));
+";
+    let source = scratch.join("loops.bx");
+    fs::write(&source, program).unwrap();
+    let stage1 = scratch.join("stage1");
+    assert!(Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&stage1)
+        .env("BURXT_LIB", root.join("lib"))
+        .status()
+        .expect("burxt build")
+        .success());
+    let ll = scratch.join("loops.ll");
+    assert!(Command::new(&stage1)
+        .arg(&source)
+        .arg(&ll)
+        .env("BURXT_LIB", root.join("lib"))
+        .status()
+        .expect("stage-1")
+        .success());
+    let ir = fs::read_to_string(&ll).unwrap();
+    let _ = fs::remove_dir_all(&scratch);
+
+    // The lines of one function, then the lines of the LAST `while` body in it: from its label to
+    // the next label.
+    let function = |name: &str| -> Vec<String> {
+        let head = format!("define i64 @{}(", name);
+        let lines: Vec<&str> = ir.lines().collect();
+        let at = lines
+            .iter()
+            .position(|l| l.starts_with(&head))
+            .unwrap_or_else(|| panic!("no `{}` in stage-1's IR", head));
+        lines[at..].iter().take_while(|l| **l != "}").map(|l| l.to_string()).collect()
+    };
+    let last_body = |lines: &[String]| -> Vec<String> {
+        let start = lines
+            .iter()
+            .rposition(|l| l.starts_with("while.body"))
+            .expect("a while body in the function");
+        lines[start + 1..]
+            .iter()
+            .take_while(|l| !l.ends_with(':'))
+            .cloned()
+            .collect()
+    };
+    let restores = |body: &[String]| body.iter().filter(|l| l.contains("ptr @burxt.bump") && l.contains("store")).count();
+
+    let touch = function("touch");
+    let uses = last_body(&touch);
+    assert_eq!(
+        restores(&uses),
+        0,
+        "stage-1 saves and restores the bump cursor in a loop body that builds nothing:\n{}",
+        uses.join("\n")
+    );
+    assert!(
+        uses.iter().any(|l| l.contains("@burxt.slot_sized(") && l.trim_end().ends_with(", i64 1)")),
+        "a `[u8]` index in stage-1 should pass its element size, 1, as a constant:\n{}",
+        uses.join("\n")
+    );
+    let built = last_body(&function("build"));
+    assert!(
+        restores(&built) > 0,
+        "the reverse direction: a loop body that builds a String must restore the cursor, and \
+         stage-1 did not — so the check above would pass on a compiler that never releases:\n{}",
+        built.join("\n")
+    );
+}
+
 /// C1. **The line table maps each statement to the line it was written on** — checked by
 /// its content, not by whether `-g` parsed.
 ///

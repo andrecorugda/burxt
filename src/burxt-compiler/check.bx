@@ -7972,7 +7972,19 @@ function (mutable self: Unit) rel_scan(src: String, node: Int) -> Int {
         return 0;
     }
     let n: Node = self.nodes[node];
-    if self.expr_allocates(src, node) {
+    // **Built here, not merely region storage.** `expr_allocates` answers "is this value region
+    // storage?", which is the escape question, and for a NAME holding an array the answer is yes.
+    // Taken as "something was built", it made every block that so much as mentions an array
+    // allocate, so every loop body touching one saved and restored the bump cursor: a store to a
+    // global inside the loop that LLVM must assume aliases the array, which then reloads the
+    // array's header on every pass. The sieve ran 35% slower from stage-1 than from stage-0
+    // (measured 2026-12-28), and stage-0 never wrapped those blocks. A name, a field and an index
+    // only REFER to storage; anything inside them that builds is visited by the walk below, and a
+    // value the emitter copies (`copy_at`) is built wherever it is written. Counting fewer blocks
+    // as allocating can only leave one unreleased, which costs memory and never correctness.
+    let refers: Bool = (n.kind == 5 || n.kind == 11 || n.kind == 12)
+            && !(node < len(self.copy_at) && self.copy_at[node] == 1);
+    if !refers && self.expr_allocates(src, node) {
         let built: Int = self.rel_mark_allocates();
     }
     if n.kind == 13 {

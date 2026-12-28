@@ -381,6 +381,19 @@ function (self: Unit) is_aggregate_written(src: String, written: Type) -> Bool {
 // for the reader, spelled once so a push and the `xs[i]` that reads it back cannot disagree.
 // How many BYTES one element of a growable array takes: 1 for a `[u8]` (spec/N11-BYTES.md),
 // otherwise eight per cell. The runtime's array header holds this number.
+// The call that finds element `index` of a growable array. The element size is a constant whenever
+// the element type is concrete, which is every array outside an unbound type parameter; then LLVM
+// sees `index * 1` for a `[u8]` instead of a multiply by a number read from the header on every
+// pass (the sieve from stage-1, measured 2026-12-28, beside stage-0 which always knew the size).
+function (mutable self: Unit) slot_call(src: String, element: Type, base: String, index: String,
+        at: Int) -> String {
+    if self.resolve_shallow(src, element).kind == 50 {
+        return "call i64 @burxt.slot(i64 " + base + ", i64 " + index + ", i64 " + to_string(at) + ")";
+    }
+    return "call i64 @burxt.slot_sized(i64 " + base + ", i64 " + index + ", i64 " + to_string(at)
+            + ", i64 " + to_string(self.element_bytes(src, element)) + ")";
+}
+
 function (mutable self: Unit) element_bytes(src: String, element: Type) -> Int {
     if is_width(element) {
         return 1;
@@ -575,9 +588,8 @@ function (mutable self: Unit) emit_element(src: String, holder: Type, base: Stri
     if holder.kind == 47 {
         let element: Type = self.declared_type(src, holder.scale);
         let at: String = self.fresh();
-        let found: Int = self.write_body("  " + at + " = call i64 @burxt.slot(i64 " + base
-                    + ", i64 " + index + ", i64 "
-                + to_string(self.tokens[token].start) + ")\n");
+        let found: Int = self.write_body("  " + at + " = " + self.slot_call(src, element, base, index,
+                self.tokens[token].start) + "\n");
         if self.is_aggregate_written(src, element) {
             return at;
         }
@@ -2703,9 +2715,9 @@ function (mutable self: Unit) place_of(src: String, node: Int) -> String {
         let index: String = self.emit_expr(src, n.b);
         if holder.kind == 47 {
             let at: String = self.fresh();
-            let found: Int = self.write_body("  " + at + " = call i64 @burxt.slot(i64 " + base
-                        + ", i64 " + index + ", i64 "
-                    + to_string(self.tokens[n.token].start) + ")\n");
+            let found: Int = self.write_body("  " + at + " = " + self.slot_call(src,
+                    self.declared_type(src, holder.scale), base, index,
+                    self.tokens[n.token].start) + "\n");
             let as_ptr: String = self.fresh();
             let cast: Int = self.write_body("  " + as_ptr + " = inttoptr i64 " + at + " to ptr\n");
             return as_ptr;
@@ -6157,6 +6169,22 @@ function runtime_ir() -> String {
             + "  ret i64 %len\n\}\n\n"
             // The address of element i, bounds-checked against the LENGTH — not the
             // capacity, which is an implementation detail no program can see.
+            // The same slot with the element size the COMPILER knows, for every array whose
+            // element type is concrete: no header read and no multiply by a loaded number in the
+            // loop that indexes it (a `[u8]` offset is the index itself). `@burxt.slot` above
+            // stays for the one case that reads the size at run time.
+            + "define i64 @burxt.slot_sized(i64 %xs, i64 %i, i64 %at, i64 %elem) \{\n"
+            + "entry:\n"
+            + "  %p = inttoptr i64 %xs to ptr\n"
+            + "  %len = load i64, ptr %p\n"
+            + "  call void @burxt.bounds(i64 %i, i64 %len, i64 %at)\n"
+            + "  %datap = getelementptr i64, ptr %p, i64 2\n"
+            + "  %data = load i64, ptr %datap\n"
+            + "  %offset = mul i64 %i, %elem\n"
+            + "  %dp = inttoptr i64 %data to ptr\n"
+            + "  %slot = getelementptr i8, ptr %dp, i64 %offset\n"
+            + "  %answer = ptrtoint ptr %slot to i64\n"
+            + "  ret i64 %answer\n\}\n\n"
             + "define i64 @burxt.slot(i64 %xs, i64 %i, i64 %at) \{\n"
             + "entry:\n"
             + "  %p = inttoptr i64 %xs to ptr\n"
