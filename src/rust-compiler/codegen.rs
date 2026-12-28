@@ -3527,6 +3527,15 @@ impl<'ctx> CodeGen<'ctx> {
                 let n = self.gen_expr(length)?.into_int_value();
                 self.build_truncate(&place.ty, slot, n).map(Into::into)
             }
+            TypedExprKind::Reserve { place, count } => {
+                let elem_ty = match &place.ty {
+                    Type::Slice(t) => t.as_ref().clone(),
+                    other => return Err(format!("codegen bug: reserve on {}", other)),
+                };
+                let slot = self.gen_place_addr(place)?;
+                let n = self.gen_expr(count)?.into_int_value();
+                self.build_reserve(&place.ty, &elem_ty, slot, n)
+            }
             TypedExprKind::Push { place, value } => {
                 let elem_ty = match &place.ty {
                     Type::Slice(t) => t.as_ref().clone(),
@@ -6479,6 +6488,78 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.position_at_end(ok);
         self.builder.build_store(len_p, new_len).map_err(err)?;
         Ok(new_len)
+    }
+
+    /// `reserve(xs, n)`: when `n` is more than the room, one allocation of exactly `n` elements and
+    /// one copy of the live ones; otherwise nothing. Answers the room. The byte count is a CHECKED
+    /// multiply, because `n` comes from the program, not from a length the array already had.
+    fn build_reserve(
+        &mut self,
+        slice_ty: &Type,
+        elem_ty: &Type,
+        slot: PointerValue<'ctx>,
+        n: IntValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let ptr_ty = self.ctx.ptr_type(AddressSpace::default());
+        let st = self.llvm_type(slice_ty).into_struct_type();
+        let data_p = self.builder.build_struct_gep(st, slot, 0, "data_p").map_err(err)?;
+        let len_p = self.builder.build_struct_gep(st, slot, 1, "len_p").map_err(err)?;
+        let cap_p = self.builder.build_struct_gep(st, slot, 2, "cap_p").map_err(err)?;
+        let cap = self.builder.build_load(i64t, cap_p, "cap").map_err(err)?.into_int_value();
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("codegen bug: reserve outside a function")?;
+        let grow_bb = self.ctx.append_basic_block(function, "reserve.grow");
+        let done_bb = self.ctx.append_basic_block(function, "reserve.done");
+        let more = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SGT, n, cap, "more")
+            .map_err(err)?;
+        let entry_bb = self.builder.get_insert_block().ok_or("codegen bug: no block")?;
+        self.builder.build_conditional_branch(more, grow_bb, done_bb).map_err(err)?;
+
+        self.builder.position_at_end(grow_bb);
+        let esize = self.layout_of(elem_ty).size;
+        let mul = self.checked_fn(BinOp::Mul)?;
+        let bytes = match self
+            .builder
+            .build_call(mul, &[n.into(), i64t.const_int(esize, false).into()], "reserve_bytes")
+            .map_err(err)?
+            .try_as_basic_value()
+        {
+            inkwell::values::ValueKind::Basic(v) => v.into_int_value(),
+            _ => return Err("codegen bug: checked multiply returned void".to_string()),
+        };
+        let alloc = self.alloc_fn()?;
+        let fresh = match self
+            .builder
+            .build_call(alloc, &[bytes.into()], "reserve_alloc")
+            .map_err(err)?
+            .try_as_basic_value()
+        {
+            inkwell::values::ValueKind::Basic(v) => v.into_pointer_value(),
+            _ => return Err("codegen bug: allocator returned void".to_string()),
+        };
+        let len = self.builder.build_load(i64t, len_p, "len").map_err(err)?.into_int_value();
+        let old = self.builder.build_load(ptr_ty, data_p, "old_data").map_err(err)?.into_pointer_value();
+        let copy_bytes = self
+            .builder
+            .build_int_mul(len, i64t.const_int(esize, false), "copy_bytes")
+            .map_err(err)?;
+        self.builder.build_memcpy(fresh, 8, old, 8, copy_bytes).map_err(|e| e.to_string())?;
+        self.builder.build_store(data_p, fresh).map_err(err)?;
+        self.builder.build_store(cap_p, n).map_err(err)?;
+        let grown_bb = self.builder.get_insert_block().ok_or("codegen bug: no block")?;
+        self.builder.build_unconditional_branch(done_bb).map_err(err)?;
+
+        self.builder.position_at_end(done_bb);
+        let room = self.builder.build_phi(i64t, "room").map_err(err)?;
+        room.add_incoming(&[(&cap, entry_bb), (&n, grown_bb)]);
+        Ok(room.as_basic_value())
     }
 
     fn build_push(

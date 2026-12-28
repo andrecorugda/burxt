@@ -3221,6 +3221,11 @@ function (mutable self: Unit) emit_builtin(src: String, n: Node, called: String)
                 + ", i64 " + value + ", i64 " + by_ref + ")\n");
         return reg;
     }
+    if called == "reserve" {
+        let visited: Int = self.write_body("  " + reg + " = call i64 @burxt.reserve(i64 " + first
+                + ", i64 " + second + ")\n");
+        return reg;
+    }
     if called == "truncate" {
         let visited: Int = self.write_body("  " + reg + " = call i64 @burxt.truncate(i64 " + first
                 + ", i64 " + second + ")\n");
@@ -6094,6 +6099,40 @@ function runtime_ir() -> String {
             // REFUSES to grow rather than clamping. Clamping silently gave a program the length it had
             // instead of the one it asked for, which is a wrong answer where stage-0 gives an error —
             // and `truncate` is named for the one thing it does.
+            // `reserve(xs, n)`: room for at least `n` elements, made once, so the pushes that follow
+            // never copy. One allocation of exactly `n`, one copy of the live elements, and the length
+            // untouched; asking for less room than there is does nothing. The byte count is a CHECKED
+            // multiply because `n` comes from the program, not from a length the array already had.
+            + "define i64 @burxt.reserve(i64 %xs, i64 %n) \{\n"
+            + "entry:\n"
+            + "  %p = inttoptr i64 %xs to ptr\n"
+            + "  %capp = getelementptr i64, ptr %p, i64 1\n"
+            + "  %datap = getelementptr i64, ptr %p, i64 2\n"
+            + "  %elemp = getelementptr i64, ptr %p, i64 3\n"
+            + "  %cap = load i64, ptr %capp\n"
+            + "  %more = icmp sgt i64 %n, %cap\n"
+            + "  br i1 %more, label %grow, label %done\n"
+            + "grow:\n"
+            + "  %elem = load i64, ptr %elemp\n"
+            + "  %bytes = call i64 @burxt.checked.mul(i64 %n, i64 %elem)\n"
+            + "  %fresh = call i64 @burxt.alloc(i64 %bytes)\n"
+            + "  %old = load i64, ptr %datap\n"
+            + "  %empty = icmp eq i64 %old, 0\n"
+            + "  br i1 %empty, label %installed, label %move\n"
+            + "move:\n"
+            + "  %len = load i64, ptr %p\n"
+            + "  %freshp = inttoptr i64 %fresh to ptr\n"
+            + "  %oldp = inttoptr i64 %old to ptr\n"
+            + "  %usedbytes = mul i64 %len, %elem\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %freshp, ptr %oldp, i64 %usedbytes, i1 false)\n"
+            + "  br label %installed\n"
+            + "installed:\n"
+            + "  store i64 %fresh, ptr %datap\n"
+            + "  store i64 %n, ptr %capp\n"
+            + "  br label %done\n"
+            + "done:\n"
+            + "  %room = phi i64 [ %cap, %entry ], [ %n, %installed ]\n"
+            + "  ret i64 %room\n\}\n\n"
             + "define i64 @burxt.truncate(i64 %xs, i64 %n) \{\n"
             + "entry:\n"
             + "  %p = inttoptr i64 %xs to ptr\n"

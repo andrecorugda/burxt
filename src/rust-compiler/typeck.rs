@@ -52,6 +52,9 @@ pub enum TypedExprKind {
     /// `truncate(xs, n)` — drop everything past `n`. The counterpart to `push`, and
     /// the primitive a scope needs: leaving a block drops every binding it made.
     Truncate { place: Box<TypedExpr>, length: Box<TypedExpr> },
+    /// `reserve(xs, n)`: room for at least `n` elements, made once. Grows the buffer exactly as
+    /// `push` does, so every rule about `push` applies to it.
+    Reserve { place: Box<TypedExpr>, count: Box<TypedExpr> },
     /// `argument_count()` and `argument(n)` — the command line. A compiler needs to know which
     /// file it was asked to compile.
     ArgCount,
@@ -882,6 +885,8 @@ fn is_reserved_name(name: &str) -> bool {
             | "main" | "exit" | "result"
             // N12 §5: a deep copy, which the checker also inserts wherever an alias would write.
             | "copy_of"
+            // The room `push` would otherwise find by doubling, made once (`truncate`'s counterpart).
+            | "reserve"
             // Ten that were implemented and never reserved, so a program could declare a function
             // with the same name and collide unpredictably — found by the 1.0 scan (roadmap B6).
             // `docs/reference/builtins.md` claims to be generated from THIS list, so it was missing
@@ -4814,6 +4819,7 @@ impl TypeChecker {
             }
             TypedExprKind::SliceLit(_) => Some("a growable array is built here".to_string()),
             TypedExprKind::Push { .. } => Some("`push(...)` may grow the array".to_string()),
+            TypedExprKind::Reserve { .. } => Some("`reserve(...)` may grow the array".to_string()),
             _ => None,
         }
     }
@@ -4822,6 +4828,7 @@ impl TypeChecker {
         match &e.kind {
             TypedExprKind::SliceLit(_)
             | TypedExprKind::Push { .. }
+            | TypedExprKind::Reserve { .. }
             | TypedExprKind::ReadFile(_)
             | TypedExprKind::CStringAt(_)
             | TypedExprKind::CBytesAt { .. }
@@ -5414,7 +5421,7 @@ impl TypeChecker {
     /// function returns.
     fn check_extern(&self, e: &ExternFn) -> Result<(), String> {
         const RESERVED: [&str; 6] = ["printf", "fprintf", "fputs", "exit", "stderr", "main"];
-        if e.name == "len" || e.name == "byte_at" || e.name == "push" || e.name == "read_file" || e.name == "to_string" || e.name == "old" || e.name == "substring" || e.name == "truncate" || e.name == "write_file" || e.name == "argument" || e.name == "argument_count" || e.name == "divide_floor" || e.name == "divide_toward_zero" || e.name == "remainder" || e.name == "write_bytes" || e.name == "hash" || e.name == "byte_as_string" || e.name == "copy_of" {
+        if e.name == "len" || e.name == "byte_at" || e.name == "push" || e.name == "read_file" || e.name == "to_string" || e.name == "old" || e.name == "substring" || e.name == "truncate" || e.name == "write_file" || e.name == "argument" || e.name == "argument_count" || e.name == "divide_floor" || e.name == "divide_toward_zero" || e.name == "remainder" || e.name == "write_bytes" || e.name == "hash" || e.name == "byte_as_string" || e.name == "copy_of" || e.name == "reserve" {
             return Err(format!("the name `{}` is reserved for a built-in", e.name));
         }
         if RESERVED.contains(&e.name.as_str()) {
@@ -7850,6 +7857,64 @@ impl TypeChecker {
                         kind: TypedExprKind::Truncate {
                             place: Box::new(place),
                             length: Box::new(length),
+                        },
+                    });
+                }
+                // `reserve(xs, n)` — room for at least `n` elements in total, made once, so the `push`es
+                // that follow never copy. Never shrinks, never changes the length or the contents, and
+                // answers the room the array now has. `truncate`'s counterpart: one keeps the room and
+                // drops the elements, the other makes the room before there are elements.
+                //
+                // Earned by a shipped program: Black Hole's decoder knew its output size and could only
+                // make the room by pushing zeros (doubling and copying as it went) and truncating, and a
+                // 50-million-element sieve spent half its time against Blood's `with_capacity` doing
+                // the same (measured 2026-12-28: fill 87-94 ms against 44-50).
+                //
+                // It grows the buffer exactly as `push` does, so it asks exactly what `push` asks:
+                // a mutable place, a region, and not a binding from outside the open region.
+                if name == "reserve" {
+                    if arguments.len() != 2 {
+                        return Err(
+                            "reserve(...) takes a growable array and how many elements it should \
+                             have room for: reserve(xs, n)"
+                                .to_string(),
+                        );
+                    }
+                    let place = self.check_expr(&arguments[0], None)?;
+                    if !matches!(place.ty, Type::Slice(_)) {
+                        return Err(format!(
+                            "reserve(...) needs a growable array `[T]`, but this has type {}",
+                            place.ty
+                        ));
+                    }
+                    self.require_mutable_place(&arguments[0])?;
+                    let _ = self.has_region();
+                    if let Some(root) = Self::place_root(&arguments[0]) {
+                        self.record_param_growth(root);
+                        if let Some(open) = self.declared_outside_open_region(root) {
+                            self.blame_callee(e.span, "reserve");
+                            return Err(format!(
+                                "`{}` was declared outside `region {}`, so it cannot grow inside \
+                                 it — `reserve` builds a new buffer in the region, and the bytes are \
+                                 released at the closing brace, leaving `{}` reading whatever the \
+                                 region hands out next. Declare `{}` inside the region, or grow \
+                                 it outside it.",
+                                root, open, root, root
+                            ));
+                        }
+                    }
+                    let count = self.check_expr(&arguments[1], Some(&Type::Int))?;
+                    if count.ty != Type::Int {
+                        return Err(format!(
+                            "reserve(...) takes an Int count, but this has type {}",
+                            count.ty
+                        ));
+                    }
+                    return Ok(TypedExpr {
+                        ty: Type::Int,
+                        kind: TypedExprKind::Reserve {
+                            place: Box::new(place),
+                            count: Box::new(count),
                         },
                     });
                 }
@@ -11240,6 +11305,7 @@ impl<'a> ReleasePass<'a> {
             | K::Binary { lhs: a, rhs: b, .. }
             | K::Compare { lhs: a, rhs: b, .. }
             | K::Push { place: a, value: b }
+            | K::Reserve { place: a, count: b }
             | K::SliceIndex { base: a, index: b }
             | K::Index { base: a, index: b, .. } => {
                 self.collect_vars(a, out);
@@ -11322,6 +11388,7 @@ impl<'a> ReleasePass<'a> {
             // Built here, every time.
             K::SliceLit(_)
             | K::Push { .. }
+            | K::Reserve { .. }
             | K::ReadFile(_)
             | K::CStringAt(_)
             | K::CBytesAt { .. }
@@ -11411,7 +11478,7 @@ impl<'a> ReleasePass<'a> {
         match &e.kind {
             // `push` grows the buffer behind `place`. Whoever owns that buffer keeps
             // the growth, so the cursor cannot go back past it until they are done.
-            K::Push { place, value } => {
+            K::Push { place, value } | K::Reserve { place, count: value } => {
                 let owner = self.place_owner(place);
                 self.taint(owner);
                 if let Some(root) = Self::root_name(place) {
@@ -11594,6 +11661,7 @@ impl<'a> ReleasePass<'a> {
             | K::Binary { lhs: a, rhs: b, .. }
             | K::Compare { lhs: a, rhs: b, .. }
             | K::Push { place: a, value: b }
+            | K::Reserve { place: a, count: b }
             | K::SliceIndex { base: a, index: b }
             | K::Index { base: a, index: b, .. } => {
                 out.push(a);

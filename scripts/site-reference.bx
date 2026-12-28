@@ -1549,6 +1549,18 @@ function builtins() -> [Builtin] {
     });
 
     push(out, Builtin {
+        name: "reserve",
+        signature: "reserve(xs, n) -> Int",
+        answers: "the room the array now has",
+        allocates: true,
+        doc: "Makes room for at least `n` elements, once, so the `push`es that follow never copy. Never shrinks, and never changes the length or the contents. `truncate`'s counterpart: one keeps the room and drops the elements, the other makes the room before there are elements.",
+        probe: "let mutable xs: [Int] = [];\n"
+                + "print(reserve(xs, 100));\n"
+                + "print(len(xs));\n",
+        refuses: "",
+    });
+
+    push(out, Builtin {
         name: "read_file",
         signature: "read_file(path) -> String",
         answers: "the whole file",

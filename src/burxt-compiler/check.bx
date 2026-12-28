@@ -2088,6 +2088,7 @@ function is_reserved_name(src: String, start: Int, length: Int) -> Bool {
             || span_equal(src, start, length, "byte_at")
             || span_equal(src, start, length, "push")
             || span_equal(src, start, length, "truncate")
+            || span_equal(src, start, length, "reserve")
             || span_equal(src, start, length, "substring")
             || span_equal(src, start, length, "to_string")
             || span_equal(src, start, length, "copy_of")
@@ -5910,6 +5911,9 @@ function (mutable self: Unit) describe_allocation(src: String, node: Int) -> Str
         if span_equal(src, called.start, called.length, "push") {
             return "`push(...)` may grow the array";
         }
+        if span_equal(src, called.start, called.length, "reserve") {
+            return "`reserve(...)` may grow the array";
+        }
     }
     if !self.expr_allocates(src, node) {
         return "";
@@ -8025,7 +8029,9 @@ function (mutable self: Unit) rel_scan_call(src: String, node: Int, n: Node) -> 
     let list: Node = self.nodes[n.a];
     // `push` grows the buffer behind its first argument. Stage-0 has this as its own expression
     // kind; here it is a builtin call, and it is the one builtin that writes through an argument.
-    if span_equal(src, name.start, name.length, "push") && list.b == 2 {
+    // `reserve` grows the same buffer the same way, so it is the same case.
+    if (span_equal(src, name.start, name.length, "push")
+            || span_equal(src, name.start, name.length, "reserve")) && list.b == 2 {
         let wrote: Int = self.rel_written_through(src, self.children[list.a]);
         let built: Int = self.rel_mark_allocates();
         return self.rel_scan_arguments(src, n.a);

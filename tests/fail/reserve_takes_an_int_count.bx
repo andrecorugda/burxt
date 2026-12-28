@@ -1,0 +1,2 @@
+let mutable xs: [Int] = [];
+let _room: Int = reserve(xs, "ten");

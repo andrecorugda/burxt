@@ -169,6 +169,13 @@
  },
  {
   "kind": "builtin",
+  "name": "reserve",
+  "text": "the room the array now has",
+  "url": "/reference/builtins.html#reserve",
+  "where": "reserve(xs, n) -> Int"
+ },
+ {
+  "kind": "builtin",
   "name": "read_file",
   "text": "the whole file",
   "url": "/reference/builtins.html#read-file",

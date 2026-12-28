@@ -1,0 +1,7 @@
+// `reserve` builds a new buffer exactly as `push` does, so an array from outside a region cannot
+// be given room inside it: the room would be released at the closing brace.
+let mutable xs: [Int] = [];
+region r {
+    let _room: Int = reserve(xs, 100);
+}
+print(len(xs));

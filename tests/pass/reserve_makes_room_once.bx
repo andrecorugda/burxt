@@ -1,0 +1,25 @@
+// `reserve(xs, n)` makes room for at least `n` elements, once, so the pushes that follow never copy.
+// It never shrinks, never changes the length or the contents, and answers the room the array now has.
+let mutable xs: [Int] = [7, 8];
+print(reserve(xs, 10));
+print(len(xs));
+print(xs[0] + xs[1]);
+// Less room than there already is: nothing happens, and the answer is the room it has.
+print(reserve(xs, 3));
+print(reserve(xs, -5));
+// Past the reserved room, `push` grows the array as it always does.
+for i in 0..20 {
+    let _n: Int = push(xs, i);
+}
+print(len(xs));
+print(xs[21]);
+// An empty array of bytes, and an array of records.
+let mutable b: [u8] = [];
+print(reserve(b, 5));
+let _b: Int = push(b, 255);
+print(b[0]);
+class Point { x: Int, y: Int }
+let mutable ps: [Point] = [];
+print(reserve(ps, 4));
+let _p: Int = push(ps, Point { x: 3, y: 4 });
+print(ps[0].x + ps[0].y);

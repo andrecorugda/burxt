@@ -37,6 +37,7 @@ The names a program may not declare, because the language already means somethin
 | [`copy_of`](#copy-of) | a value equal to `value` that shares no array with it, at any depth | **yes** | — |
 | [`push`](#push) | the new length | **yes** | — |
 | [`truncate`](#truncate) | the new length | no | — |
+| [`reserve`](#reserve) | the room the array now has | **yes** | — |
 | [`read_file`](#read-file) | the whole file | **yes** | `touches files` |
 | [`write_file`](#write-file) | how many bytes went out | no | `touches files` |
 | [`write_bytes`](#write-bytes) | how many bytes went out | no | `touches files` |
@@ -371,6 +372,17 @@ truncate(xs, n) -> Int
 Shortens a growable array to `n`. Nothing is freed — the region owns the storage, and it goes when the region does.
 
 **Answers** the new length. **Allocates:** no.
+
+## `reserve`
+{: #reserve}
+
+```burxt
+reserve(xs, n) -> Int
+```
+
+Makes room for at least `n` elements, once, so the `push`es that follow never copy. Never shrinks, and never changes the length or the contents. `truncate`'s counterpart: one keeps the room and drops the elements, the other makes the room before there are elements.
+
+**Answers** the room the array now has. **Allocates:** yes.
 
 ## `read_file`
 {: #read-file}

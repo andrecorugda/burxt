@@ -1,0 +1,3 @@
+// Making room changes the array, so the binding has to be one that may change.
+let xs: [Int] = [];
+let _room: Int = reserve(xs, 10);
