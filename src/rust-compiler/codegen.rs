@@ -4812,9 +4812,12 @@ impl<'ctx> CodeGen<'ctx> {
         let i = f.get_nth_param(0).unwrap().into_int_value();
         let n = f.get_nth_param(1).unwrap().into_int_value();
         use inkwell::IntPredicate::*;
-        let neg = self.builder.build_int_compare(SLT, i, i64t.const_zero(), "neg").map_err(err)?;
-        let too_big = self.builder.build_int_compare(SGE, i, n, "too_big").map_err(err)?;
-        let oob = self.builder.build_or(neg, too_big, "oob").map_err(err)?;
+        // **One unsigned compare, not two signed ones.** A length is never negative, so read as
+        // unsigned a negative index is larger than any length, and `i >= n` unsigned is exactly
+        // `i < 0 || i >= n`. LLVM cannot merge the two itself because it does not know a length is
+        // non-negative; the compiler does. One branch on every index instead of two (measured
+        // 2026-12-28 in the sieve against Blood, where it was the inner loop's extra test).
+        let oob = self.builder.build_int_compare(UGE, i, n, "oob").map_err(err)?;
         self.builder.build_conditional_branch(oob, oob_bb, ok_bb).map_err(err)?;
 
         self.builder.position_at_end(oob_bb);
@@ -7641,9 +7644,8 @@ impl<'ctx> CodeGen<'ctx> {
         let i = f.get_nth_param(0).unwrap().into_int_value();
         let n = f.get_nth_param(1).unwrap().into_int_value();
         use inkwell::IntPredicate::*;
-        let neg = self.builder.build_int_compare(SLT, i, i64t.const_zero(), "neg").map_err(err)?;
-        let big = self.builder.build_int_compare(SGE, i, n, "too_big").map_err(err)?;
-        let oob = self.builder.build_or(neg, big, "oob").map_err(err)?;
+        // One unsigned compare: a string's length is never negative (see `index_fn`).
+        let oob = self.builder.build_int_compare(UGE, i, n, "oob").map_err(err)?;
         self.builder.build_conditional_branch(oob, oob_bb, ok_bb).map_err(err)?;
 
         self.builder.position_at_end(oob_bb);
