@@ -6,7 +6,7 @@
 # What it does, in order:
 #   1. downloads Burxt (the compiler and its standard library, under 1 MB) into
 #      %LOCALAPPDATA%\Programs\Burxt
-#   2. if there is no `clang` on PATH, downloads llvm-mingw (clang, a linker and the Windows C
+#   2. if there is no MinGW `clang` on PATH, downloads llvm-mingw (clang, a linker and the Windows C
 #      library; about 190 MB) into the same folder, because `burxt build` and `burxt run` link
 #      with it. `burxt check` needs none of it.
 #   3. if there is no `git`, downloads MinGit (about 40 MB), because `burxt add` and `burxt fetch`
@@ -174,7 +174,19 @@ Expand-Into $zip (Join-Path $InstallDir "burxt")
 $bin = Join-Path $InstallDir "burxt\bin"
 
 $paths = @($bin)
+# A clang already on PATH is used only if it targets MinGW, as Burxt's programs do. The LLVM that
+# Visual Studio or the LLVM installer brings targets MSVC and cannot link them (the release run
+# found this on a machine with LLVM installed), so then llvm-mingw is installed beside Burxt, and
+# burxt.exe uses that one first.
 $haveClang = Get-Command clang -ErrorAction SilentlyContinue
+if ($haveClang) {
+    $target = ""
+    try { $target = (& $haveClang.Source -dumpmachine 2>$null | Out-String).Trim() } catch { }
+    if ($target -notmatch "mingw|windows-gnu") {
+        Step "The clang on PATH ($($haveClang.Source)) targets $target, not MinGW; installing Burxt's own"
+        $haveClang = $null
+    }
+}
 $toolchainDir = Join-Path $InstallDir "llvm-mingw"
 if ((Test-Path (Join-Path $toolchainDir "bin\clang.exe")) -and $Toolchain -eq "") {
     # An update: keep the toolchain this script installed before rather than download it again.

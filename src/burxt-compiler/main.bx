@@ -271,6 +271,33 @@ function windows_glue() -> String touches input, files {
 }
 
 // A path for cmd.exe: forward slashes become backslashes, and the whole is quoted.
+// The clang to link with on Windows: the installer's llvm-mingw beside this burxt.exe
+// (<InstallDir>\burxt\bin\burxt.exe, so <InstallDir>\llvm-mingw\bin\clang.exe) when it is there,
+// and `clang` from PATH otherwise. Not PATH first: Windows puts the system PATH before the user's,
+// so a Visual Studio or LLVM clang, which targets MSVC and cannot link a MinGW program, would win
+// over the one the installer brought. Found by the release run, on a machine with LLVM installed.
+function windows_clang() -> String touches input, files {
+    let exe: String = own_path();
+    let mutable up: String = exe;
+    let mutable level: Int = 0;
+    while level < 3 {
+        let cut: Int = last_slash(up);
+        if cut < 0 { return "clang"; }
+        up = substring(up, 0, cut);
+        level += 1;
+    }
+    let candidate: String = up + "\\llvm-mingw\\bin\\clang.exe";
+    if access(candidate, 0) == 0 { return windows_path(candidate); }
+    return "clang";
+}
+
+// cmd.exe, which runs `system`, strips the first and last quote of a command line that starts with
+// one, so a quoted program path needs one more pair around the whole line.
+function windows_command(line: String) -> String {
+    if len(line) > 0 && byte_at(line, 0) == 34 { return "\"" + line + "\""; }
+    return line;
+}
+
 pure function windows_path(path: String) -> String {
     let mutable out: String = "";
     let mutable i: Int = 0;
@@ -1772,7 +1799,7 @@ if command == "build" || command == "run" {
         // llvm-mingw ships clang and no llc; clang reads the IR and makes the same object.
         // `-O2`, as `llc` defaults to: clang's own default is -O0, which made Windows programs (and
         // their stack frames) several times larger than the same program on Linux.
-        assembled = system("clang -O2 -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll));
+        assembled = system(windows_command(windows_clang() + " -O2 -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll)));
     } else {
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
                 + machine + " -o " + object + " " + ll);
@@ -1803,8 +1830,8 @@ if command == "build" || command == "run" {
         let glue: String = windows_glue();
         // An 8 MB stack, Linux's default, so a recursion that runs there runs here; Windows'
         // own default is 1 MB.
-        linked = system("clang -Wl,--stack,8388608 -o " + windows_path(output) + " " + windows_path(object)
-                + " " + windows_path(glue));
+        linked = system(windows_command(windows_clang() + " -Wl,--stack,8388608 -o " + windows_path(output) + " "
+                + windows_path(object) + " " + windows_path(glue)));
     } else {
         linked = system("cc -o " + output + " " + object);
     }
