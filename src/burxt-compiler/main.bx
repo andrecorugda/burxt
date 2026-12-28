@@ -196,9 +196,34 @@ pure function last_slash(path: String) -> Int {
     let mutable i: Int = len(path);
     while i > 0 {
         i -= 1;
-        if byte_at(path, i) == 47 { return i; }
+        if byte_at(path, i) == 47 || byte_at(path, i) == 92 { return i; }
     }
     return 0 - 1;
+}
+
+// Windows sets `OS=Windows_NT` for every process, and nothing else does.
+function on_windows() -> Bool touches input {
+    let os: CPointer = getenv("OS");
+    if c_is_null(os) { return false; }
+    return c_string_at(os) == "Windows_NT";
+}
+
+// A path for cmd.exe: forward slashes become backslashes, and the whole is quoted.
+pure function windows_path(path: String) -> String {
+    let mutable out: String = "";
+    let mutable i: Int = 0;
+    while i < len(path) {
+        if byte_at(path, i) == 47 { out = out + "\\"; } else { out = out + substring(path, i, 1); }
+        i += 1;
+    }
+    return "\"" + out + "\"";
+}
+
+// The environment variable `name`, or "" when it is unset.
+function env_or_empty(name: String) -> String touches input {
+    let v: CPointer = getenv(name);
+    if c_is_null(v) { return ""; }
+    return c_string_at(v);
 }
 
 // `LLVM_SYS_181_PREFIX/bin/llc` when that is set, and Debian's path when it is not.
@@ -398,6 +423,14 @@ function module_text(mutable unit: Unit) -> String {
 // uses, for the same reason — a Span stays a byte range, and only a renderer needs to know
 // which file an offset fell in. See spec/1.0/M6-MODULES.md §1.5.
 function drive(path: String, out_ll: String, loud: Int) -> Int touches files, input {
+    // The same refusal stage-0 gives, word for word, naming the file. Without it the loader died
+    // with the runtime's anonymous "cannot open file for reading", exit 70, and no file name: found
+    // on Windows by running `burxt run hello.bx` before hello.bx existed. `access` asks only
+    // whether the path exists, so ENOENT (os error 2 on every platform) is the one cause.
+    if !manifest_readable(path) {
+        print_error("error: cannot read " + path + ": No such file or directory (os error 2)");
+        return 1;
+    }
     return drive_source(load_program(path, std_roots()), path, out_ll, loud);
 }
 
@@ -532,7 +565,7 @@ function default_output_name(path: String) -> String {
     let mutable start: Int = 0;
     let mutable i: Int = 0;
     while i < len(path) {
-        if byte_at(path, i) == 47 {
+        if byte_at(path, i) == 47 || byte_at(path, i) == 92 {
             start = i + 1;
         }
         i += 1;
@@ -703,6 +736,18 @@ if command == "check" {
         }
         exit(1);
     }
+    // A missing file is refused before the loader sees it, in the shape asked for: stage-0's
+    // message word for word, and a JSON line on stdout under `--json`.
+    if !manifest_readable(argument(2)) {
+        let missing: String = "cannot read " + argument(2) + ": No such file or directory (os error 2)";
+        if shape == 2 {
+            print("\{\"file\":" + json_escape(argument(2)) + ",\"severity\":\"error\",\"message\":"
+                    + json_escape(missing) + "\}");
+        } else {
+            print_error("error: " + missing);
+        }
+        exit(1);
+    }
     let problems: Int = drive_reporting(load_program(argument(2), std_roots()), argument(2), "", 0, shape,
             "", false);
     if problems == 0 {
@@ -823,6 +868,11 @@ if command == "build" || command == "run" {
         // rather than the stripping logic being written a second place to drift from the first.
         let named: String = default_output_name(source);
         output = "/tmp/burxt-run-" + substring(named, 2, len(named) - 2);
+        if on_windows() {
+            output = env_or_empty("TEMP") + "/burxt-run-" + substring(named, 2, len(named) - 2) + ".exe";
+        }
+    } else if on_windows() {
+        output = output + ".exe";
     }
     if argument_count() > 4 {
         if argument(3) == "-o" {
@@ -854,8 +904,15 @@ if command == "build" || command == "run" {
     if len(triple) > 0 {
         machine = " -mtriple=" + triple;
     }
-    let assembled: Int = system(llc_command() + " -relocation-model=pic -filetype=obj"
-            + machine + " -o " + object + " " + ll);
+    let windows: Bool = on_windows() && len(triple) == 0;
+    let mutable assembled: Int = 0;
+    if windows {
+        // llvm-mingw ships clang and no llc; clang reads the IR and makes the same object.
+        assembled = system("clang -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll));
+    } else {
+        assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
+                + machine + " -o " + object + " " + ll);
+    }
     if assembled != 0 {
         print_error("burxt: llc could not assemble " + ll);
         exit(1);
@@ -868,7 +925,14 @@ if command == "build" || command == "run" {
                 + " — linking needs that target's libc and linker");
         exit(0);
     }
-    let linked: Int = system("cc -o " + output + " " + object);
+    let mutable linked: Int = 0;
+    if windows {
+        // The glue supplies the few C functions Windows does not have (dprintf, getrlimit).
+        let glue: String = env_or_empty("BURXT_LIB") + "/windows-glue.o";
+        linked = system("clang -o " + windows_path(output) + " " + windows_path(object) + " " + windows_path(glue));
+    } else {
+        linked = system("cc -o " + output + " " + object);
+    }
     if linked != 0 {
         print_error("burxt: cc could not link " + object);
         exit(1);
@@ -883,7 +947,12 @@ if command == "build" || command == "run" {
     // `ls` shows, what a `.gitignore` has to know about, and what a second build overwrites. Rust
     // hands the IR to LLVM in memory and never has a file to clean up; this one goes through the
     // disk because it emits text, so cleaning up is the cost of that choice rather than an extra.
-    let swept: Int = system("rm -f " + ll + " " + object);
+    let mutable swept: Int = 0;
+    if windows {
+        swept = system("del /q " + windows_path(ll) + " " + windows_path(object));
+    } else {
+        swept = system("rm -f " + ll + " " + object);
+    }
     if command == "build" {
         print_error("compiled " + source + " -> " + output);
         exit(0);
@@ -891,6 +960,10 @@ if command == "build" || command == "run" {
     // `run` hands the program's own exit status back to the shell, because a test suite
     // written in Burxt reports failure that way — `lib/test.bx` ends with `exit(test_end(t))`
     // and it would be pointless if the runner swallowed it.
+    if windows {
+        // cmd.exe hands back the program's exit code itself, not shifted as POSIX wait() does.
+        exit(system("\"" + windows_path(output) + "\""));
+    }
     let ran: Int = system(output);
     exit(divide_floor(ran, 256));
 }

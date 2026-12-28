@@ -1234,6 +1234,148 @@ fn a_package_reaches_the_standard_library_through_std() {
 /// The exe-relative root is the one line that legitimately differs, because the two binaries live
 /// in different directories. It is normalised out rather than skipped, so everything else still has
 /// to match exactly.
+/// **Everything the Windows build imports, Windows has or `scripts/windows-glue.c` supplies.**
+///
+/// On Windows the shipped compiler is stage-1, cross-built with `--target x86_64-pc-windows-gnu`
+/// and linked against llvm-mingw's C library plus the glue. Windows has no `getrlimit`, no
+/// `dprintf` and no linkable `stderr`; the glue defines those. A new libc call that Windows lacks
+/// (`fork`, `opendir`, `mmap`) links on Linux, passes every other test here, and breaks every
+/// Windows user at install time. This catches it at the object: the compiler itself, and a program
+/// as stage-1 emits it, since programs on Windows are emitted by stage-1.
+///
+/// The list below is what llvm-mingw's UCRT was MEASURED to link (2026-12-28), not a guess at it.
+/// Adding a name here is a claim that it links on Windows: link it before adding it.
+#[test]
+fn the_windows_build_imports_only_what_windows_or_the_glue_provides() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let llvm = std::env::var("LLVM_SYS_181_PREFIX").unwrap_or_else(|_| "/usr/lib/llvm-18".to_string());
+    let nm = Path::new(&llvm).join("bin/llvm-nm");
+    let clang = Path::new(&llvm).join("bin/clang");
+    assert!(nm.exists() && clang.exists(), "needs {} and {}", nm.display(), clang.display());
+
+    let windows_has = [
+        "___chkstk_ms", "__main", "access", "dup", "dup2", "exit", "fclose", "fflush", "fileno",
+        "fopen", "fprintf", "fputc", "fputs", "fread", "fseek", "ftell", "fwrite", "getchar",
+        "getenv", "getpid", "llabs", "malloc", "memcpy", "memset", "printf", "putchar", "snprintf",
+        "strcmp", "strlen", "system", "write",
+    ];
+    // What the glue defines, read out of it, so the list cannot claim a function the file lost.
+    let glue = fs::read_to_string(root.join("scripts/windows-glue.c")).expect("scripts/windows-glue.c");
+    let mut glue_has: Vec<String> = Vec::new();
+    for line in glue.lines() {
+        for prefix in ["int ", "FILE *"] {
+            if let Some(rest) = line.strip_prefix(prefix) {
+                let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                if !name.is_empty() { glue_has.push(name); }
+            }
+        }
+    }
+    for needed in ["getrlimit", "dprintf", "stderr"] {
+        assert!(glue_has.iter().any(|g| g == needed), "the glue no longer defines `{}`", needed);
+    }
+
+    let scratch = scratch_dir("windows-imports");
+    fs::create_dir_all(&scratch).unwrap();
+    let imports = |object: &Path| -> Vec<String> {
+        let out = Command::new(&nm).arg("-u").arg(object).output().expect("llvm-nm");
+        String::from_utf8_lossy(&out.stdout).lines()
+            .filter_map(|l| l.split_whitespace().last().map(|s| s.to_string()))
+            .collect()
+    };
+
+    // The compiler itself, as the release builds it.
+    let compiler = scratch.join("stage1-windows.o");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx"))
+        .args(["--target", "x86_64-pc-windows-gnu", "-o"]).arg(&compiler)
+        .env("BURXT_LIB", root.join("lib")).current_dir(&scratch)
+        .output().expect("burxt");
+    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+
+    // A program as stage-1 emits it: IR, compiled for Windows.
+    let stage1 = scratch.join("stage1");
+    let s1 = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx")).arg("-o").arg(&stage1)
+        .env("BURXT_LIB", root.join("lib")).current_dir(&scratch).output().expect("burxt");
+    assert!(s1.status.success(), "{}", String::from_utf8_lossy(&s1.stderr));
+    let ir = Command::new(&stage1).arg("emit-ir").arg(root.join("examples/tour.bx"))
+        .env("BURXT_LIB", root.join("lib")).current_dir(root).output().expect("stage-1");
+    assert!(ir.status.success(), "{}", String::from_utf8_lossy(&ir.stderr));
+    let ll = scratch.join("tour.ll");
+    fs::write(&ll, &ir.stdout).unwrap();
+    let program = scratch.join("tour-windows.o");
+    let cc = Command::new(&clang)
+        .args(["--target=x86_64-w64-windows-gnu", "-Wno-override-module", "-c", "-o"]).arg(&program).arg(&ll)
+        .output().expect("clang");
+    assert!(cc.status.success(), "{}", String::from_utf8_lossy(&cc.stderr));
+
+    for (what, object) in [("the compiler", &compiler), ("examples/tour.bx", &program)] {
+        let all = imports(object);
+        // A floor: an empty list (llvm-nm failing quietly) would pass everything.
+        assert!(all.len() >= 8, "{} imports only {:?}; llvm-nm cannot have read it", what, all);
+        for name in &all {
+            assert!(
+                windows_has.contains(&name.as_str()) || glue_has.iter().any(|g| g == name),
+                "{} for Windows imports `{}`, which Windows does not have and scripts/windows-glue.c \
+                 does not define. It links on Linux and fails for every Windows user. Use something \
+                 Windows has, or add it to the glue, link it with llvm-mingw, then list it here.",
+                what, name
+            );
+        }
+    }
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// **A missing source file is refused the same way by both compilers, naming the file.**
+///
+/// Stage-1 let the loader find out, and the loader died with the runtime's
+/// `burxt runtime error: cannot open file for reading`: exit 70 and no file name. Stage-0 said
+/// `error: cannot read hello.bx: No such file or directory (os error 2)` and exited 1. Found on
+/// Windows, where the shipped compiler IS stage-1, by running `burxt run hello.bx` before creating
+/// the file: the first thing a newcomer types. Every command that takes a file is checked, because
+/// they reach the loader by different paths and three of them were fixed separately.
+#[test]
+fn both_compilers_refuse_a_missing_file_the_same_way() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("missing-file");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o").arg(&stage1)
+        .current_dir(&scratch)
+        .output().expect("burxt");
+    assert!(build.status.success(), "stage-1 did not compile:\n{}",
+            String::from_utf8_lossy(&build.stderr));
+
+    let say = |exe: &Path, args: &[&str]| -> (String, String, Option<i32>) {
+        let out = Command::new(exe).args(args).current_dir(&scratch)
+            .env("BURXT_LIB", root.join("lib"))
+            .output().expect("compiler");
+        (String::from_utf8_lossy(&out.stdout).into_owned(),
+         String::from_utf8_lossy(&out.stderr).into_owned(),
+         out.status.code())
+    };
+    for args in [
+        &["check", "nothere.bx"][..],
+        &["check", "nothere.bx", "--json"][..],
+        &["build", "nothere.bx"][..],
+        &["run", "nothere.bx"][..],
+        &["effects", "nothere.bx"][..],
+    ] {
+        let zero = say(Path::new(env!("CARGO_BIN_EXE_burxt")), args);
+        let one = say(&stage1, args);
+        // Agreement alone would pass if both said nothing useful, so the content is asserted too.
+        assert!(
+            format!("{}{}", zero.0, zero.1).contains("cannot read nothere.bx"),
+            "stage-0 `{}` no longer names the missing file: {:?}", args.join(" "), zero
+        );
+        assert_eq!(zero, one, "the two compilers disagree about `burxt {}` on a missing file",
+                   args.join(" "));
+    }
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 #[test]
 fn both_compilers_say_the_same_thing_about_the_standard_library() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
