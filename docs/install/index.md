@@ -14,14 +14,14 @@ repository's build to use it. The current release is **{{ site.burxt_version }}*
 
 <div class="tablewrap" markdown="1">
 
-| You are on | Do this | Steps |
-|---|---|---|
-| **Linux** (Ubuntu, Debian, Fedora, Arch, any x86-64 or ARM) | the install script, no `sudo` needed | [Linux](linux.html) |
-| **macOS** (Apple silicon or Intel) | the install script | [macOS](macos.html) |
-| **Windows 10 or 11** | WSL (Ubuntu), then the Linux steps | [Windows](windows.html) |
-| **Any system with Docker** | the `ghcr.io/andrecorugda/burxt` image | [Docker](docker.html) |
-| **Nothing installed at all** | the browser playground | [play.burxt-lang.org](https://play.burxt-lang.org) |
-| **Working on the compiler itself** | build from source (this one needs Rust) | [From source](source.html) |
+| You are on | Do this |
+|---|---|
+| **[Linux](linux.html)**: Ubuntu, Debian, Fedora, Arch, x86-64 or ARM | the install script, no `sudo` needed |
+| **[macOS](macos.html)**: Apple silicon or Intel | the install script |
+| **[Windows](windows.html)** 10 or 11 | WSL (Ubuntu), then the Linux steps |
+| **[Docker](docker.html)**, on any system | the `ghcr.io/andrecorugda/burxt` image |
+| **[The browser](https://play.burxt-lang.org)**, nothing installed | the playground |
+| **[From source](source.html)**, to work on the compiler | build it (this one needs Rust) |
 
 </div>
 
