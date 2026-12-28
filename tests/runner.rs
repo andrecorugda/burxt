@@ -3782,6 +3782,23 @@ fn the_site_and_the_compiler_agree_on_the_version() {
         site, declared
     );
 
+    // The README's install command names the release too, as `V=<version>`, and a reader who
+    // copies it from GitHub never sees the site. It said "no prebuilt binary" and linked a
+    // tarball name no release carries for months, which is how readers concluded Burxt needs Rust.
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    let pinned: Vec<&str> = readme
+        .lines()
+        .filter_map(|l| l.strip_prefix("V="))
+        .map(|r| r.split_whitespace().next().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        pinned,
+        vec![declared],
+        "README.md's install command must say `V={}` exactly once; it says {:?}",
+        declared,
+        pinned
+    );
+
     // The series drives nothing today and will name the frozen tree when 1.2 arrives; keeping it
     // consistent now costs one line and stops it being wrong on the day it starts mattering.
     let series = config

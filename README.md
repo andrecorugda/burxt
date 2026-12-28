@@ -276,9 +276,12 @@ hello, world!
 
 **In VS Code.** Install the extension (below) and open a `.bx` file: you get syntax highlighting, live diagnostics as you type, hover, and a **▶ Run button** in the editor title bar — or `Ctrl+F5`. The program runs in a terminal, and the executable goes to a temp path rather than beside your source.
 
-**As an installed command.** `cargo install --path .` puts `burxt` on your PATH, so `burxt run x.bx` works from anywhere. A prebuilt binary that needs no Rust toolchain is [on the list](#status), not done.
+**As an installed command.** A prebuilt release puts `burxt` on your PATH, with no Rust and no LLVM to
+install — see [Installing](#installing-no-rust-needed) below. `cargo install --path .` is only for
+building the compiler from this source.
 
-What you cannot do yet: run Burxt in a browser (the WebAssembly target is designed, not built), or split a program across files (the module system is the next language milestone — today a program is one file).
+**In a browser.** [play.burxt-lang.org](https://play.burxt-lang.org) runs Burxt programs with nothing
+installed.
 
 ## The standard library
 
@@ -313,13 +316,22 @@ open, with the reasoning beside it.
   what a compiler declines to compile says more about it than what it accepts.
 - **[The design log](docs/log/)** — every version, what it decided and what it cost.
 
-## Installing without Rust
+## Installing (no Rust needed)
 
-From a published release — Linux x86-64, the only platform built and tested here:
+**You do not need Rust to use Burxt.** Rust builds the bootstrap compiler from source; a release is
+one self-contained binary. Releases are built for Linux and macOS, on Intel and on ARM. From a clone
+of this repository (the script works out your platform from `uname`):
 
 ```sh
-sh scripts/install.sh https://github.com/andrecorugda/burxt/releases/latest/download/burxt-linux-x86_64.tar.gz
+V=1.10.0   # the latest release: https://github.com/andrecorugda/burxt/releases
+sh scripts/install.sh \
+  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
 ```
+
+**On Windows**, run that inside WSL (Ubuntu): it is the Linux binary, and it works there unchanged. Install
+a C compiler first with `sudo apt install build-essential git`. There is no native `burxt.exe`; the
+other route is the container, `docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx`.
+[The install page](https://burxt-lang.org/install/) has the details.
 
 Or build the artifact yourself:
 
@@ -330,9 +342,11 @@ sh scripts/install.sh          # → /usr/local/bin/burxt + /usr/local/lib/burxt
 
 `PREFIX=~/.local sh scripts/install.sh` installs somewhere else.
 
-**What you need: a C compiler.** That is the whole list. The binary **statically links LLVM**, so
-there is no Rust, no cargo, no LLVM to install and no version to match — `burxt build` hands its
-object file to the system linker, so `cc` has to exist. `burxt check` needs nothing at all.
+**What you need: a C compiler**, and on a minimal Linux image five shared libraries
+(`apt-get install libffi8 libtinfo6 zlib1g libzstd1`; a desktop distribution already has them). The
+binary **statically links LLVM**, so there is no Rust, no cargo, no LLVM to install and no version
+to match — `burxt build` hands its object file to the system linker, so `cc` has to exist. `burxt
+check` needs nothing at all.
 
 **What the programs you compile need: libc.** A Burxt executable is about **16 KB** with no runtime
 behind it — the allocator, the string operations and the overflow checks are emitted into every
