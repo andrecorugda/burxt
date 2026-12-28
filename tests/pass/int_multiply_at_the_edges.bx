@@ -1,0 +1,18 @@
+// Products at the very edge of the Int range, with constant and variable multipliers on both sides.
+// Each is the largest (or smallest) value that still fits, so an overflow check that is off by one
+// in either direction turns one of these lines into a runtime error.
+let max: Int = 9223372036854775807;
+let min: Int = -9223372036854775807 - 1;
+let a: Int = 3074457345618258602;
+print(a * 3);
+print(3 * a);
+print((0 - a) * 3);
+print(divide_floor(min, 2) * 2);
+print(divide_floor(max, 2) * 2);
+print(divide_floor(max, 7) * -7);
+print(max * -1);
+print(min * 1);
+let mutable k: Int = 3;
+print(a * k);
+k = -3;
+print(a * k);

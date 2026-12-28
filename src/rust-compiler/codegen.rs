@@ -546,8 +546,18 @@ impl<'ctx> CodeGen<'ctx> {
         // contract. It was found that way.
         self.set_debug_location(at);
         // B7. First thing in the function, before the parameter spills, so a frame that is about
-        // to run out of stack says so instead of faulting inside its own prologue.
-        self.build_stack_guard()?;
+        // to run out of stack says so instead of faulting inside its own prologue — unless the
+        // body opens with base cases that call nothing, in which case the guard waits until after
+        // them (`shrink_wrapped_guard`). Contracts may call functions, so a function with any keeps
+        // the guard first.
+        let wrapped = if f.requires.is_empty() && f.ensures.is_empty() && f.decreases.is_none() {
+            shrink_wrapped_guard(&f.body)
+        } else {
+            0
+        };
+        if wrapped == 0 {
+            self.build_stack_guard()?;
+        }
         self.vars.clear();
         // A body starts with no mark of its own: a region is released inside the frame
         // that opened it, never across a call.
@@ -587,7 +597,10 @@ impl<'ctx> CodeGen<'ctx> {
         self.gen_contract_prologue(&f.requires, &f.ensures, &f.olds, &f.name, at)?;
         self.gen_measure_prologue(f)?;
 
-        for stmt in &f.body {
+        for (k, stmt) in f.body.iter().enumerate() {
+            if wrapped > 0 && k == wrapped {
+                self.build_stack_guard()?;
+            }
             self.gen_stmt(stmt)?;
         }
         self.current_sret = None;
@@ -4578,7 +4591,16 @@ impl<'ctx> CodeGen<'ctx> {
             .and_then(|b| b.get_parent())
             .ok_or("codegen bug: stack guard outside a function")?;
 
-        let probe = self.builder.build_alloca(i8t, "here").map_err(err)?;
+        // The probe lives in the ENTRY block even when the check does not: a guard may be placed
+        // after a function's base cases (`shrink_wrapped_guard`), and an alloca outside the entry
+        // block is a dynamic stack allocation, which would grow the very stack being measured.
+        let entry = function.get_first_basic_block().ok_or("codegen bug: no entry block")?;
+        let tmp = self.ctx.create_builder();
+        match entry.get_first_instruction() {
+            Some(first) => tmp.position_before(&first),
+            None => tmp.position_at_end(entry),
+        }
+        let probe = tmp.build_alloca(i8t, "here").map_err(err)?;
         let here = self.builder.build_ptr_to_int(probe, i64t, "sp").map_err(err)?;
         let g = self.stack_floor_global();
         let floor = self
@@ -9108,6 +9130,9 @@ impl<'ctx> CodeGen<'ctx> {
             CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetMachine,
         };
         use inkwell::OptimizationLevel;
+        // Only `burxt build` for this machine links the object into an executable itself; a cross
+        // object is linked by someone else's toolchain, possibly into a host that calls in.
+        let whole_program = triple.is_none();
 
         // Every target LLVM was built with, not just this machine's. `initialize_native` is what
         // made `--target` impossible before v0.0.197: the backend for the requested triple was
@@ -9175,6 +9200,21 @@ impl<'ctx> CodeGen<'ctx> {
         // debugger can no longer read — the one thing an `-O0` build exists to preserve.
         // The cost is the `strlen` above staying in the loop, which is the trade a
         // person asking for `-O0` has already accepted.
+        // **A native executable is a whole program**, so its Burxt functions become internal:
+        // nothing outside it calls one by name, and saying so lets LLVM inline a function called
+        // once, carry a constant argument into a body, and drop library code nobody calls
+        // (measured 2026-12-28: binaries 3.5x smaller). NOT for wasm, where the page calls
+        // exports such as `bx.bh_open`, and not for `emit-ir`, whose output a C host links and
+        // calls into (`bx.issue`); nor for a cross build, linked by another toolchain.
+        if whole_program {
+            let mut f = self.module.get_first_function();
+            while let Some(func) = f {
+                if func.get_name().to_bytes().starts_with(b"bx.") && func.count_basic_blocks() > 0 {
+                    func.set_linkage(inkwell::module::Linkage::Internal);
+                }
+                f = func.get_next_function();
+            }
+        }
         if optimise {
             self.module
                 .run_passes("default<O2>", &tm, PassBuilderOptions::create())
@@ -9601,4 +9641,49 @@ entry:
 /// runtime whose every answer is "one clone": the same results, without the speed.
 pub fn target_has_clone_threads(triple: &str) -> bool {
     !(triple.contains("wasm") || triple.contains("windows") || triple.contains("mingw"))
+}
+
+
+/// How many of a body's opening statements are BASE CASES that may run before the stack guard:
+/// `if <simple> { return <simple>; }`, with no `else`, where "simple" means arithmetic, comparisons,
+/// logic, variables, fields and literals: nothing that calls, allocates or indexes.
+///
+/// **Why the guard may wait.** The guard exists to stop a recursion before the stack runs out. A
+/// path that returns without calling anything cannot push the stack any deeper than this one frame,
+/// and the floor already keeps a 128 KB margin below it, so the guard on that path protects nothing.
+/// Every path that does call still passes the guard before its first call, so a runaway recursion
+/// is caught at exactly the depth it was before. In `fib`, half of all calls are base cases, and
+/// they now skip the check (measured 2026-12-28: fib(38) median 199 -> 188 ms).
+///
+/// Deliberately narrow: only the leading statements, only an `if` whose whole body is one `return`,
+/// only scalar answers. Anything else and the guard stays first, which is the behaviour before this.
+pub(crate) fn shrink_wrapped_guard(body: &[TypedStmt]) -> usize {
+    let mut n = 0;
+    for s in body {
+        match &s.kind {
+            TypedStmtKind::If { cond, then_block, else_block: None }
+                if simple_expr(cond)
+                    && then_block.len() == 1
+                    && matches!(&then_block[0].kind,
+                        TypedStmtKind::Return(v) if simple_expr(v)
+                            && matches!(v.ty, Type::Int | Type::Bool)) =>
+            {
+                n += 1;
+            }
+            _ => break,
+        }
+    }
+    n
+}
+
+fn simple_expr(e: &TypedExpr) -> bool {
+    use TypedExprKind as K;
+    match &e.kind {
+        K::IntLit(_) | K::BoolLit(_) | K::Var(_) => true,
+        K::Neg(i) | K::Not(i) => simple_expr(i),
+        K::Binary { lhs, rhs, .. } | K::Compare { lhs, rhs, .. } | K::Logical { lhs, rhs, .. } => {
+            simple_expr(lhs) && simple_expr(rhs)
+        }
+        _ => false,
+    }
 }

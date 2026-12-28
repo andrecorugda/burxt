@@ -1,0 +1,7 @@
+// The one product of a minus-one that does not fit: -2^63 * -1 is 2^63, one past the largest Int.
+// A range-checked multiply by a constant once let it through and answered -2^63, because the range
+// it computed for `x * -1` ran one past MAX and so admitted every x. Pinned here so no rewrite of
+// the multiply can bring that back unnoticed.
+let most_negative: Int = -9223372036854775807 - 1;
+print(most_negative * 1);
+print(most_negative * -1);
