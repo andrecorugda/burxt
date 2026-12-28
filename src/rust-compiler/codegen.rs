@@ -4485,6 +4485,9 @@ impl<'ctx> CodeGen<'ctx> {
         // anything else runs, so the only code that can see zero is code that ran before `main`,
         // which in a Burxt program is nothing.
         g.set_initializer(&i64t.const_zero());
+        // Hidden: no other module defines or reads it, and saying so lets every guard address it
+        // directly (`cmp %rsp, floor(%rip)`) instead of loading its address first.
+        g.set_visibility(inkwell::GlobalVisibility::Hidden);
         g
     }
 
@@ -4591,16 +4594,24 @@ impl<'ctx> CodeGen<'ctx> {
             .and_then(|b| b.get_parent())
             .ok_or("codegen bug: stack guard outside a function")?;
 
-        // The probe lives in the ENTRY block even when the check does not: a guard may be placed
-        // after a function's base cases (`shrink_wrapped_guard`), and an alloca outside the entry
-        // block is a dynamic stack allocation, which would grow the very stack being measured.
-        let entry = function.get_first_basic_block().ok_or("codegen bug: no entry block")?;
-        let tmp = self.ctx.create_builder();
-        match entry.get_first_instruction() {
-            Some(first) => tmp.position_before(&first),
-            None => tmp.position_at_end(entry),
-        }
-        let probe = tmp.build_alloca(i8t, "here").map_err(err)?;
+        // **Where the stack stands is `llvm.stacksave`**, the stack pointer itself, target-independent
+        // (on wasm32 it is the shadow stack's `__stack_pointer`). Until 2026-12-28 this was the
+        // address of a one-byte alloca, which cost a stack slot in every function and an `lea`
+        // in every guard; now the guard is `cmp %rsp, floor; ja`, two instructions. Measured
+        // against Blood 0.0.25's fib, that compare-and-branch is the entire difference between
+        // the two functions: Blood has no guard and segfaults where Burxt names the error.
+        let _ = i8t;
+        let save = match self.module.get_function("llvm.stacksave.p0") {
+            Some(f) => f,
+            None => {
+                let ptr_t = self.ctx.ptr_type(AddressSpace::default());
+                self.module.add_function("llvm.stacksave.p0", ptr_t.fn_type(&[], false), None)
+            }
+        };
+        let probe = match self.builder.build_call(save, &[], "here").map_err(err)?.try_as_basic_value() {
+            inkwell::values::ValueKind::Basic(v) => v.into_pointer_value(),
+            _ => return Err("codegen bug: stacksave returned nothing".to_string()),
+        };
         let here = self.builder.build_ptr_to_int(probe, i64t, "sp").map_err(err)?;
         let g = self.stack_floor_global();
         let floor = self
