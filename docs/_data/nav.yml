@@ -569,6 +569,8 @@
           id: push
         - name: "truncate"
           id: truncate
+        - name: "reserve"
+          id: reserve
         - name: "read_file"
           id: read-file
         - name: "write_file"
@@ -705,5 +707,20 @@
           id: what-is-not
         - name: "The honest part"
           id: the-honest-part
+    - name: "How it is made"
+      url: /method.html
+      steps:
+        - name: "The premise"
+          id: the-premise
+        - name: "Design rules"
+          id: design-rules
+        - name: "The working method"
+          id: the-working-method
+        - name: "Techniques that came out of this"
+          id: techniques-that-came-out-of-this
+        - name: "Speed, without claiming it"
+          id: speed-without-claiming-it
+        - name: "For a future researcher"
+          id: for-a-future-researcher
     - name: "The design log"
       url: /log/01-the-language-runs.html

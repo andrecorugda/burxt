@@ -165,6 +165,8 @@ function later_groups(mutable groups: [Group]) -> Int {
                link: "/comparison.html" },
         Page { shown: "What it promises",     relative: "compatibility.md",
                link: "/compatibility.html" },
+        Page { shown: "How it is made",       relative: "method.md",
+               link: "/method.html" },
         Page { shown: "The design log",       relative: "log/01-the-language-runs.md",
                link: "/log/01-the-language-runs.html" },
     ] });
