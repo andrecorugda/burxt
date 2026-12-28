@@ -10,15 +10,25 @@ description: "Every Burxt package that exists, with the one line each needs to b
 
 A Burxt package is **a git repository with a tag**. There is no registry to publish to and no account to create: the URL is the package's name, so nothing central has to agree that it exists. This page is the index — somewhere to look, which is the only part a list cannot replace.
 
-To use one, name it in your `burxt.package` and fetch once. A build never touches the network, so the fetch is a separate step you run deliberately:
+To use one, run `burxt add` inside your project (`burxt new <name>` makes one). It writes the line into `burxt.package`, picks the newest version, fetches it, and adds whatever that package needs, so `burxt add star` brings BMX with it:
 
 ```sh
-burxt fetch
+burxt new my-app
+cd my-app
+burxt add star
 ```
+
+A build never touches the network. `burxt add` and `burxt fetch` are the only commands that do, and only when you run them. Writing the `dependency` line by hand and running `burxt fetch` does the same thing.
 
 ## bmx
 
 The BMX markup format — a parser and conformance suite, with the Burxt implementation under `burxt/`.
+
+```sh
+burxt add https://github.com/andrecorugda/bmx burxt-0.12.2
+```
+
+which writes:
 
 ```
 dependency  bmx  https://github.com/andrecorugda/bmx  burxt-0.12.2
@@ -28,15 +38,21 @@ Then `use "bmx/<file>.bx";` from anywhere in your program. [The repository](http
 
 > Declares no `burxt.package` of its own. It resolves anyway — a package import is a path join under the fetched directory — so this is a note rather than a warning.
 
-## star-burxt
+## star
 
-Components for Burxt: a `.sbmx` document is a component, and the generator turns one into Burxt source the compiler then judges.
+Components for Burxt: a `.sbmx` document is a component, and the generator turns one into Burxt source the compiler then judges. It needs BMX, which `burxt add` adds by itself.
+
+```sh
+burxt add https://github.com/andrecorugda/star-burxt v0.4.0
+```
+
+which writes:
 
 ```
-dependency  star-burxt  https://github.com/andrecorugda/star-burxt  v0.2.0
+dependency  star  https://github.com/andrecorugda/star-burxt  v0.4.0
 ```
 
-Then `use "star-burxt/<file>.bx";` from anywhere in your program. [The repository](https://github.com/andrecorugda/star-burxt).
+Then `use "star/<file>.bx";` from anywhere in your program. [The repository](https://github.com/andrecorugda/star-burxt).
 
 ## What you get for free, without any of this
 

@@ -21,7 +21,7 @@ You need Docker installed and running:
 |---|---|
 | Linux | Docker Engine: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/), or `sudo apt install docker.io` on Ubuntu |
 | macOS | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
-| Windows | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), or WSL's own `wslc` ([Windows](windows.html#b-docker-desktop)) |
+| Windows | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), or WSL's own `wslc` ([Windows](windows.html#other-ways)) |
 
 </div>
 

@@ -77,9 +77,23 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.10.0
+## Status — 1.11.0
 
-**Released.** 1.10.0 adds `[u8]`, an array that stores each value in one byte, and moves Black
+**Released.** 1.11.0 runs natively on Windows, installs with one command everywhere, and makes Burxt
+its own package manager.
+
+- **Windows**: a native `burxt.exe`, installed by `irm https://burxt-lang.org/install.ps1 | iex` with
+  no WSL, no Docker and no administrator rights. The compiler on Windows is the one written in
+  Burxt, cross-built on Linux; it links with llvm-mingw, which the installer brings.
+- **One-command installers** for Linux and macOS (`curl -fsSL https://burxt-lang.org/install.sh | sh`)
+  and Windows, each bringing the C toolchain and git, each with an every-user option.
+- **`burxt new` and `burxt add`**: `burxt add star` writes the dependency, fetches it, and adds BMX,
+  which star needs, at the version star was tested with.
+- **Fixed in the Burxt-written compiler**: a `use` line after a blank line in a file with Windows
+  line endings, a missing source file (now named, as the Rust compiler names it), and finding its
+  own library when run by name from PATH.
+
+1.10.0 added `[u8]`, an array that stores each value in one byte, and moves Black
 Hole onto it.
 
 - **`[u8]`** holds bytes as bytes: an element reads back as an `Int` from 0 to 255, and storing one
@@ -326,23 +340,40 @@ and how to uninstall:
 |---|---|
 | Linux (Ubuntu, Debian, Fedora, Arch; x86-64 or ARM) | [burxt-lang.org/install/linux](https://burxt-lang.org/install/linux.html) |
 | macOS (Apple silicon or Intel) | [burxt-lang.org/install/macos](https://burxt-lang.org/install/macos.html) |
-| Windows 10 or 11 (WSL, Docker Desktop, or the browser) | [burxt-lang.org/install/windows](https://burxt-lang.org/install/windows.html) |
+| Windows 10 or 11, native `burxt.exe` (no WSL, no Docker) | [burxt-lang.org/install/windows](https://burxt-lang.org/install/windows.html) |
 | Docker, any system | [burxt-lang.org/install/docker](https://burxt-lang.org/install/docker.html) |
 | No install at all | [play.burxt-lang.org](https://play.burxt-lang.org) |
 | VS Code, Neovim, Helix | [burxt-lang.org/install/editor](https://burxt-lang.org/install/editor.html) |
 | Building the compiler itself | [burxt-lang.org/install/source](https://burxt-lang.org/install/source.html) |
 | Something went wrong | [burxt-lang.org/install/troubleshooting](https://burxt-lang.org/install/troubleshooting.html) |
 
-**Linux or macOS in one go** (also inside WSL on Windows). This installs to `~/.local` with no `sudo`;
-you also need a C compiler: `sudo apt install build-essential` or `xcode-select --install`.
+**Linux or macOS**, in a terminal:
 
 ```sh
-V=1.10.0   # the latest release: https://github.com/andrecorugda/burxt/releases
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | PREFIX="$HOME/.local" sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
-export PATH="$HOME/.local/bin:$PATH"
-burxt --version
+curl -fsSL https://burxt-lang.org/install.sh | sh
+```
+
+**Windows 10 or 11**, in PowerShell (a native `burxt.exe`, no WSL, no administrator rights):
+
+```powershell
+irm https://burxt-lang.org/install.ps1 | iex
+```
+
+Each installer brings what Burxt needs with it: the C toolchain `burxt build` links with, and git for
+packages. Then, in a new terminal:
+
+```sh
+burxt new my-app && cd my-app
+burxt run main.bx
+burxt add star          # a package, and BMX, which it needs
+```
+
+**Burxt is its own package manager**: `burxt add` writes the dependency into `burxt.package`, fetches
+it, and adds what that package needs; `burxt.lock` pins every commit. A particular release:
+
+```sh
+V=1.11.0
+curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 
 **Docker** (Linux or macOS shell; Windows PowerShell uses `"${PWD}:/work"` and no `--user`):
@@ -351,15 +382,13 @@ burxt --version
 docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/burxt run hello.bx
 ```
 
-**Windows** has no native `burxt.exe` yet; it is being built. Until then: `wsl --install` in an
-administrator PowerShell, restart, open Ubuntu, and run the Linux commands above.
-
 A plain-text version of all of this, for AI agents, is at
 [burxt-lang.org/llms.txt](https://burxt-lang.org/llms.txt).
 
 **What Burxt needs on your machine: a C compiler**, for `burxt build` to link with, and on a minimal
 Linux image five shared libraries (`apt-get install libffi8 libtinfo6 zlib1g libzstd1`; a desktop
-distribution already has them). `burxt check` needs nothing at all.
+distribution already has them). The installers add whichever of these are missing. `burxt check`
+needs nothing at all.
 
 **What the programs you compile need: libc.** A Burxt executable is about **16 KB** with no runtime
 behind it — the allocator, the string operations and the overflow checks are emitted into every

@@ -2,85 +2,74 @@
 layout: doc
 title: Install on Linux
 section: install
-description: Install Burxt on Linux (Ubuntu, Debian, Fedora, Arch; x86-64 or ARM) in four steps, without sudo for Burxt itself.
+description: Install Burxt on Linux (Ubuntu, Debian, Fedora, Arch; x86-64 or ARM) with one command, with its C compiler and git, no Rust.
 ---
 
 # Install on Linux
 
-For any 64-bit Linux on Intel, AMD or ARM. These steps also work inside WSL on
-[Windows](windows.html). Burxt {{ site.burxt_version }}.
+For any 64-bit Linux on Intel, AMD or ARM: Ubuntu, Debian, Fedora, Arch and the rest, and inside WSL
+on [Windows](windows.html). Burxt {{ site.burxt_version }}. No Rust needed.
 
-## Step 1: Install a C compiler
-
-`burxt build` and `burxt run` hand the program to your system's C compiler to link it. `burxt check`
-works without one.
-
-<div class="tablewrap" markdown="1">
-
-| Distribution | Command |
-|---|---|
-| Ubuntu, Debian, Linux Mint, WSL | `sudo apt update && sudo apt install -y build-essential curl` |
-| Fedora, RHEL, Rocky | `sudo dnf install -y gcc curl` |
-| Arch, Manjaro | `sudo pacman -S --needed base-devel curl` |
-
-</div>
-
-On a **minimal** Debian or Ubuntu image (a container or a trimmed server) the binary also needs five
-shared libraries that a desktop already has:
+## Install
 
 ```sh
-sudo apt install -y libffi8 libtinfo6 zlib1g libzstd1
+curl -fsSL https://burxt-lang.org/install.sh | sh
 ```
 
-The full list is `libffi.so.8 libstdc++.so.6 libtinfo.so.6 libz.so.1 libzstd.so.1`.
-
-## Step 2: Install Burxt
-
-This downloads the release for your processor and installs it under your home folder, so it needs
-no `sudo`:
+Then open a **new** terminal and run:
 
 ```sh
-V={{ site.burxt_version }}
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | PREFIX="$HOME/.local" sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-linux-$(uname -m).tar.gz
-```
-
-It puts the compiler in `~/.local/bin/burxt` and the standard library in `~/.local/lib/burxt/`.
-
-For every user on the machine instead, use `sudo` and the default prefix, `/usr/local`:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | sudo sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-linux-$(uname -m).tar.gz
-```
-
-## Step 3: Put it on your PATH
-
-Skip this if you installed to `/usr/local`. For `~/.local`:
-
-```sh
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-With zsh, use `~/.zshrc` instead of `~/.bashrc`.
-
-## Step 4: Check that it works
-
-```sh
-burxt --version
-printf 'print("hello from Burxt");\n' > hello.bx
-burxt run hello.bx
+burxt run ~/burxt-start/hello.bx
 ```
 
 Expected output:
 
 ```
-burxt {{ site.burxt_version }}
 hello from Burxt
 ```
+
+## What it does
+
+1. Picks the release for your processor and checks it against the release's `SHA256SUMS`.
+2. Installs the compiler to `~/.local/bin/burxt` and its standard library to `~/.local/lib/burxt/`,
+   with no `sudo`.
+3. Installs what is missing with your package manager (apt, dnf, pacman, zypper or apk): a C
+   compiler, which `burxt build` and `burxt run` link with, git, which `burxt add` uses for
+   packages, and on a minimal image the shared libraries the binary needs. This step may ask for
+   your password; `--no-deps` skips it.
+4. Adds `~/.local/bin` to your PATH in `~/.bashrc`, `~/.zshrc` and `~/.profile`, whichever exist.
+
+Run the same command again to update.
+
+## Your first project, with a package
+
+```sh
+burxt new my-app
+cd my-app
+burxt run main.bx
+burxt add star
+```
+
+`burxt add star` writes the dependency, fetches it, and adds BMX, which star needs, at the version
+star was tested with. [Packages](../packages.html) lists what exists.
+
+## Options
+
+Pass them after `sh -s --`, for example
+`curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --all-users`:
+
+<div class="tablewrap" markdown="1">
+
+| Option | What it does |
+|---|---|
+| `--all-users` | install for everyone, into `/usr/local` (uses `sudo`) |
+| `--prefix DIR` | install into `DIR/bin` and `DIR/lib/burxt` |
+| `--version X.Y.Z` | a particular release |
+| `--no-deps` | install only Burxt, nothing from the package manager |
+| `--tarball FILE` | install from a release tarball you already have |
+| `--uninstall` | remove Burxt and the PATH line it added |
+
+</div>
 
 ## Installing by hand, without the script
 
@@ -104,15 +93,14 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 ## Updating and uninstalling
 
-To **update**, run Step 2 again with the new version number.
-
-To **uninstall**:
+To **update**, run the install command again. To **uninstall**:
 
 ```sh
-rm -rf ~/.local/bin/burxt ~/.local/lib/burxt
+curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --uninstall
 ```
 
-Use `/usr/local` in place of `~/.local` if that is where you installed it.
+Or by hand: `rm -rf ~/.local/bin/burxt ~/.local/lib/burxt`, with `/usr/local` in place of
+`~/.local` if that is where it went.
 
 Next: [the VS Code extension](editor.html), or [the guide](../guide/). Problems:
 [Troubleshooting](troubleshooting.html).

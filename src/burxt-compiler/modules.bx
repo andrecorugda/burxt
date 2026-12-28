@@ -31,9 +31,15 @@ function end_of_line(text: String, from: Int, width: Int) -> Int {
     return i;
 }
 
+// `\r` counts as space: a file saved on Windows ends every line with `\r\n`, so its blank lines are
+// a lone `\r`. Not counting it made a blank line "code", which ended the header there, and every
+// `use` after it reached the parser as `expected ';', found "std/option.bx"` — found when
+// `burxt add star` on Windows checked star out with CRLF line endings. Stage-0 trims each line,
+// which removes `\r`, so it never had the problem; this is the one helper all three header walks
+// (here, the loader, and the LSP) go through.
 function first_non_space(text: String, from: Int, stop: Int) -> Int {
     let mutable i: Int = from;
-    while i < stop && (byte_at(text, i) == 32 || byte_at(text, i) == 9) {
+    while i < stop && (byte_at(text, i) == 32 || byte_at(text, i) == 9 || byte_at(text, i) == 13) {
         i += 1;
     }
     return i;

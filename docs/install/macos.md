@@ -2,60 +2,51 @@
 layout: doc
 title: Install on macOS
 section: install
-description: Install Burxt on macOS (Apple silicon or Intel) in four steps.
+description: Install Burxt on macOS (Apple silicon or Intel) with one command.
 ---
 
 # Install on macOS
 
 For Apple silicon (M1 and later) and Intel Macs. Burxt {{ site.burxt_version }}. The macOS binary
-links only what Apple ships, so nothing beyond the command line tools is needed.
+links only what Apple ships. No Rust and no Homebrew needed.
 
-## Step 1: Install the command line tools
+## Install
 
-They provide the C compiler and linker that `burxt build` and `burxt run` use:
+Open **Terminal** and paste:
 
 ```sh
-xcode-select --install
+curl -fsSL https://burxt-lang.org/install.sh | sh
 ```
 
-If they are already installed, this says so and changes nothing.
+If Apple's command line tools (the C compiler) are not installed yet, a window opens asking to
+install them. Click **Install**, wait for it to finish, and run the same command again.
 
-## Step 2: Install Burxt
-
-This picks the right download for your Mac and installs under your home folder, without `sudo`:
-
-```sh
-V={{ site.burxt_version }}
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | PREFIX="$HOME/.local" sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-darwin-$(uname -m).tar.gz
-```
-
-`uname -m` is `arm64` on Apple silicon and `x86_64` on Intel, and those are the release file names.
-
-## Step 3: Put it on your PATH
-
-macOS uses zsh by default:
+Then open a **new** Terminal window and run:
 
 ```sh
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
-source ~/.zshrc
-```
-
-## Step 4: Check that it works
-
-```sh
-burxt --version
-printf 'print("hello from Burxt");\n' > hello.bx
-burxt run hello.bx
+burxt run ~/burxt-start/hello.bx
 ```
 
 Expected output:
 
 ```
-burxt {{ site.burxt_version }}
 hello from Burxt
 ```
+
+The installer picks the build for your Mac, checks it against the release's `SHA256SUMS`, installs
+to `~/.local` without `sudo`, and adds it to your PATH in `~/.zshrc`. Run it again to update. The
+options are the same as [on Linux](linux.html#options), such as `--all-users` and `--uninstall`.
+
+## Your first project, with a package
+
+```sh
+burxt new my-app
+cd my-app
+burxt run main.bx
+burxt add star
+```
+
+`burxt add star` writes the dependency, fetches it, and adds BMX, which star needs.
 
 ## If macOS blocks the binary
 
@@ -69,10 +60,10 @@ xattr -d com.apple.quarantine ~/.local/bin/burxt
 
 ## Updating and uninstalling
 
-To **update**, run Step 2 again with the new version number. To **uninstall**:
+To **update**, run the install command again. To **uninstall**:
 
 ```sh
-rm -rf ~/.local/bin/burxt ~/.local/lib/burxt
+curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --uninstall
 ```
 
 Installing by hand works as it does [on Linux](linux.html#installing-by-hand-without-the-script),

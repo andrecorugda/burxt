@@ -16,9 +16,9 @@ Playground (runs in a browser, nothing to install): https://play.burxt-lang.org
 Choose by operating system. Each page has numbered steps, the expected output, and uninstall steps.
 
 - [Install overview](https://burxt-lang.org/install/): pick a system, the short version, a check that it works
-- [Linux](https://burxt-lang.org/install/linux.html): Ubuntu, Debian, Fedora, Arch; x86-64 and ARM; no sudo needed
+- [Linux](https://burxt-lang.org/install/linux.html): Ubuntu, Debian, Fedora, Arch; x86-64 and ARM; one command
 - [macOS](https://burxt-lang.org/install/macos.html): Apple silicon and Intel
-- [Windows](https://burxt-lang.org/install/windows.html): WSL (Ubuntu), Docker Desktop, or the browser; no native .exe yet (in progress)
+- [Windows](https://burxt-lang.org/install/windows.html): native burxt.exe, one PowerShell command, no WSL, no admin rights
 - [Docker](https://burxt-lang.org/install/docker.html): image ghcr.io/andrecorugda/burxt (also andrecorugda2023/burxt on Docker Hub)
 - [Editor support](https://burxt-lang.org/install/editor.html): VS Code extension burxt.vsix, Neovim, Helix
 - [Build from source](https://burxt-lang.org/install/source.html): only for working on the compiler; needs Rust and LLVM 18
@@ -26,36 +26,44 @@ Choose by operating system. Each page has numbered steps, the expected output, a
 
 ### Linux and macOS (also inside WSL on Windows)
 
-Step 1, a C compiler (burxt build/run link with it):
-- Debian/Ubuntu/WSL: sudo apt update && sudo apt install -y build-essential curl
-- Fedora: sudo dnf install -y gcc curl
-- Arch: sudo pacman -S --needed base-devel curl
-- macOS: xcode-select --install
+    curl -fsSL https://burxt-lang.org/install.sh | sh
 
-Step 2, install Burxt to ~/.local (no sudo):
+It installs to ~/.local (no sudo for Burxt), checks the download against SHA256SUMS, installs a C compiler and git with the system package manager if they are missing (may ask for a password; --no-deps skips that), and adds ~/.local/bin to PATH. Options after `sh -s --`: --all-users (into /usr/local), --prefix DIR, --version X.Y.Z, --no-deps, --tarball FILE, --uninstall.
 
-    V={{ site.burxt_version }}
-    curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-      | PREFIX="$HOME/.local" sh -s -- \
-      https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
-
-Step 3, PATH:
-
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
-
-Step 4, check:
+Check, in a NEW terminal:
 
     burxt --version                      # prints: burxt {{ site.burxt_version }}
-    printf 'print("hello from Burxt");\n' > hello.bx
-    burxt run hello.bx                   # prints: hello from Burxt
+    burxt run ~/burxt-start/hello.bx     # prints: hello from Burxt
 
 Layout: the binary is $PREFIX/bin/burxt and the standard library must be at $PREFIX/lib/burxt (or set BURXT_LIB). Copying only the binary breaks `use "std/..."`.
 
-### Windows
+### Windows 10 and 11 (native)
 
-No native burxt.exe has been released yet. Use WSL: in PowerShell as Administrator run `wsl --install`, restart, open Ubuntu, then follow the Linux steps above. Or with Docker Desktop, in PowerShell:
+In PowerShell, no administrator rights needed:
 
-    docker run --rm -v "${PWD}:/work" ghcr.io/andrecorugda/burxt run hello.bx
+    irm https://burxt-lang.org/install.ps1 | iex
+
+It installs burxt.exe and its library into %LOCALAPPDATA%\Programs\Burxt, plus llvm-mingw (the C toolchain, about 190 MB) unless clang is already on PATH, and MinGit unless git is. It changes only the user PATH. Check, in a NEW PowerShell window:
+
+    burxt run $HOME\burxt-start\hello.bx     # prints: hello from Burxt
+
+Use $HOME rather than ~ in arguments: Windows PowerShell does not expand ~ for programs. For every user on the PC, from an administrator PowerShell:
+
+    & ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -AllUsers
+
+Other options the same way: -InstallDir <folder>, -NoGit, -NoPath, -Uninstall. WSL and Docker Desktop also work; see the Windows page.
+
+### Packages (every system)
+
+Burxt is its own package manager; there is no separate tool:
+
+    burxt new my-app            # burxt.package, main.bx, .gitignore
+    cd my-app
+    burxt add star              # adds star AND bmx (star needs it), fetches both, writes burxt.lock
+    burxt add https://github.com/owner/repo v1.2.0    # any git repository, at a tag
+    burxt fetch                 # after cloning a project: get what burxt.lock pins
+
+`burxt add` without a tag picks the newest X.Y.Z tag. Then `use "star/star.bx";` in a program. A build never touches the network; only add and fetch do.
 
 ### Docker (Linux or macOS shell)
 

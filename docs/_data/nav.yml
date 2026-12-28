@@ -15,6 +15,8 @@
           id: the-short-version
         - name: "Check that it works"
           id: check-that-it-works
+        - name: "Start a project"
+          id: start-a-project
         - name: "What gets installed"
           id: what-gets-installed
         - name: "Downloads"
@@ -26,14 +28,14 @@
     - name: "Linux"
       url: /install/linux.html
       steps:
-        - name: "Step 1: Install a C compiler"
-          id: step-1-install-a-c-compiler
-        - name: "Step 2: Install Burxt"
-          id: step-2-install-burxt
-        - name: "Step 3: Put it on your PATH"
-          id: step-3-put-it-on-your-path
-        - name: "Step 4: Check that it works"
-          id: step-4-check-that-it-works
+        - name: "Install"
+          id: install
+        - name: "What it does"
+          id: what-it-does
+        - name: "Your first project, with a package"
+          id: your-first-project-with-a-package
+        - name: "Options"
+          id: options
         - name: "Installing by hand, without the script"
           id: installing-by-hand-without-the-script
         - name: "Updating and uninstalling"
@@ -41,14 +43,10 @@
     - name: "macOS"
       url: /install/macos.html
       steps:
-        - name: "Step 1: Install the command line tools"
-          id: step-1-install-the-command-line-tools
-        - name: "Step 2: Install Burxt"
-          id: step-2-install-burxt
-        - name: "Step 3: Put it on your PATH"
-          id: step-3-put-it-on-your-path
-        - name: "Step 4: Check that it works"
-          id: step-4-check-that-it-works
+        - name: "Install"
+          id: install
+        - name: "Your first project, with a package"
+          id: your-first-project-with-a-package
         - name: "If macOS blocks the binary"
           id: if-macos-blocks-the-binary
         - name: "Updating and uninstalling"
@@ -56,12 +54,22 @@
     - name: "Windows"
       url: /install/windows.html
       steps:
-        - name: "A. WSL (recommended)"
-          id: a-wsl-recommended
-        - name: "B. Docker Desktop"
-          id: b-docker-desktop
-        - name: "C. The browser"
-          id: c-the-browser
+        - name: "Install"
+          id: install
+        - name: "What it installs"
+          id: what-it-installs
+        - name: "Your first project, with a package"
+          id: your-first-project-with-a-package
+        - name: "For every user on the PC"
+          id: for-every-user-on-the-pc
+        - name: "Options"
+          id: options
+        - name: "Uninstall"
+          id: uninstall
+        - name: "If the script is blocked"
+          id: if-the-script-is-blocked
+        - name: "Other ways"
+          id: other-ways
     - name: "Docker"
       url: /install/docker.html
       steps:
@@ -116,6 +124,16 @@
           id: cannot-execute-binary-file-exec-format-error
         - name: "macOS: \"burxt\" cannot be opened"
           id: macos-burxt-cannot-be-opened
+        - name: "Windows: 'burxt' is not recognized"
+          id: windows-burxt-is-not-recognized
+        - name: "Windows: running scripts is disabled on this system"
+          id: windows-running-scripts-is-disabled-on-this-system
+        - name: "Windows: no C toolchain"
+          id: windows-no-c-toolchain
+        - name: "Windows: cannot read ~\\..."
+          id: windows-cannot-read-
+        - name: "burxt add: could not clone"
+          id: burxt-add-could-not-clone
         - name: "Windows: wsl --install fails with 0x80370102"
           id: windows-wsl---install-fails-with-0x80370102
         - name: "Docker: Permission denied in the project folder"
@@ -190,8 +208,8 @@
       steps:
         - name: "bmx"
           id: bmx
-        - name: "star-burxt"
-          id: star-burxt
+        - name: "star"
+          id: star
         - name: "What you get for free, without any of this"
           id: what-you-get-for-free-without-any-of-this
         - name: "Publishing one"

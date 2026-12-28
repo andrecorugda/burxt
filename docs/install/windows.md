@@ -2,123 +2,128 @@
 layout: doc
 title: Install on Windows
 section: install
-description: Install Burxt on Windows 10 or 11, through WSL (Ubuntu) or Docker Desktop, step by step. No Rust needed.
+description: Install Burxt on Windows 10 or 11 with one PowerShell command. Native burxt.exe, no WSL, no Docker, no Rust, no administrator rights.
 ---
 
 # Install on Windows
 
-Burxt {{ site.burxt_version }} runs on Windows 10 (version 2004 or later) and Windows 11 in one of
-three ways. **Rust is not needed for any of them.**
+Burxt {{ site.burxt_version }} runs natively on Windows 10 and Windows 11 (64-bit). One command
+installs it with everything it needs. **No WSL, no Docker, no Rust, no Visual Studio, and no
+administrator rights.**
 
-<div class="tablewrap" markdown="1">
+## Install
 
-| Way | What you install | Good for |
-|---|---|---|
-| **A. WSL** (recommended) | Ubuntu inside Windows, from Microsoft | everyday use, `burxt build`, editors |
-| **B. Docker Desktop** | Docker Desktop | if you already use Docker |
-| **C. The browser** | nothing | trying the language on any machine |
-
-</div>
-
-**A native `burxt.exe`, with no WSL and no Docker, is being built.** Programs and the compiler
-itself have already been measured running natively on Windows. Until it is released, use one of
-the ways below. This page will say when it ships.
-
-## A. WSL (recommended)
-
-WSL, the Windows Subsystem for Linux, runs Ubuntu inside Windows. It is made by Microsoft and is free.
-Burxt's Linux release runs in it unchanged.
-
-### Step 1: Install WSL and Ubuntu
-
-Open **PowerShell as Administrator** (Start menu, type `PowerShell`, right-click, *Run as
-administrator*) and run:
+Open **PowerShell** (Start menu, type `PowerShell`, press Enter) and paste:
 
 ```powershell
-wsl --install
+irm https://burxt-lang.org/install.ps1 | iex
 ```
 
-Restart Windows when it asks. After the restart Ubuntu opens and asks for a user name and password
-for Linux. They do not have to match your Windows ones.
+It takes a minute or two the first time. When it finishes it says **Burxt is installed.**
 
-If WSL was already installed, `wsl --install -d Ubuntu` adds Ubuntu.
+Then open a **new** PowerShell window, so it sees the new PATH, and run:
 
-### Step 2: Open Ubuntu
-
-From the Start menu, open **Ubuntu**. Every command from here on is typed in that window, not in
-PowerShell.
-
-### Step 3: Install a C compiler
-
-```sh
-sudo apt update && sudo apt install -y build-essential curl
-```
-
-### Step 4: Install Burxt
-
-```sh
-V={{ site.burxt_version }}
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | PREFIX="$HOME/.local" sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-linux-x86_64.tar.gz
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-source ~/.bashrc
-```
-
-### Step 5: Check that it works
-
-```sh
-burxt --version
-printf 'print("hello from Burxt");\n' > hello.bx
-burxt run hello.bx
+```powershell
+burxt run $HOME\burxt-start\hello.bx
 ```
 
 Expected output:
 
 ```
-burxt {{ site.burxt_version }}
 hello from Burxt
 ```
 
-### Your Windows files, and an editor
+`burxt` works from any folder. Use `$HOME`, not `~`, in paths you give to `burxt`: Windows
+PowerShell does not expand `~` for programs.
 
-Your Windows drives are under `/mnt/c`, `/mnt/d` and so on, so `cd /mnt/c/Users/<you>/Documents`
-reaches your Documents folder. Programs run faster from your Linux home folder (`cd ~`).
+## What it installs
 
-For **VS Code**, install the *WSL* extension, then run `code .` in the Ubuntu window. The editor
-opens on the Linux side, where Burxt is, and [the Burxt extension](editor.html) works there.
+<div class="tablewrap" markdown="1">
 
-## B. Docker Desktop
+| What | Why | Size |
+|---|---|---|
+| Burxt: `burxt.exe` and its standard library | the compiler | under 1 MB |
+| llvm-mingw (clang, a linker, Windows' C library) | `burxt build` and `burxt run` link with it | about 190 MB |
+| MinGit, only if git is missing | `burxt add` and `burxt fetch` get packages with it | about 40 MB |
 
-If Docker Desktop is installed and running, nothing else is needed. In **PowerShell**, in the folder
-holding `hello.bx`:
+</div>
 
-```powershell
-docker run --rm -v "${PWD}:/work" ghcr.io/andrecorugda/burxt run hello.bx
-```
+Everything goes into `%LOCALAPPDATA%\Programs\Burxt`, and the only setting changed is your user
+`PATH`. The download is checked against the release's `SHA256SUMS` before anything is unpacked. If
+clang or git is already on your PATH, it is used instead of downloaded again. Running the command
+again updates Burxt and keeps the toolchain.
 
-In the older **Command Prompt** (`cmd`):
-
-```bat
-docker run --rm -v "%cd%:/work" ghcr.io/andrecorugda/burxt run hello.bx
-```
-
-`burxt build` inside the container makes a **Linux** program, which runs in WSL or a Linux container
-rather than directly on Windows. [Docker](docker.html) covers building and deploying.
-
-WSL itself also includes a container command, `wslc`, which runs the same image without Docker
-Desktop:
+## Your first project, with a package
 
 ```powershell
-wsl --update
-wslc run --rm -v "${PWD}:/work" ghcr.io/andrecorugda/burxt run hello.bx
+burxt new my-app
+cd my-app
+burxt run main.bx
+burxt add star
 ```
 
-That still uses WSL underneath.
+`burxt add star` writes the dependency into `burxt.package`, fetches it, and also adds
+[BMX](https://bmx.burxt-lang.org), which star needs, at the version star was tested with. Then
+`use "star/star.bx";` in your program. [Packages](../packages.html) lists what exists.
 
-## C. The browser
+## For every user on the PC
 
-[play.burxt-lang.org](https://play.burxt-lang.org) runs Burxt programs in the browser, with nothing
-installed. It works on any machine that has a modern browser, including old or low-powered ones.
+To install once for every account on the computer, like `npm install -g`, open PowerShell **as
+administrator** (Start menu, type `PowerShell`, right-click, *Run as administrator*) and run:
+
+```powershell
+& ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -AllUsers
+```
+
+That installs into `C:\Program Files\Burxt` and adds it to the system PATH.
+
+## Options
+
+Pass them the same way as `-AllUsers` above:
+
+<div class="tablewrap" markdown="1">
+
+| Option | What it does |
+|---|---|
+| `-AllUsers` | install for every user (needs an administrator PowerShell) |
+| `-InstallDir <folder>` | install somewhere else |
+| `-NoGit` | do not install git; packages then need a git of your own |
+| `-NoPath` | change no settings, and print what to add to PATH instead |
+| `-Uninstall` | remove Burxt and its PATH entries (add `-AllUsers` for a machine-wide install) |
+
+</div>
+
+## Uninstall
+
+```powershell
+& ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -Uninstall
+```
+
+It removes the Burxt folder and only the PATH entries the installer added. Your `burxt-start`
+folder and your projects are left alone.
+
+## If the script is blocked
+
+A company PC may block running scripts. Download
+[install.ps1](https://burxt-lang.org/install.ps1) and run it with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install.ps1"
+```
+
+Or download `burxt-windows-x86_64.zip` from the
+[releases page](https://github.com/andrecorugda/burxt/releases/latest), unzip it, and add its
+`bin` folder to PATH. `burxt check` works with nothing else; `burxt build` and `burxt run` also need
+[llvm-mingw](https://github.com/mstorsjo/llvm-mingw/releases) (the `ucrt-x86_64` zip), with its
+`bin` folder on PATH.
+
+## Other ways
+
+- **WSL**: Burxt's Linux release runs in Ubuntu on WSL unchanged. Follow [Linux](linux.html)
+  inside the Ubuntu window.
+- **Docker Desktop**: `docker run --rm -v "${PWD}:/work" ghcr.io/andrecorugda/burxt run hello.bx`.
+  [Docker](docker.html) has the details. A program built in the container is a Linux program.
+- **Nothing installed**: [play.burxt-lang.org](https://play.burxt-lang.org) runs Burxt in the
+  browser, on any machine.
 
 Problems: [Troubleshooting](troubleshooting.html).

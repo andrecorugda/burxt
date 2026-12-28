@@ -66,6 +66,8 @@ For reference, because 1.1 only makes sense against what already shipped:
 
 ### W1 — Windows is DONE, by container, and that is a decision not a shortcut
 
+> **Superseded by W3 (1.11.0): `burxt.exe` ships natively.** Kept as written; the trigger it names below is the one that fired.
+
 **Host.** Windows 11 ships `wslc.exe`, a built-in OCI runtime: Linux containers natively, no
 Docker Desktop, no third-party runtime, Docker-compatible CLI, GPU support from day one.
 Announced at Build 2026, public preview 29 June 2026, GA targeted fall 2026.
@@ -78,6 +80,8 @@ a container — a CI runner that cannot nest containers, an IDE integration that
 an installer that must not require WSL. Until one of those is real, W2 is not worth its price.
 
 ### W2 — A native MSVC port — NOT scheduled, and here is the bill
+
+> **Superseded by W3:** the port shipped without MSVC and without LLVM on Windows. Items 1 and 2 were not owed; item 3 is paid by CI.
 
 **Host.** Three separate ports, not one:
 
@@ -97,6 +101,40 @@ surface is forever, and it goes stale the way six spec headers went stale.
 **Verification it would need:** the full suite green on `windows-latest`, the tarball smoke
 test rewritten in something that is not `sh`, and `the_release_tarball_works_without_rust_or_llvm`
 given a Windows equivalent. None of that can be checked from here.
+
+### W3 — Native Windows: SHIPPED in 1.11.0, and W1's trigger is why
+
+**Superseding W1's "Windows is DONE, by container" and W2's "NOT scheduled".** Both are kept above
+as written, because the reasoning was right for what it knew.
+
+**The trigger fired exactly as W1 worded it:** *an installer that must not require WSL.* A Windows
+user who had been told by an assistant that Burxt needs Rust and has no Windows version installed
+WSL to try it, and the request that followed (2026-12-28) was for people who cannot assume WSL,
+Docker or a fast machine: `burxt.exe` on PATH, installed by one command.
+
+**W2's bill, re-measured, was mostly not owed.** It priced the port of *stage-0*:
+
+1. *inkwell + LLVM 18 under MSVC* — **not needed.** The compiler shipped on Windows is
+   **stage-1**, written in Burxt. It emits IR as text and runs clang on it, so it links no LLVM at
+   all. Stage-0 on Linux cross-compiles it with `--target x86_64-pc-windows-gnu`.
+2. *The link step* — **not MSVC.** llvm-mingw's clang links against Windows' own UCRT. Three C
+   names Windows lacks (`getrlimit`, `dprintf`, `stderr`) are supplied by `scripts/windows-glue.c`,
+   which also sets the console to UTF-8 and stdout to binary (the first user test printed `ΓÇö`
+   for `—`, and `\r\n` for every newline).
+3. *A second install surface, forever* — **real, and paid.** `install.ps1` is that surface. It is
+   kept from going stale the way W2 feared by running on `windows-latest` in the release workflow,
+   which installs the zip that run just built and checks a program's output byte for byte.
+
+**What the port found in stage-1, all of them latent on Linux because stage-0 ships there:**
+a bare `argv[0]` found no library (now looked up on PATH, as stage-0's `current_exe` never needed);
+a missing source file died as the runtime's anonymous `cannot open file for reading`, exit 70
+(now stage-0's message word for word, held by `both_compilers_refuse_a_missing_file_the_same_way`);
+and `\\` was not a path separator. The guard against the next one is
+`the_windows_build_imports_only_what_windows_or_the_glue_provides`: a libc call Windows does not
+have links on Linux, passes everything else, and breaks every Windows user at install time.
+
+**Still open:** `burxt fetch` exists only in stage-0, so packages (star, BMX) cannot be fetched by
+the Windows compiler yet. Next in line, and the reason `install.ps1 -WithGit` already installs git.
 
 ---
 

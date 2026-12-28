@@ -11,14 +11,12 @@
 #
 # Hosts published per release: linux-x86_64, linux-arm64, darwin-arm64, darwin-x86_64.
 #
-# On **Windows** there is no tarball and no `burxt.exe`, deliberately — use the container:
+# Most people should use the site's installer instead, which picks the tarball, checks it, and
+# installs a C compiler and git: `curl -fsSL https://burxt-lang.org/install.sh | sh` (docs/install.sh).
+# This script stays as the lower-level step it is, for a tarball already in hand.
 #
-#     wslc  run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx   # Windows 11
-#     docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx  # anywhere
-#
-# `wslc` is Windows 11's built-in Linux container runtime — no Docker Desktop, no third-party
-# runtime. The reasoning for not shipping a native MSVC build, and the trigger that would
-# reverse it, are in spec/ROADMAP-2.0.md §W1–W2.
+# On **Windows** the package is `burxt-windows-x86_64.zip`, a native `burxt.exe`, installed by
+# `irm https://burxt-lang.org/install.ps1 | iex` (docs/install.ps1). See spec/ROADMAP-2.0.md §W3.
 set -e
 
 PREFIX="${PREFIX:-/usr/local}"

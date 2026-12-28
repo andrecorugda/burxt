@@ -226,6 +226,17 @@ jobs:
           $raw = [IO.File]::ReadAllBytes("$env:TEMP\tour.raw")
           if ([Convert]::ToBase64String($raw) -ne [Convert]::ToBase64String($want)) { throw "the tour on Windows differs from Linux" }
           burxt run "$HOME\burxt-start\hello.bx"
+          # The package manager, end to end: a project, star (which brings BMX), a program using it.
+          # Written by Set-Content, so with Windows line endings, the way Notepad saves.
+          Set-Location $env:TEMP
+          burxt new pkg-check
+          Set-Location pkg-check
+          burxt add star
+          if ($LASTEXITCODE -ne 0) { throw "burxt add star exited $LASTEXITCODE" }
+          Set-Content app.bx -Value '// saved on Windows','','use "star/star.bx";','','print("star works");'
+          $said = burxt run app.bx
+          if ("$said" -ne "star works") { throw "a star program printed '$said'" }
+          Set-Location $env:GITHUB_WORKSPACE
           .\docs\install.ps1 -Uninstall
       - name: Install for every user (administrator), and uninstall
         shell: powershell
@@ -261,6 +272,11 @@ jobs:
           set -eu
           sh docs/install.sh --tarball /tmp/tarball/burxt-*.tar.gz
           cd /tmp && "$HOME/.local/bin/burxt" run "$HOME/burxt-start/hello.bx" | grep -qx "hello from Burxt"
+          # The package manager, end to end: a project, star (which brings BMX), a program using it.
+          B="$HOME/.local/bin/burxt"
+          cd /tmp && "$B" new pkg-check && cd pkg-check && "$B" add star
+          printf 'use "star/star.bx";\nprint("star works");\n' > app.bx
+          [ "$("$B" run app.bx)" = "star works" ]
           sh "$GITHUB_WORKSPACE/docs/install.sh" --uninstall
           [ ! -e "$HOME/.local/bin/burxt" ]
 

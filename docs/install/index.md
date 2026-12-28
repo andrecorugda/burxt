@@ -2,7 +2,7 @@
 layout: doc
 title: Install
 section: install
-description: How to install Burxt on Linux, macOS, Windows or Docker, step by step. No Rust and no LLVM needed.
+description: Install Burxt on Linux, macOS or Windows with one command, or use Docker. No Rust, no LLVM, no WSL.
 ---
 
 # Install Burxt
@@ -16,9 +16,9 @@ repository's build to use it. The current release is **{{ site.burxt_version }}*
 
 | You are on | Do this |
 |---|---|
-| **[Linux](linux.html)**: Ubuntu, Debian, Fedora, Arch, x86-64 or ARM | the install script, no `sudo` needed |
-| **[macOS](macos.html)**: Apple silicon or Intel | the install script |
-| **[Windows](windows.html)** 10 or 11 | WSL (Ubuntu), then the Linux steps |
+| **[Linux](linux.html)**: Ubuntu, Debian, Fedora, Arch, x86-64 or ARM | one command in a terminal |
+| **[macOS](macos.html)**: Apple silicon or Intel | one command in Terminal |
+| **[Windows](windows.html)** 10 or 11 | one command in PowerShell: native, no WSL |
 | **[Docker](docker.html)**, on any system | the `ghcr.io/andrecorugda/burxt` image |
 | **[The browser](https://play.burxt-lang.org)**, nothing installed | the playground |
 | **[From source](source.html)**, to work on the compiler | build it (this one needs Rust) |
@@ -30,44 +30,58 @@ Then, optionally, [the VS Code extension](editor.html). If something goes wrong,
 
 ## The short version
 
-On Linux or macOS, in a terminal:
+**Linux or macOS**, in a terminal:
 
 ```sh
-V={{ site.burxt_version }}
-curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
-  | PREFIX="$HOME/.local" sh -s -- \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
-export PATH="$HOME/.local/bin:$PATH"
+curl -fsSL https://burxt-lang.org/install.sh | sh
 ```
 
-You also need a C compiler, because `burxt build` and `burxt run` link with it: on Debian or Ubuntu
-`sudo apt install build-essential`, on macOS `xcode-select --install`. Your system's page has the
-details for each.
+**Windows**, in PowerShell:
+
+```powershell
+irm https://burxt-lang.org/install.ps1 | iex
+```
+
+Each installs Burxt with everything it needs: the C toolchain that `burxt build` and `burxt run`
+link with, and git, which `burxt add` uses for packages. Nothing needs administrator rights.
 
 ## Check that it works
 
+Open a **new** terminal (so it sees the new PATH) and run:
+
 ```sh
-burxt --version
-printf 'print("hello from Burxt");\n' > hello.bx
-burxt run hello.bx
+burxt run ~/burxt-start/hello.bx
 ```
 
-Expected output:
+On Windows: `burxt run $HOME\burxt-start\hello.bx`. Expected output:
 
 ```
-burxt {{ site.burxt_version }}
 hello from Burxt
 ```
 
+## Start a project
+
+```sh
+burxt new my-app
+cd my-app
+burxt run main.bx
+burxt add star
+```
+
+Burxt is its own package manager. `burxt add` writes the dependency into `burxt.package`, fetches it,
+and adds whatever that package needs, so `burxt add star` brings BMX with it.
+[Packages](../packages.html) lists what exists.
+
 ## What gets installed
 
-- `$PREFIX/bin/burxt`: the compiler, about 48 MB, nearly all of it LLVM, built in.
-- `$PREFIX/lib/burxt/`: the standard library, which `use "std/…"` reads. It has to stay beside the
-  binary in that layout. Moving only `burxt` somewhere else breaks `use "std/…"`
-  ([why](troubleshooting.html#no-standard-library-found)).
+- On Linux and macOS, `~/.local/bin/burxt`, the compiler (about 48 MB, nearly all of it LLVM, built
+  in), and `~/.local/lib/burxt/`, the standard library, which `use "std/…"` reads.
+- On Windows, `%LOCALAPPDATA%\Programs\Burxt`: `burxt.exe` (about 1 MB) with its library, and
+  llvm-mingw, the C toolchain.
 
-`PREFIX` is `$HOME/.local` in the commands above, so nothing needs administrator rights. Leave
-`PREFIX` out and the script installs to `/usr/local`, which needs `sudo`.
+The library has to stay beside the binary in that layout: moving only `burxt` somewhere else breaks
+`use "std/…"` ([why](troubleshooting.html#no-standard-library-found)). Both installers take an
+"every user on this machine" option: `--all-users` on Linux and macOS, `-AllUsers` on Windows.
 
 ## Downloads
 
@@ -82,11 +96,13 @@ Every release is on [the releases page](https://github.com/andrecorugda/burxt/re
 | Linux, ARM | `Linux` / `aarch64` | `burxt-{{ site.burxt_version }}-linux-aarch64.tar.gz` |
 | macOS, Apple silicon | `Darwin` / `arm64` | `burxt-{{ site.burxt_version }}-darwin-arm64.tar.gz` |
 | macOS, Intel | `Darwin` / `x86_64` | `burxt-{{ site.burxt_version }}-darwin-x86_64.tar.gz` |
+| Windows 10 or 11, 64-bit | | `burxt-windows-x86_64.zip` |
 
 </div>
 
 Linux says `aarch64` where macOS says `arm64` for the same kind of processor. The file names follow
-`uname` exactly, which is what lets the install command above build the right name for you.
+`uname` exactly, which is how the installer picks the right one. The Windows file carries no
+version in its name, so `releases/latest/download/burxt-windows-x86_64.zip` always means the newest.
 
 ## Without installing anything
 

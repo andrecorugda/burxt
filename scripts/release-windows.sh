@@ -50,7 +50,9 @@ BURXT_LIB="$PWD/lib" "$STAGE0" build src/burxt-compiler/main.bx --target x86_64-
 
 PKG="$WORK/burxt"
 mkdir -p "$PKG/bin" "$PKG/lib/burxt"
-"$CC" "$WORK/burxt.o" "$WORK/windows-glue.o" -o "$PKG/bin/burxt.exe"
+# A 64 MB stack for the compiler, which recurses over deep programs (Windows' default is 1 MB, and
+# building star overflowed it). Reserved, not committed: it costs nothing until it is used.
+"$CC" -Wl,--stack,67108864 "$WORK/burxt.o" "$WORK/windows-glue.o" -o "$PKG/bin/burxt.exe"
 cp lib/*.bx "$PKG/lib/burxt/"
 cp "$WORK/windows-glue.o" "$PKG/lib/burxt/"
 cp LICENSE-MIT LICENSE-APACHE "$PKG/"

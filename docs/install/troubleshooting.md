@@ -78,6 +78,55 @@ xattr -d com.apple.quarantine ~/.local/bin/burxt
 
 The `curl` install on the [macOS page](macos.html) avoids this.
 
+## Windows: 'burxt' is not recognized
+
+```
+burxt : The term 'burxt' is not recognized as the name of a cmdlet, function, script file, or operable program.
+```
+
+The PowerShell window was open before the installer changed PATH. Close it and open a **new** one.
+If a new window says the same, run the installer again and check that it ends with
+**Burxt is installed.**
+
+## Windows: running scripts is disabled on this system
+
+```
+install.ps1 cannot be loaded because running scripts is disabled on this system.
+```
+
+Run the downloaded script with the policy relaxed for that one command:
+`powershell -ExecutionPolicy Bypass -File "$HOME\Downloads\install.ps1"`. The
+`irm https://burxt-lang.org/install.ps1 | iex` form is not affected by this setting.
+
+## Windows: no C toolchain
+
+```
+burxt: no C toolchain: `clang` is not on PATH
+```
+
+`burxt build` and `burxt run` link with clang from llvm-mingw, which the installer puts beside
+Burxt. Open a new window; if it persists, run the installer again. `burxt check` works without it.
+
+## Windows: cannot read ~\...
+
+```
+error: cannot read ~\burxt-start\hello.bx: No such file or directory (os error 2)
+```
+
+Windows PowerShell does not expand `~` in arguments to programs. Write `$HOME` instead:
+`burxt run $HOME\burxt-start\hello.bx`.
+
+## burxt add: could not clone
+
+```
+burxt add: could not clone `star` from https://github.com/andrecorugda/star-burxt:
+```
+
+`burxt add` and `burxt fetch` use git. On Linux and macOS the installer adds it; install it with your
+package manager if you passed `--no-deps`. On Windows the installer adds MinGit unless you passed
+`-NoGit`. If git is there, the message's last line is git's own reason, usually the network or a
+mistyped URL. `burxt.package` is left as it was.
+
 ## Windows: wsl --install fails with 0x80370102
 
 Virtualization is switched off in the computer's firmware (BIOS or UEFI). Turn on the setting called
@@ -85,7 +134,7 @@ Virtualization is switched off in the computer's firmware (BIOS or UEFI). Turn o
 Microsoft's guide is [Troubleshooting WSL](https://learn.microsoft.com/windows/wsl/troubleshooting).
 
 If the machine cannot run WSL at all, [the playground](https://play.burxt-lang.org) works in the
-browser, and a native Windows build is on its way ([Windows](windows.html)).
+browser, and the native Windows install needs no WSL at all ([Windows](windows.html)).
 
 ## Docker: Permission denied in the project folder
 

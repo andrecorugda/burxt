@@ -687,7 +687,7 @@ function is_subcommand(word: String) -> Bool {
 // this string against `Cargo.toml`, which is the only thing that can catch a duplicated fact
 // diverging: not more care at the bump, but a test that fails when the two disagree.
 function usage() -> Int {
-    print_error("burxt 1.10.0 — the Burxt compiler, written in Burxt");
+    print_error("burxt 1.11.0 — the Burxt compiler, written in Burxt");
     print_error("usage:");
     print_error("  burxt check   <file.bx>                  parse and typecheck only");
     print_error("                <file.bx> --json         ... as JSON, for editors and CI");
@@ -768,6 +768,12 @@ function make_directory(path: String) -> Bool touches files, commands, input {
     if manifest_readable(path) { return true; }
     if on_windows() { return system("mkdir " + windows_path(path)) == 0; }
     return system("mkdir -p " + shell_word(path)) == 0;
+}
+
+function remove_file(path: String) -> Bool touches files, commands, input {
+    if !manifest_readable(path) { return true; }
+    if on_windows() { return system("del /q " + windows_path(path)) == 0; }
+    return system("rm -f " + shell_word(path)) == 0;
 }
 
 function remove_tree(path: String) -> Bool touches files, commands, input {
@@ -909,18 +915,20 @@ function fetch_into(root: String) -> String touches files, commands, input {
             p += 1;
         }
         // git's own complaint goes to a file and into the message, as stage-0 captures stderr.
+        // `core.autocrlf=false`: Git for Windows converts to CRLF on checkout by default, and a
+        // package's bytes must be the locked commit's bytes on every system.
         let complaint: String = cache + "/burxt-git-error";
         let mutable to_complaint: String = " 2> " + shell_word(complaint);
         if on_windows() { to_complaint = " 2> " + windows_path(complaint); }
         if !manifest_readable(into + "/.git") {
             let cleared: Bool = remove_tree(into);
-            if system("git clone --quiet " + shell_word(url) + " " + shell_word(into) + to_complaint) != 0 {
+            if system("git -c core.autocrlf=false clone --quiet " + shell_word(url) + " " + shell_word(into) + to_complaint) != 0 {
                 return "error: could not clone `" + name + "` from " + url + ":\n" + complaint_text(complaint);
             }
         }
         let mutable target: String = tag;
         if len(pinned) > 0 { target = pinned; }
-        if system("git -C " + shell_word(into) + " checkout --quiet " + shell_word(target) + to_complaint) != 0 {
+        if system("git -c core.autocrlf=false -C " + shell_word(into) + " checkout --quiet " + shell_word(target) + to_complaint) != 0 {
             if len(pinned) > 0 {
                 return "error: `" + name + "` is locked to commit " + pinned + ", and that commit is not in "
                         + url + ". The history was rewritten or the repository moved. Delete `burxt.lock` "
@@ -950,7 +958,7 @@ function fetch_into(root: String) -> String touches files, commands, input {
 function complaint_text(file: String) -> String touches files, commands, input {
     if !manifest_readable(file) { return ""; }
     let text: String = read_file(file);
-    let cleared: Bool = remove_tree(file);
+    let cleared: Bool = remove_file(file);
     let mutable end: Int = len(text);
     while end > 0 && (byte_at(text, end - 1) == 10 || byte_at(text, end - 1) == 13 || byte_at(text, end - 1) == 32) {
         end -= 1;
@@ -1052,7 +1060,7 @@ function newest_tag(url: String) -> String touches files, commands, input {
         }
         i += 1;
     }
-    let cleared: Bool = remove_tree(listing);
+    let cleared: Bool = remove_file(listing);
     return best;
 }
 
@@ -1218,7 +1226,7 @@ if argument_count() > 1 {
 }
 
 if command == "--version" || command == "-V" {
-    print_error("burxt 1.10.0 — the Burxt compiler, written in Burxt");
+    print_error("burxt 1.11.0 — the Burxt compiler, written in Burxt");
     exit(0);
 }
 
@@ -1474,7 +1482,9 @@ if command == "build" || command == "run" {
     let mutable assembled: Int = 0;
     if windows {
         // llvm-mingw ships clang and no llc; clang reads the IR and makes the same object.
-        assembled = system("clang -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll));
+        // `-O2`, as `llc` defaults to: clang's own default is -O0, which made Windows programs (and
+        // their stack frames) several times larger than the same program on Linux.
+        assembled = system("clang -O2 -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll));
     } else {
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
                 + machine + " -o " + object + " " + ll);
@@ -1503,7 +1513,10 @@ if command == "build" || command == "run" {
     if windows {
         // The glue supplies the few C functions Windows does not have (dprintf, getrlimit).
         let glue: String = windows_glue();
-        linked = system("clang -o " + windows_path(output) + " " + windows_path(object) + " " + windows_path(glue));
+        // An 8 MB stack, Linux's default, so a recursion that runs there runs here; Windows'
+        // own default is 1 MB.
+        linked = system("clang -Wl,--stack,8388608 -o " + windows_path(output) + " " + windows_path(object)
+                + " " + windows_path(glue));
     } else {
         linked = system("cc -o " + output + " " + object);
     }

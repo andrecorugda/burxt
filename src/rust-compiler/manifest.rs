@@ -361,8 +361,10 @@ pub fn fetch(package: &Manifest) -> Result<String, String> {
 
         if !into.join(".git").is_dir() {
             let _ = std::fs::remove_dir_all(&into);
+            // `core.autocrlf=false`: Git for Windows converts to CRLF on checkout by default, and a
+            // package's bytes must be the locked commit's bytes on every system.
             let out = Command::new("git")
-                .args(["clone", "--quiet", url])
+                .args(["-c", "core.autocrlf=false", "clone", "--quiet", url])
                 .arg(&into)
                 .output()
                 .map_err(|e| format!("cannot run git: {}", e))?;
@@ -379,7 +381,7 @@ pub fn fetch(package: &Manifest) -> Result<String, String> {
         // What to check out: the locked commit if there is one, otherwise the tag.
         let wanted = pinned.clone().unwrap_or_else(|| tag.clone());
         let out = Command::new("git")
-            .args(["-C"])
+            .args(["-c", "core.autocrlf=false", "-C"])
             .arg(&into)
             .args(["checkout", "--quiet", &wanted])
             .output()

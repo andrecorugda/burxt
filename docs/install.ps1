@@ -9,20 +9,20 @@
 #   2. if there is no `clang` on PATH, downloads llvm-mingw (clang, a linker and the Windows C
 #      library; about 190 MB) into the same folder, because `burxt build` and `burxt run` link
 #      with it. `burxt check` needs none of it.
-#   3. with -WithGit, downloads MinGit (about 40 MB) for `burxt fetch`, which star-burxt and
-#      other packages use
+#   3. if there is no `git`, downloads MinGit (about 40 MB), because `burxt add` and `burxt fetch`
+#      get packages (star, BMX, anything else) with it
 #   4. adds Burxt and the toolchain to YOUR PATH, for your user only (burxt finds its own
 #      standard library beside itself, so nothing else is set)
 #
 # Run it again to update. Run it with -Uninstall to remove it.
 #
-# Options, for `& ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -WithGit`
+# Options, for `& ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -AllUsers`
 # or when running a downloaded copy:
 #   -AllUsers              install for every user on this PC: C:\Program Files\Burxt and the
 #                          system PATH. Needs PowerShell opened with "Run as administrator".
 #                          Uninstall it with -Uninstall -AllUsers.
 #   -InstallDir <folder>   somewhere other than %LOCALAPPDATA%\Programs\Burxt
-#   -WithGit               also install git for `burxt fetch`
+#   -NoGit                 do not install git, even when it is missing (packages will not work)
 #   -NoPath                change no environment variables (print what to set instead)
 #   -Package <zip|url>     a Burxt package other than the latest release
 #   -Toolchain <zip|url>   an llvm-mingw zip other than the latest release
@@ -30,7 +30,7 @@
 
 param(
     [string]$InstallDir = "$env:LOCALAPPDATA\Programs\Burxt",
-    [switch]$WithGit,
+    [switch]$NoGit,
     [switch]$NoPath,
     [string]$Package = "https://github.com/andrecorugda/burxt/releases/latest/download/burxt-windows-x86_64.zip",
     [string]$Toolchain = "",
@@ -145,11 +145,14 @@ if ((Test-Path (Join-Path $toolchainDir "bin\clang.exe")) -and $Toolchain -eq ""
     $paths += (Join-Path $toolchainDir "bin")
 }
 
-if ($WithGit) {
+if (-not $NoGit) {
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        Step "git is already installed"
+        Step "Using the git already on PATH, for packages"
+    } elseif (Test-Path (Join-Path $InstallDir "git\cmd\git.exe")) {
+        Step "Keeping the git already installed in $(Join-Path $InstallDir 'git')"
+        $paths += (Join-Path $InstallDir "git\cmd")
     } else {
-        Step "Installing git (MinGit, about 40 MB) for burxt fetch"
+        Step "Installing git (MinGit, about 40 MB), for burxt add and burxt fetch"
         $release = Invoke-RestMethod -Uri "https://api.github.com/repos/git-for-windows/git/releases/latest" -UseBasicParsing
         $url = ($release.assets | Where-Object { $_.name -match "^MinGit-[0-9.]+-64-bit\.zip$" } | Select-Object -First 1).browser_download_url
         $gitDir = Join-Path $InstallDir "git"

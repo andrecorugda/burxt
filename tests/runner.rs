@@ -1429,6 +1429,34 @@ fn both_compilers_manage_packages_the_same_way() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
+/// **A program saved with Windows line endings compiles in both compilers.**
+///
+/// Notepad, and Git for Windows' default checkout, end every line with `\r\n`, so a blank line is a
+/// lone `\r`. Stage-1's header walk did not count `\r` as space, so a blank line before the imports
+/// ended the header and the `use` lines after it reached the parser: `expected ';', found
+/// "std/option.bx"`. Found by `burxt add star` on Windows. Built at run time, not checked in as a
+/// fixture, because a checkout may convert a fixture's line endings and test nothing.
+#[test]
+fn a_program_with_windows_line_endings_compiles_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("crlf");
+    fs::create_dir_all(&scratch).unwrap();
+    let program = "// saved on Windows\r\n\r\nuse \"std/option.bx\";\r\nuse \"std/string.bx\";\r\n\r\nprint(\"crlf compiles\");\r\n";
+    fs::write(scratch.join("crlf.bx"), program).unwrap();
+    let stage1 = scratch.join("stage1");
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx")).arg("-o").arg(&stage1)
+        .env("BURXT_LIB", root.join("lib")).current_dir(&scratch).output().expect("burxt");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    for exe in [Path::new(env!("CARGO_BIN_EXE_burxt")), stage1.as_path()] {
+        let out = Command::new(exe).args(["run", "crlf.bx"]).current_dir(&scratch)
+            .env("BURXT_LIB", root.join("lib")).output().expect("compiler");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "crlf compiles\n",
+                   "{} refused a CRLF program:\n{}", exe.display(), String::from_utf8_lossy(&out.stderr));
+    }
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 /// **An installed stage-1, run by its bare name from PATH, finds its own standard library.**
 ///
 /// A shell that finds `burxt` on PATH passes the word `burxt` as argv[0], with no directory, so
@@ -3089,8 +3117,19 @@ fn burxt_compiles_burxt_and_reaches_the_fixpoint() {
         .success());
 
     // A Burxt program from a Burxt compiler: source -> IR text -> object -> program.
+    // **Each stage runs with a 64 MB stack limit, and the reason is measured.** Stage-2 is linked
+    // from stage-1's IR through `llc`, with no IR-level optimisation, so its frames are far larger
+    // than stage-1's (which stage-0 optimises). Compiling its own source it needs about 8,064 KB
+    // of stack, measured on Linux on 2026-12-28 by bisecting `ulimit -s`, against the 8,192 KB a
+    // process gets by default on Linux and macOS: 128 KB of headroom. macOS arm64 ran out first,
+    // and stage-2 died with NO message, which is a defect of its own (the stack guard did not
+    // fire). 64 MB is macOS's hard limit; `ulimit -s hard` is the fallback where 64 MB is above it.
+    // The fixpoint below is unchanged: this decides whether stage-2 can run, not what it must say.
     let build_stage = |compiler: &Path, ir: &PathBuf, exe: &PathBuf| -> String {
-        let emitted = Command::new(compiler)
+        let emitted = Command::new("sh")
+            .arg("-c")
+            .arg("ulimit -s 65536 2>/dev/null || ulimit -s hard 2>/dev/null; exec \"$0\" \"$@\"")
+            .arg(compiler)
             .arg(root.join("src/burxt-compiler/main.bx"))
             .arg(ir)
             .output()
@@ -3098,9 +3137,11 @@ fn burxt_compiles_burxt_and_reaches_the_fixpoint() {
         let said = String::from_utf8_lossy(&emitted.stdout).to_string();
         assert!(
             said.contains("bytes of IR") && !said.contains("backend refusals"),
-            "{} could not emit stage-1's source:\n{}",
+            "{} could not emit stage-1's source (exit {:?}):\n{}\nstderr:\n{}",
             compiler.display(),
-            said
+            emitted.status,
+            said,
+            String::from_utf8_lossy(&emitted.stderr)
         );
         let obj = ir.with_extension("o");
         let compiled = Command::new(llc)
