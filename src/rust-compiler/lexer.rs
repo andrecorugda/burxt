@@ -75,6 +75,8 @@ pub enum Token {
     For,
     In,
     Dyn,
+    /// `parallel f(shared, items)` — one call per element, on every core (spec/N12-PARALLEL.md).
+    Parallel,
     // type keywords
     TyInt,
     TyBool,
@@ -188,6 +190,7 @@ impl Token {
             Token::For => "`for`".to_string(),
             Token::In => "`in`".to_string(),
             Token::Dyn => "`dynamic`".to_string(),
+            Token::Parallel => "`parallel`".to_string(),
             Token::Is => "`is`".to_string(),
             Token::SelfKw => "`self`".to_string(),
             Token::TyInt => "`Int`".to_string(),
@@ -898,6 +901,11 @@ impl<'a> Lexer<'a> {
             // expects both reserved, which is the test that matters.
             "in" => Token::In,
             "dynamic" => Token::Dyn,
+            // N12. The plain word, by the rule that every keyword is the word it means: `parallel`
+            // rather than Andre's "shadow clones", which names the mechanism in the spec and the
+            // messages instead. A keyword rather than a builtin because its operand is a function
+            // NAME, which no ordinary argument can be.
+            "parallel" => Token::Parallel,
             "Int" => Token::TyInt,
             "Bool" => Token::TyBool,
             "String" => Token::TyString,

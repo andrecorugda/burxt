@@ -1,0 +1,4 @@
+class Cell { n: Int }
+pure function wrap(n: Int) -> Handle<Cell> { return handle_of(Cell { n: n }); }
+let xs: [Int] = [1];
+let ys: [Handle<Cell>] = parallel wrap(xs);

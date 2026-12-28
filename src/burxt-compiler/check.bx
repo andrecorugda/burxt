@@ -3836,6 +3836,9 @@ function (mutable self: Unit) type_of_inner(src: String, node: Int, expected: Ty
         return holder;
     }
 
+    if n.kind == 13 && n.value == 1 {                // parallel f(shared..., items)
+        return self.parallel_type(src, n);
+    }
     if n.kind == 13 {                                // a call
         let t: Token = self.tokens[n.token];
         // C2. At the TOP of the call branch, before any of the paths below can answer. Placing it
@@ -7402,6 +7405,187 @@ function (mutable self: Unit) may_be_region_storage(src: String, written: Type) 
     }
     let dropped: Int = truncate(self.walked_types, depth);
     let unbound: Int = truncate(self.type_bindings, bindings_base);
+    return answer;
+}
+
+// ---- N12 §4: `parallel f(shared..., items)` ----------------------------------------------------
+//
+// `f(shared..., items[i])` for every `i`, the answers in the order of `items`. The rules beyond an
+// ordinary call's: `f` is a `pure function` you wrote and not a generic one, the last argument is a
+// growable array whose ELEMENT is `f`'s last parameter, and the answer holds no handle and no
+// interface object. Kept out of `type_of_inner` because that function is on the recursion.
+function (mutable self: Unit) parallel_type(src: String, n: Node) -> Type {
+    let t: Token = self.tokens[n.token];
+    let name: String = substring(src, t.start, t.length);
+    let list: Node = self.nodes[n.a];
+    if builtin_arity(name) >= 0 {
+        let complained: Int = self.complain_at(src, n.token,
+                "`parallel` runs a function you wrote, once per element, and `" + name
+                + "` is a builtin. Wrap it in a `pure function`, then `parallel` that.");
+        return unknown_type();
+    }
+    let found: Int = self.find_function(src, t.start, t.length);
+    if found < 0 {
+        let complained: Int = self.complain_at(src, n.token, "unknown function: " + name);
+        return unknown_type();
+    }
+    let private_refusal: String = self.package_private_refusal(src, name, t.start);
+    if len(private_refusal) > 0 {
+        let complained: Int = self.complain_at(src, n.token, private_refusal);
+        return unknown_type();
+    }
+    if list.b == 0 {
+        let complained: Int = self.complain_at(src, n.token,
+                "`parallel " + name + "()` has nothing to hand out: the LAST argument is the array "
+                + "whose elements are given out, one call each");
+        return unknown_type();
+    }
+    let last: Int = self.children[list.a + list.b - 1];
+    let items: Type = self.type_of(src, last, unknown_type());
+    if is_unknown(items) {
+        return unknown_type();
+    }
+    if items.kind != 47 {
+        let complained: Int = self.complain_at(src, n.token,
+                "the last argument of `parallel " + name + "` is the array handed out one element "
+                + "per call, so it must be a growable array, but it is " + self.show_type(src, items));
+        return unknown_type();
+    }
+    if self.generic_named(src, t.start, t.length) >= 0 {
+        let complained: Int = self.complain_at(src, n.token,
+                "`parallel` does not run a generic function yet: write a `pure function` for the "
+                + "concrete types that calls `" + name + "`, and run that");
+        return unknown_type();
+    }
+    let signature: DeclaredFunction = self.functions[found];
+    let params: Node = self.nodes[signature.parameters];
+    if list.b != params.b {
+        let complained: Int = self.complain_at(src, n.token,
+                "this call passes " + to_string(list.b) + " argument(s), but the function takes "
+                + to_string(params.b));
+        return unknown_type();
+    }
+    let mutable i: Int = 0;
+    while i < list.b {
+        let param: Node = self.nodes[self.children[params.a + i]];
+        let want: Type = as_burxt_sees(self.declared_type(src, param.a));
+        let mutable got: Type = items;
+        if i < list.b - 1 {
+            got = self.type_of(src, self.children[list.a + i], want);
+        } else {
+            got = self.declared_type(src, items.scale);
+        }
+        if !is_unknown(got) && !self.fits(src, got, want) {
+            let complained: Int = self.complain_at(src, n.token,
+                    "argument " + to_string(i + 1) + " should be " + self.show_type(src, want)
+                    + ", but it is " + self.show_type(src, got));
+        }
+        i += 1;
+    }
+    if flag_pure(signature.flags) == 0 {
+        let complained: Int = self.complain_at(src, n.token,
+                "`parallel " + name + "` runs `" + name + "` on every core at once, so `" + name
+                + "` must be `pure`: a pure function cannot write anything another call can see. "
+                + "Declare `pure function " + name + "`.");
+        return unknown_type();
+    }
+    let returns: Int = self.function_return_node(src, signature);
+    let answer: Type = self.declared_type(src, returns);
+    if self.clone_cannot_bring_home(src, answer) {
+        let complained: Int = self.complain_at(src, n.token,
+                "`parallel " + name + "` cannot bring " + self.show_type(src, answer) + " home: a "
+                + "handle names a table the clone owns, and an interface object a value whose copy "
+                + "is not defined. Return the value it names instead.");
+        return unknown_type();
+    }
+    if !self.has_region() {
+        let r: Int = self.needs_region(src, n.token, "`parallel`");
+    }
+    return Type { kind: 47, scale: returns, contract: 0, name_start: 0, name_length: 0 };
+}
+
+// The node of a function's declared return type, for the `[R]` a `parallel` answers. A function
+// item (80) keeps its signature node in `c`, and the signature keeps the return type in ITS `c`;
+// `b` is the body.
+function (self: Unit) function_return_node(src: String, signature: DeclaredFunction) -> Int {
+    let mutable i: Int = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 {
+            let named: Token = self.tokens[item.token];
+            if spans_equal(src, named.start, named.length, signature.start, signature.length) {
+                return self.nodes[item.c].c;         // the signature node's return type
+            }
+        }
+        i += 1;
+    }
+    return 0 - 1;
+}
+
+// Whether a clone's answer of this type could not come home: it holds a handle (54) or an
+// interface object (49) at any depth. Walks exactly what `may_be_region_storage` walks.
+function (mutable self: Unit) clone_cannot_bring_home(src: String, written: Type) -> Bool {
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 54 || t.kind == 49 {
+        return true;
+    }
+    if t.kind == 47 || t.kind == 48 {
+        return self.clone_cannot_bring_home(src, self.declared_type(src, t.scale));
+    }
+    if t.kind == 53 {
+        let mutable e: Int = 0;
+        while e < t.contract {
+            if self.clone_cannot_bring_home(src, self.declared_type(src, self.nested_children[t.scale + e])) {
+                return true;
+            }
+            e += 1;
+        }
+        return false;
+    }
+    if t.kind != 46 {
+        return false;
+    }
+    let found: Int = self.find_type(src, t.name_start, t.name_length);
+    if found < 0 {
+        return false;
+    }
+    let mutable w: Int = 0;
+    while w < len(self.walked_types) {
+        if self.walked_types[w] == found {
+            return false;
+        }
+        w += 1;
+    }
+    let depth: Int = len(self.walked_types);
+    let added: Int = push(self.walked_types, found);
+    let decl: TypeDeclaration = self.types[found];
+    let item: Node = self.nodes[decl.node];
+    let mutable answer: Bool = false;
+    if decl.kind == 82 {
+        let mutable f: Int = 0;
+        while f < item.b {
+            let field: Node = self.nodes[self.children[item.a + f]];
+            if self.clone_cannot_bring_home(src, self.declared_type(src, field.a)) {
+                answer = true;
+            }
+            f += 1;
+        }
+    }
+    if decl.kind == 83 {
+        let mutable v: Int = 0;
+        while v < item.b {
+            let variant: Node = self.nodes[self.children[item.a + v]];
+            let mutable p: Int = 0;
+            while p < variant.c {
+                if self.clone_cannot_bring_home(src, self.declared_type(src, self.nested_children[variant.b + p])) {
+                    answer = true;
+                }
+                p += 1;
+            }
+            v += 1;
+        }
+    }
+    let dropped: Int = truncate(self.walked_types, depth);
     return answer;
 }
 

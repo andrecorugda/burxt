@@ -509,6 +509,9 @@ fn render(e: &Expr, parameters: &[Param]) -> String {
         ExprKind::Call { name, arguments } => {
             format!("{}({})", name, list(arguments, parameters))
         }
+        ExprKind::Parallel { name, arguments } => {
+            format!("parallel {}({})", name, list(arguments, parameters))
+        }
         ExprKind::Field { base, field } => {
             format!("{}.{}", render(base, parameters), field)
         }

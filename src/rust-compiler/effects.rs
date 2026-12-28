@@ -295,7 +295,7 @@ fn callees_in_stmt(s: &Stmt, out: &mut Vec<String>) {
 
 fn callees_in_expr(e: &Expr, out: &mut Vec<String>) {
     match &e.kind {
-        ExprKind::Call { name, arguments } => {
+        ExprKind::Call { name, arguments } | ExprKind::Parallel { name, arguments } => {
             out.push(name.clone());
             for a in arguments {
                 callees_in_expr(a, out);

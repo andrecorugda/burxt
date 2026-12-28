@@ -1,0 +1,7 @@
+// Elements 2 and 4 both fail; the program stops at the first, exactly as the loop would.
+pure function invert(n: Int) -> Int {
+    return divide_floor(100, n);
+}
+let xs: [Int] = [5, 4, 0, 2, 0];
+let ys: [Int] = parallel invert(xs);
+print("not reached");

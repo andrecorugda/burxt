@@ -420,6 +420,10 @@ function (self: Unit) promise_render(src: String, node: Int, params: Int) -> Str
         return self.promise_render(src, n.a, params) + "["
                 + self.promise_render(src, n.b, params) + "]";
     }
+    if n.kind == 13 && n.value == 1 {               // N12: the same call, run per element
+        return "parallel " + self.review_token_text(src, n.token) + "("
+                + self.promise_render_args(src, n.a, params) + ")";
+    }
     if n.kind == 13 {
         return self.review_token_text(src, n.token) + "("
                 + self.promise_render_args(src, n.a, params) + ")";

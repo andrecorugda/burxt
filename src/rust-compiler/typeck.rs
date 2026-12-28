@@ -90,6 +90,10 @@ pub enum TypedExprKind {
     /// name that cannot write is stored where it can be written (N12 §3). Strings are shared,
     /// because nothing writes into a String in place.
     CopyOf(Box<TypedExpr>),
+    /// `parallel f(shared..., items)`: `name` is the callee's symbol (an instantiation's, for a
+    /// generic), `shared` the arguments every call receives, `items` the array handed out one
+    /// element per call, `element` its element type. The expression's type is `[R]`. N12 §4.
+    Parallel { name: String, shared: Vec<TypedExpr>, items: Box<TypedExpr>, element: Type },
     /// `byte_at(s, i)`: the i-th byte as an Int, bounds-checked at runtime.
     ByteAt { s: Box<TypedExpr>, index: Box<TypedExpr> },
     /// `byte_as_string(n)`: the one-byte String whose only byte is `n`, region-allocated.
@@ -4093,6 +4097,140 @@ impl TypeChecker {
     ///
     /// Reaching THROUGH a value is a relay, because a field, an element and a payload are all
     /// pointers into the same storage: `return b.name` hands back `b`'s bytes.
+    /// N12 §4: `parallel f(shared..., items)`.
+    ///
+    /// Checked AS the call `f(shared..., items[0])`, so every rule an ordinary call obeys (arity,
+    /// argument types, generics, effects, regions, purity of the caller) applies here unchanged,
+    /// and only what is particular to running the calls at once is added: the callee is `pure`,
+    /// the last argument is a growable array, and the result holds no handle and no interface
+    /// object, which name state the clone owns.
+    fn check_parallel(&self, e: &Expr, name: &str, arguments: &[Expr]) -> Result<TypedExpr, String> {
+        if is_reserved_name(name) {
+            return Err(format!(
+                "`parallel` runs a function you wrote, once per element, and `{}` is a builtin. \
+                 Wrap it: `pure function each(x: T) -> R {{ return {}(x); }}`, then \
+                 `parallel each(items)`.",
+                name, name
+            ));
+        }
+        let Some(last) = arguments.last() else {
+            return Err(format!(
+                "`parallel {}()` has nothing to hand out: the LAST argument is the array whose \
+                 elements are given out, one call each — `parallel {}(items)`.",
+                name, name
+            ));
+        };
+        let items_ty = self.check_expr(last, None)?.ty;
+        if !matches!(items_ty, Type::Slice(_)) {
+            self.blame(last.span);
+            return Err(format!(
+                "the last argument of `parallel {}` is the array handed out one element per \
+                 call, so it must be a growable array `[T]`, but it is {} {}. Pass the array \
+                 last; every argument before it is shared by all the calls.",
+                name,
+                items_ty.article(),
+                items_ty
+            ));
+        }
+        let mut call_args: Vec<Expr> = arguments[..arguments.len() - 1].to_vec();
+        call_args.push(Expr {
+            kind: ExprKind::Index {
+                base: Box::new(last.clone()),
+                index: Box::new(Expr { kind: ExprKind::IntLit(0), span: last.span }),
+            },
+            span: last.span,
+        });
+        let call = Expr {
+            kind: ExprKind::Call { name: name.to_string(), arguments: call_args },
+            span: e.span,
+        };
+        let typed = self.check_expr(&call, None)?;
+        if let TypedExprKind::Call { name: called, .. } = &typed.kind {
+            if called != name {
+                return Err(format!(
+                    "`parallel` does not run a generic function yet: write a `pure function` for \
+                     the concrete types that calls `{}`, and run that.",
+                    name
+                ));
+            }
+        }
+        let (symbol, mut targs) = match typed.kind {
+            TypedExprKind::Call { name, arguments } => (name, arguments),
+            _ => {
+                return Err(format!(
+                    "`parallel` runs a function you wrote, and `{}` is not one: write \
+                     `parallel f(shared..., items)` with `f` a `pure function`.",
+                    name
+                ))
+            }
+        };
+        if !self.pure_fns.contains(&symbol) {
+            return Err(format!(
+                "`parallel {}` runs `{}` on every core at once (shadow clones: each call works \
+                 alone and only its answer comes home), so `{}` must be `pure`: a pure function \
+                 cannot write anything another call can see. Declare `pure function {}`.",
+                name,
+                Self::declared_name(&symbol),
+                Self::declared_name(&symbol),
+                Self::declared_name(&symbol)
+            ));
+        }
+        if let Some(why) = self.clone_cannot_bring_home(&typed.ty) {
+            return Err(format!(
+                "`parallel {}` cannot bring {} home: {}. Return the value it names instead.",
+                name, typed.ty, why
+            ));
+        }
+        let items = match targs.pop().map(|t| t.kind) {
+            Some(TypedExprKind::SliceIndex { base, .. }) => base,
+            _ => return Err("codegen bug: parallel's element did not check as an index".to_string()),
+        };
+        let element = match &items.ty {
+            Type::Slice(elem) => elem.as_ref().clone(),
+            other => other.clone(),
+        };
+        // The answers are a new array, built in the caller's region.
+        let _ = self.has_region();
+        Ok(TypedExpr {
+            ty: Type::Slice(Box::new(typed.ty.clone())),
+            kind: TypedExprKind::Parallel { name: symbol, shared: targs, items, element },
+        })
+    }
+
+    /// Why a clone's answer of this type could not be brought home, if it could not: a handle
+    /// names an entry in a table the clone owns, and an interface object points at a value
+    /// whose copy is not defined yet (N12 §4 rule 3).
+    fn clone_cannot_bring_home(&self, ty: &Type) -> Option<String> {
+        self.clone_cannot_bring_home_within(ty, &mut Vec::new())
+    }
+
+    fn clone_cannot_bring_home_within(&self, ty: &Type, seen: &mut Vec<String>) -> Option<String> {
+        match ty {
+            Type::Handle(_) => Some("a handle names an entry in a table the clone owns".to_string()),
+            Type::Dyn(_) | Type::DynGeneric { .. } => {
+                Some("an interface object points at a value whose copy is not defined".to_string())
+            }
+            Type::Slice(e) | Type::Array { elem: e, .. } => self.clone_cannot_bring_home_within(e, seen),
+            Type::Named(n) => {
+                if seen.contains(n) {
+                    return None;
+                }
+                seen.push(n.clone());
+                let mut inner: Vec<Type> = Vec::new();
+                if let Some(fields) = self.structs.get(n) {
+                    inner.extend(fields.iter().map(|(_, t)| t.clone()));
+                }
+                if let Some(variants) = self.enums.get(n) {
+                    for (_, payload) in variants {
+                        inner.extend(payload.iter().cloned());
+                    }
+                }
+                inner.iter().find_map(|t| self.clone_cannot_bring_home_within(t, seen))
+            }
+            _ => None,
+        }
+    }
+
     /// N12 §3: the value about to be stored into a writable place, made safe to write through.
     ///
     /// Assigning an array copies its pointer, not its buffer, and `lib/` relies on that. What it
@@ -4126,6 +4264,13 @@ impl TypeChecker {
     /// the root name of every place instead of a parameter position, so a local counts too.
     fn collect_alias_roots(&self, e: &TypedExpr, found: &mut Vec<String>) {
         match &e.kind {
+            // Every answer may point into any argument: conservative, so at worst one copy too many.
+            TypedExprKind::Parallel { shared, items, .. } => {
+                for a in shared {
+                    self.collect_alias_roots(a, found);
+                }
+                self.collect_alias_roots(items, found);
+            }
             TypedExprKind::Var(name) => found.push(name.clone()),
             TypedExprKind::DynCoerce { var, .. } => found.push(var.clone()),
             TypedExprKind::Field { base, .. }
@@ -4186,6 +4331,13 @@ impl TypeChecker {
 
     fn collect_relayed_sources(&self, e: &TypedExpr, found: &mut Vec<RelaySource>) {
         match &e.kind {
+            // The answers are a new array, but each answer may point into any argument.
+            TypedExprKind::Parallel { shared, items, .. } => {
+                for a in shared {
+                    self.collect_relayed_sources(a, found);
+                }
+                self.collect_relayed_sources(items, found);
+            }
             TypedExprKind::Var(name) => {
                 if name == "self" {
                     found.push(RelaySource::Receiver);
@@ -4602,6 +4754,9 @@ impl TypeChecker {
             }
             TypedExprKind::ToString(_) => Some("`to_string(...)` builds a String".to_string()),
             TypedExprKind::CopyOf(_) => Some("`copy_of(...)` builds a copy".to_string()),
+            TypedExprKind::Parallel { .. } => {
+                Some("`parallel` builds the array of answers".to_string())
+            }
             TypedExprKind::ReadFile(_) => Some("`read_file(...)` builds a String".to_string()),
             TypedExprKind::Arg(_) => {
                 Some("`argument(...)` copies the command line into a String".to_string())
@@ -4707,6 +4862,7 @@ impl TypeChecker {
             // Bool renders to a literal; the others allocate.
             TypedExprKind::ToString(v) => v.ty != Type::Bool,
             TypedExprKind::CopyOf(_) => true,
+            TypedExprKind::Parallel { .. } => true,
             TypedExprKind::Binary { op: BinOp::Add, lhs, rhs }
                 if lhs.ty == Type::String && rhs.ty == Type::String =>
             {
@@ -9558,6 +9714,7 @@ impl TypeChecker {
                 })
             }
 
+            ExprKind::Parallel { name, arguments } => self.check_parallel(e, name, arguments),
             ExprKind::Index { base, index } => {
                 let typed_base = self.check_expr(base, None)?;
                 if let Type::Slice(elem) = typed_base.ty.clone() {
@@ -10272,6 +10429,7 @@ fn calls_itself(body: &[Stmt], name: &str) -> bool {
         let any = |list: &[Expr]| list.iter().any(|x| in_expr(x, name));
         match &e.kind {
             ExprKind::Call { name: callee, arguments } => callee == name || any(arguments),
+            ExprKind::Parallel { name: callee, arguments } => callee == name || any(arguments),
             ExprKind::Neg(i) | ExprKind::Not(i) => in_expr(i, name),
             ExprKind::Logical { lhs, rhs, .. }
             | ExprKind::Binary { lhs, rhs, .. }
@@ -10340,7 +10498,7 @@ fn mentions(e: &Expr, name: &str) -> bool {
         ExprKind::Logical { lhs, rhs, .. }
         | ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::Compare { lhs, rhs, .. } => mentions(lhs, name) || mentions(rhs, name),
-        ExprKind::Call { arguments, .. } => any(arguments),
+        ExprKind::Call { arguments, .. } | ExprKind::Parallel { arguments, .. } => any(arguments),
         ExprKind::MethodCall { base, arguments, .. } => mentions(base, name) || any(arguments),
         ExprKind::StructLit { fields, .. } => fields.iter().any(|(_, v)| mentions(v, name)),
         ExprKind::Field { base, .. } => mentions(base, name),
@@ -11003,6 +11161,12 @@ impl<'a> ReleasePass<'a> {
             K::Held { handle, .. } => self.collect_vars(handle, out),
             K::Var(n) => out.push(n.clone()),
             K::DynCoerce { var, .. } => out.push(var.clone()),
+            K::Parallel { shared, items, .. } => {
+                for a in shared {
+                    self.collect_vars(a, out);
+                }
+                self.collect_vars(items, out);
+            }
             K::IntLit(_)
             | K::DecimalLit { .. }
             | K::BoolLit(_)
@@ -11124,6 +11288,8 @@ impl<'a> ReleasePass<'a> {
             | K::Arg(_) => true,
             K::ToString(v) => v.ty != Type::Bool,
             K::CopyOf(_) => true,
+            // A new array of answers, built here.
+            K::Parallel { .. } => true,
             K::Binary { op: BinOp::Add, lhs, rhs }
                 if lhs.ty == Type::String && rhs.ty == Type::String =>
             {
@@ -11347,6 +11513,10 @@ impl<'a> ReleasePass<'a> {
     fn children<'e>(e: &'e TypedExpr, out: &mut Vec<&'e TypedExpr>) {
         use TypedExprKind as K;
         match &e.kind {
+            K::Parallel { shared, items, .. } => {
+                out.extend(shared.iter());
+                out.push(items);
+            }
             K::Hold { value, .. } => out.push(value),
             K::Held { handle, .. } => out.push(handle),
             K::IntLit(_)

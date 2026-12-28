@@ -1,0 +1,1 @@
+`parallel` does not run a generic function yet: write a `pure function` for the concrete types that calls `same`

@@ -1,0 +1,55 @@
+// N12 §4: `parallel f(shared..., items)` is `f(shared..., items[i])` for every `i`, the answers in
+// the order of `items`. Whatever the number of cores, the answer is the one the ordinary loop gives.
+
+class Body { x: Int, v: Int }
+
+pure function square(n: Int) -> Int {
+    return n * n;
+}
+
+// Every argument before the last is shared by all the calls; the last is handed out.
+pure function step(dt: Int, b: Body) -> Body {
+    return Body { x: b.x + b.v * dt, v: b.v };
+}
+
+class Row { cells: [Int] }
+
+// An answer that builds arrays of its own.
+pure function grow(k: Int, r: Row) -> Row {
+    let mutable out: [Int] = [];
+    for x in r.cells { push(out, x + k); }
+    return Row { cells: out };
+}
+
+// An answer that IS a shared argument: a store into it must not reach the caller's copy (§3).
+pure function keep(base: Row, n: Int) -> Row {
+    return base;
+}
+
+let ns: [Int] = [1, 2, 3, 4];
+let squares: [Int] = parallel square(ns);
+for s in squares { print(to_string(s)); }
+
+let bodies: [Body] = [Body { x: 0, v: 1 }, Body { x: 10, v: -2 }];
+let moved: [Body] = parallel step(3, bodies);
+for b in moved { print("{b.x} {b.v}"); }
+
+let rows: [Row] = [Row { cells: [1, 2] }, Row { cells: [3] }];
+let grown: [Row] = parallel grow(100, rows);
+for r in grown {
+    print(to_string(len(r.cells)));
+    for x in r.cells { print(to_string(x)); }
+}
+for r in rows { print(to_string(r.cells[0])); }
+
+let base: Row = Row { cells: [5, 6] };
+let twice: [Int] = [1, 2];
+let mutable kept: [Row] = parallel keep(base, twice);
+let mutable first: Row = kept[0];
+first.cells[0] = 99;
+kept[0] = first;
+print(to_string(base.cells[0]));
+print(to_string(kept[0].cells[0]));
+
+let none: [Int] = [];
+print(to_string(len(parallel square(none))));

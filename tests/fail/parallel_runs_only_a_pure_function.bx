@@ -1,0 +1,6 @@
+function noisy(n: Int) -> Int {
+    print("hi");
+    return n;
+}
+let xs: [Int] = [1];
+let ys: [Int] = parallel noisy(xs);

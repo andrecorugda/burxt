@@ -1838,6 +1838,9 @@ function (mutable self: Unit) expr_allocates(src: String, node: Int) -> Bool {
         }
         return false;
     }
+    if n.kind == 13 && n.value == 1 {                // parallel: builds the array of answers
+        return true;
+    }
     if n.kind == 13 {                                // a call
         let name: Token = self.tokens[n.token];
         if span_equal(src, name.start, name.length, "substring")
@@ -2526,6 +2529,29 @@ function (mutable self: Unit) parse_args(src: String) -> Int {
     return self.add(15, start, count, 0, 0, here);
 }
 
+// N12 §4. `parallel f(shared..., items)` is a CALL node, kind 13, with `value` 1. Not a node kind of
+// its own, and that is a safety decision: every walker that reasons about a call — relays, regions,
+// effects, the release analysis — already treats it correctly as a call of `f` with these
+// arguments, and a new kind that one walker forgot would silently drop a use from the region
+// analysis. Only the checker's type, the emitter and the formatter look at the flag.
+function (mutable self: Unit) parse_parallel(src: String) -> Int {
+    let keyword: Int = self.advance();
+    if !self.at(1) {
+        return self.complain(src, "the call to run once per element after `parallel`, like "
+                + "`parallel solve(world, islands)`");
+    }
+    let name_tok: Int = self.position;
+    let n: Int = self.advance();
+    if !self.at(29) {
+        return self.complain(src, "`(` — `parallel` runs a call to a function, "
+                + "`parallel f(shared..., items)`; a method cannot be run this way, so wrap it in a "
+                + "`pure function` that takes the receiver as its last parameter");
+    }
+    let args: Int = self.parse_args(src);
+    if args < 0 { return -1; }
+    return self.add(13, args, 0, 0, 1, name_tok);
+}
+
 // `"total: {amount} due"` becomes a LIST of pieces — literal runs and expressions — and
 // nothing else in the language needs to know it was ever one token. Node kind 18: the
 // children are in `children`, alternating as the source did.
@@ -2673,6 +2699,9 @@ function (mutable self: Unit) parse_primary(src: String) -> Int {
         if !self.eat(src, 34, "`]` closing the literal") { return -1; }
         let start: Int = self.commit(base);
         return self.add(17, start, count, 0, 0, here);
+    }
+    if k == 137 {                                    // parallel f(shared..., items)
+        return self.parse_parallel(src);
     }
     if k == 1 || k == 119 || (k >= 140 && k <= 145) {  // a name, `self`, or a type name
         let name_tok: Int = self.position;

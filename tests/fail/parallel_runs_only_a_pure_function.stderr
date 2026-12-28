@@ -1,0 +1,1 @@
+`parallel noisy` runs `noisy` on every core at once (shadow clones: each call works alone and only its answer comes home), so `noisy` must be `pure`

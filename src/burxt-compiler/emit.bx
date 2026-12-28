@@ -634,6 +634,79 @@ function (mutable self: Unit) emit_expr(src: String, node: Int) -> String {
     return value;
 }
 
+// ---- N12 §4: `parallel f(shared..., items)`, on one thread ----------------------------------------
+//
+// The shared arguments and the array are evaluated ONCE, in the order written; then `f(shared...,
+// items[i])` for every `i`, each answer pushed in order. The element is read by `emit_element`, the
+// same function `xs[i]` and `for x in xs` use, and the call is emitted the way every other call is,
+// so the result is the ordinary loop's by construction. The threaded form (N12 §6) hands each clone
+// this loop over a block of the elements. Its own function, off the expression recursion.
+function (mutable self: Unit) emit_parallel(src: String, node: Int, n: Node) -> String {
+    let t: Token = self.tokens[n.token];
+    let list: Node = self.nodes[n.a];
+    let found_fn: Int = self.find_function(src, t.start, t.length);
+    let declared_params: Int = self.functions[found_fn].parameters;
+    let mutable shared: String = "";
+    let mutable i: Int = 0;
+    while i < list.b - 1 {
+        let want: Type = self.param_type_at(src, declared_params, i);
+        let value: String = self.emit_value_for(src, want, self.children[list.a + i]);
+        shared += "i64 " + value + ", ";
+        i += 1;
+    }
+    let last: Int = self.children[list.a + list.b - 1];
+    let holder: Type = self.type_at(last);
+    let items: String = self.emit_expr(src, last);
+    let mine: Type = self.type_at(node);
+    let answer: Type = self.declared_type(src, mine.scale);
+    let answers: String = self.fresh();
+    let made: Int = self.write_body("  " + answers + " = call i64 @burxt.new_array(i64 "
+            + to_string(self.element_bytes(src, answer)) + ")\n");
+    let counter: String = self.scratch(1);
+    let zeroed: Int = self.write_body("  store i64 0, ptr " + counter + "\n");
+    let cond_label: String = self.fresh_label("parallel.cond");
+    let body_label: String = self.fresh_label("parallel.call");
+    let end_label: String = self.fresh_label("parallel.done");
+    let entered: Int = self.write_body("  br label %" + cond_label + "\n" + cond_label + ":\n");
+    let index: String = self.fresh();
+    let read: Int = self.write_body("  " + index + " = load i64, ptr " + counter + "\n");
+    let as_ptr: String = self.fresh();
+    let cast: Int = self.write_body("  " + as_ptr + " = inttoptr i64 " + items + " to ptr\n");
+    let count: String = self.fresh();
+    let counted: Int = self.write_body("  " + count + " = load i64, ptr " + as_ptr + "\n");
+    let bit: String = self.fresh();
+    let tested: Int = self.write_body("  " + bit + " = icmp slt i64 " + index + ", " + count + "\n");
+    let branched: Int = self.write_body("  br i1 " + bit + ", label %" + body_label + ", label %"
+            + end_label + "\n" + body_label + ":\n");
+    let element: String = self.emit_element(src, holder, items, index, n.token);
+    let name: String = substring(src, t.start, t.length);
+    let mutable value: String = "";
+    if self.is_aggregate_written(src, answer) {
+        let storage: String = self.scratch(self.cells_of(src, answer));
+        let dropped: String = self.fresh();
+        let called: Int = self.write_body("  " + dropped + " = call i64 @" + name + "(ptr " + storage
+                + ", " + shared + "i64 " + element + ")\n");
+        value = self.fresh();
+        let address: Int = self.write_body("  " + value + " = ptrtoint ptr " + storage + " to i64\n");
+    } else {
+        value = self.fresh();
+        let called: Int = self.write_body("  " + value + " = call i64 @" + name + "(" + shared
+                + "i64 " + element + ")\n");
+    }
+    let mutable stored: String = value;
+    if is_width(answer) {
+        stored = self.emit_byte_check(value);
+    }
+    let pushed: String = self.fresh();
+    let grew: Int = self.write_body("  " + pushed + " = call i64 @burxt.push(i64 " + answers + ", i64 "
+            + stored + ", i64 " + self.by_ref_flag(src, answer) + ")\n");
+    let next: String = self.fresh();
+    let bumped: Int = self.write_body("  " + next + " = add i64 " + index + ", 1\n");
+    let advanced: Int = self.write_body("  store i64 " + next + ", ptr " + counter + "\n");
+    let looped: Int = self.write_body("  br label %" + cond_label + "\n" + end_label + ":\n");
+    return answers;
+}
+
 // ---- N12 §3 / §5: the deep copy, `copy_of` --------------------------------------------------
 //
 // A growable array is a header `[len, cap, data, element width]`; a class, tuple, fixed array or
@@ -1537,6 +1610,9 @@ function (mutable self: Unit) emit_expr_raw(src: String, node: Int) -> String {
         return reg;
     }
 
+    if n.kind == 13 && n.value == 1 {                // parallel f(shared..., items)
+        return self.emit_parallel(src, node, n);
+    }
     if n.kind == 13 {                                // a call
         let t: Token = self.tokens[n.token];
         let list: Node = self.nodes[n.a];

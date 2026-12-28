@@ -5692,6 +5692,13 @@
  },
  {
   "kind": "keyword",
+  "name": "parallel",
+  "text": "",
+  "url": "/reference/#keywords",
+  "where": "keyword"
+ },
+ {
+  "kind": "keyword",
   "name": "Int",
   "text": "",
   "url": "/reference/#keywords",

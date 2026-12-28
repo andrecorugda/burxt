@@ -1,0 +1,1 @@
+`parallel wrap` cannot bring Handle<Cell> home: a handle names an entry in a table the clone owns

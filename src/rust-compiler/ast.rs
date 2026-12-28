@@ -373,6 +373,9 @@ pub enum ExprKind {
     /// possibly reached through fields — because an element read needs an
     /// address to GEP from.
     Index { base: Box<Expr>, index: Box<Expr> },
+    /// `parallel f(shared..., items)` — `f(shared..., items[i])` for every `i`, the results in
+    /// the order of `items`, the calls run at the same time. `f` must be `pure`. N12 §4.
+    Parallel { name: String, arguments: Vec<Expr> },
 }
 
 /// Statements. A Burxt v0.0.1 program is just a sequence of these.

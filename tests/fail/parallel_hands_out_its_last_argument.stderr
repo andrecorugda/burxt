@@ -1,0 +1,1 @@
+the last argument of `parallel square` is the array handed out one element per call, so it must be a growable array `[T]`, but it is an Int

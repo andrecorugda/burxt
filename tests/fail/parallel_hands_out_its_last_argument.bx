@@ -1,0 +1,2 @@
+pure function square(n: Int) -> Int { return n * n; }
+let ys: [Int] = parallel square(3);

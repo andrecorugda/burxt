@@ -1,7 +1,8 @@
 # N12 — `parallel`: shadow clones on every core
 
 > Status: **approved by Andre 2026-12-28** ("use parallel then, go ahead"; "go do what you need we
-> need to finish the engine"). **§3 and §5 DONE in both compilers the same day**; §4 and §6 next.
+> need to finish the engine"). **§3 and §5 DONE in both compilers the same day; §4 on one thread (stage 2) DONE too**;
+> §6, threads, next.
 
 ## 1. The program that needs it
 
@@ -183,6 +184,16 @@ running the same module) are the browser's cores, in the engine repository, afte
 
 1. §3 in both compilers, with `copy_of`, and every refused site in the repositories fixed.
 2. `parallel` checked and run on one thread in both compilers (the wasm path, and the reference).
+   **DONE 2026-12-28.** Two decisions made while building it:
+   - **Generic callees are refused in v1**, in both compilers, with the advice to wrap one in a
+     concrete `pure function`. Stage-1 names a slice's element by a type NODE, and a generic
+     callee's return type is a parameter with no node of its own once the call's bindings are
+     dropped. The engine needs none, so it waits for a program that does.
+   - **In stage-1 a `parallel` is a call node (kind 13) with `value` 1, not a node kind of its
+     own.** Every walker that reasons about a call (relays, regions, effects, release) then treats
+     it correctly as a call of `f` with these arguments; a new kind that one walker forgot would
+     have silently dropped a use from the region analysis. Stage-0's `Parallel` arm counts every
+     argument as a possible alias root and relay source, so at worst one copy too many.
 3. Threads, thread-local arenas and the copy home in both compilers; the identity and speed tests.
 4. The engine solves islands with `parallel`; measured against today's 8.8 ms.
 5. The engine's island workers in the browser.

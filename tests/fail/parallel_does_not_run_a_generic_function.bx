@@ -1,0 +1,3 @@
+pure function same<T>(x: T) -> T { return x; }
+let xs: [Int] = [1];
+let ys: [Int] = parallel same(xs);

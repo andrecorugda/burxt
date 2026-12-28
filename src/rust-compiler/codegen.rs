@@ -65,6 +65,8 @@ pub struct CodeGen<'ctx> {
     builder: Builder<'ctx>,
     /// name -> (stack slot, type); reset per function
     vars: HashMap<String, (PointerValue<'ctx>, Type)>,
+    /// A counter naming each `parallel`'s hidden locals, so two in one function cannot collide.
+    parallel_serial: usize,
     /// lazily created overflow-checked arithmetic helpers, one per operator
     checked_fns: HashMap<BinOp, FunctionValue<'ctx>>,
     /// user function name -> its LLVM function (mangled `bx.<name>`)
@@ -235,6 +237,7 @@ impl<'ctx> CodeGen<'ctx> {
             module,
             builder,
             vars: HashMap::new(),
+            parallel_serial: 0,
             checked_fns: HashMap::new(),
             user_fns: HashMap::new(),
             extern_sigs: HashMap::new(),
@@ -2594,6 +2597,9 @@ impl<'ctx> CodeGen<'ctx> {
             TypedExprKind::ByteAsString(n) => {
                 let byte = self.gen_expr(n)?.into_int_value();
                 self.build_byte_as_string(byte).map(Into::into)
+            }
+            TypedExprKind::Parallel { name, shared, items, element } => {
+                self.gen_parallel(&e.ty, name, shared, items, element)
             }
             TypedExprKind::CopyOf(inner) => {
                 let v = self.gen_expr(inner)?;
@@ -5716,6 +5722,99 @@ impl<'ctx> CodeGen<'ctx> {
             inkwell::values::ValueKind::Basic(v) => Ok(v.into_pointer_value()),
             _ => Err("allocator returned void".to_string()),
         }
+    }
+
+    /// N12 §4, on one thread: `f(shared..., items[i])` for every `i`, pushed in order.
+    ///
+    /// The call is built as an ordinary `Call` over hidden locals, so it is emitted by exactly the
+    /// code every other call goes through: the same ABI, the same contracts, the same failures.
+    /// That is what makes "the result is bit-identical to the ordinary loop" true by construction
+    /// rather than by testing. The threaded form (§6) hands each clone this same loop over a
+    /// block of the elements.
+    fn gen_parallel(
+        &mut self,
+        result_ty: &Type,
+        name: &str,
+        shared: &[TypedExpr],
+        items: &TypedExpr,
+        element: &Type,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        self.parallel_serial += 1;
+        let tag = self.parallel_serial;
+        let answer_ty = match result_ty {
+            Type::Slice(r) => r.as_ref().clone(),
+            other => other.clone(),
+        };
+        // Shared arguments and the array, each evaluated ONCE, in the order written.
+        let mut call_args = Vec::new();
+        for (k, a) in shared.iter().enumerate() {
+            let v = self.gen_expr(a)?;
+            let hidden = format!("parallel{}.shared{}", tag, k);
+            let slot = self.create_entry_alloca(&hidden, &a.ty)?;
+            self.builder.build_store(slot, v).map_err(err)?;
+            self.vars.insert(hidden.clone(), (slot, a.ty.clone()));
+            call_args.push(TypedExpr { ty: a.ty.clone(), kind: TypedExprKind::Var(hidden) });
+        }
+        let items_v = self.gen_expr(items)?;
+        let items_name = format!("parallel{}.items", tag);
+        let items_slot = self.create_entry_alloca(&items_name, &items.ty)?;
+        self.builder.build_store(items_slot, items_v).map_err(err)?;
+        self.vars.insert(items_name.clone(), (items_slot, items.ty.clone()));
+        let len = self
+            .builder
+            .build_extract_value(items_v.into_struct_value(), 1, "count")
+            .map_err(err)?
+            .into_int_value();
+        let i_name = format!("parallel{}.i", tag);
+        let i_slot = self.create_entry_alloca(&i_name, &Type::Int)?;
+        self.builder.build_store(i_slot, i64t.const_zero()).map_err(err)?;
+        self.vars.insert(i_name.clone(), (i_slot, Type::Int));
+        let results_slot = self.create_entry_alloca(&format!("parallel{}.answers", tag), result_ty)?;
+        let null = self.ctx.ptr_type(AddressSpace::default()).const_null();
+        let empty = self.build_slice_value(result_ty, null, i64t.const_zero(), i64t.const_zero())?;
+        self.builder.build_store(results_slot, empty).map_err(err)?;
+
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("codegen bug: parallel outside a function")?;
+        let head = self.ctx.append_basic_block(function, "parallel.head");
+        let body = self.ctx.append_basic_block(function, "parallel.call");
+        let done = self.ctx.append_basic_block(function, "parallel.done");
+        self.builder.build_unconditional_branch(head).map_err(err)?;
+        self.builder.position_at_end(head);
+        let i = self.builder.build_load(i64t, i_slot, "i").map_err(err)?.into_int_value();
+        let more = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLT, i, len, "more")
+            .map_err(err)?;
+        self.builder.build_conditional_branch(more, body, done).map_err(err)?;
+        self.builder.position_at_end(body);
+        let mut arguments = call_args;
+        arguments.push(TypedExpr {
+            ty: element.clone(),
+            kind: TypedExprKind::SliceIndex {
+                base: Box::new(TypedExpr { ty: items.ty.clone(), kind: TypedExprKind::Var(items_name) }),
+                index: Box::new(TypedExpr { ty: Type::Int, kind: TypedExprKind::Var(i_name) }),
+            },
+        });
+        let call = TypedExpr {
+            ty: answer_ty.clone(),
+            kind: TypedExprKind::Call { name: name.to_string(), arguments },
+        };
+        let answer = self.gen_expr(&call)?;
+        self.build_push(result_ty, &answer_ty, results_slot, answer)?;
+        let i = self.builder.build_load(i64t, i_slot, "i").map_err(err)?.into_int_value();
+        let next = self.builder.build_int_add(i, i64t.const_int(1, false), "next").map_err(err)?;
+        self.builder.build_store(i_slot, next).map_err(err)?;
+        self.builder.build_unconditional_branch(head).map_err(err)?;
+        self.builder.position_at_end(done);
+        self.builder
+            .build_load(self.llvm_type(result_ty), results_slot, "answers")
+            .map_err(err)
     }
 
     /// Whether a copy of this type has anything to do: does it hold an array, at any depth?

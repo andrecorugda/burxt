@@ -2325,6 +2325,42 @@ impl Parser {
             // meaning (and mutability) comes from the receiver clause, not
             // from special-casing here.
             Token::SelfKw => Ok(ExprKind::Var("self".to_string())),
+            // `parallel f(shared..., items)`. The operand is a function NAME and its arguments,
+            // written exactly like a call, so a reader sees the call that runs once per element.
+            Token::Parallel => {
+                let name = match self.bump() {
+                    Token::Ident(s) => s,
+                    other => {
+                        return Err(format!(
+                            "`parallel` is followed by the call to run once per element, like \
+                             `parallel solve(world, islands)`, but found {}",
+                            other.describe()
+                        ))
+                    }
+                };
+                if !self.at(&Token::LParen) {
+                    return Err(format!(
+                        "`parallel` is followed by a call to a function, `parallel f(shared..., \
+                         items)`, but `{}` is followed by {}. A method cannot be run this way: \
+                         wrap it in a `pure function` that takes the receiver as its last \
+                         parameter.",
+                        name,
+                        self.peek().describe()
+                    ));
+                }
+                self.expect(&Token::LParen)?;
+                let mut arguments = Vec::new();
+                if !self.at(&Token::RParen) {
+                    loop {
+                        arguments.push(self.parse_expr()?);
+                        if !self.more_in_list(&Token::RParen) {
+                            break;
+                        }
+                    }
+                }
+                self.expect(&Token::RParen)?;
+                Ok(ExprKind::Parallel { name, arguments })
+            }
             Token::Ident(s) => {
                 if self.at(&Token::LParen) {
                     self.bump();

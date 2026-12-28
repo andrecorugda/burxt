@@ -1,0 +1,2 @@
+let xs: [Int] = [1];
+let ys: [String] = parallel to_string(xs);
