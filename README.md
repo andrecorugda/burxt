@@ -318,35 +318,48 @@ open, with the reasoning beside it.
 
 ## Installing (no Rust needed)
 
-**You do not need Rust to use Burxt.** Rust builds the bootstrap compiler from source; a release is
-one self-contained binary. Releases are built for Linux and macOS, on Intel and on ARM. From a clone
-of this repository (the script works out your platform from `uname`):
+**You do not need Rust to use Burxt.** A release is one self-contained binary with LLVM built in;
+Rust only builds the bootstrap compiler from source. Step-by-step pages, each with the expected output
+and how to uninstall:
+
+| You are on | Steps |
+|---|---|
+| Linux (Ubuntu, Debian, Fedora, Arch; x86-64 or ARM) | [burxt-lang.org/install/linux](https://burxt-lang.org/install/linux.html) |
+| macOS (Apple silicon or Intel) | [burxt-lang.org/install/macos](https://burxt-lang.org/install/macos.html) |
+| Windows 10 or 11 (WSL, Docker Desktop, or the browser) | [burxt-lang.org/install/windows](https://burxt-lang.org/install/windows.html) |
+| Docker, any system | [burxt-lang.org/install/docker](https://burxt-lang.org/install/docker.html) |
+| No install at all | [play.burxt-lang.org](https://play.burxt-lang.org) |
+| VS Code, Neovim, Helix | [burxt-lang.org/install/editor](https://burxt-lang.org/install/editor.html) |
+| Building the compiler itself | [burxt-lang.org/install/source](https://burxt-lang.org/install/source.html) |
+| Something went wrong | [burxt-lang.org/install/troubleshooting](https://burxt-lang.org/install/troubleshooting.html) |
+
+**Linux or macOS in one go** (also inside WSL on Windows). This installs to `~/.local` with no `sudo`;
+you also need a C compiler: `sudo apt install build-essential` or `xcode-select --install`.
 
 ```sh
 V=1.10.0   # the latest release: https://github.com/andrecorugda/burxt/releases
-sh scripts/install.sh \
+curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
+  | PREFIX="$HOME/.local" sh -s -- \
   https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
+export PATH="$HOME/.local/bin:$PATH"
+burxt --version
 ```
 
-**On Windows**, run that inside WSL (Ubuntu): it is the Linux binary, and it works there unchanged. Install
-a C compiler first with `sudo apt install build-essential git`. There is no native `burxt.exe`; the
-other route is the container, `docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx`.
-[The install page](https://burxt-lang.org/install/) has the details.
-
-Or build the artifact yourself:
+**Docker** (Linux or macOS shell; Windows PowerShell uses `"${PWD}:/work"` and no `--user`):
 
 ```sh
-sh scripts/release.sh          # → dist/burxt-<version>-linux-x86_64.tar.gz, and smoke-tests it
-sh scripts/install.sh          # → /usr/local/bin/burxt + /usr/local/lib/burxt/
+docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/burxt run hello.bx
 ```
 
-`PREFIX=~/.local sh scripts/install.sh` installs somewhere else.
+**Windows** has no native `burxt.exe` yet; it is being built. Until then: `wsl --install` in an
+administrator PowerShell, restart, open Ubuntu, and run the Linux commands above.
 
-**What you need: a C compiler**, and on a minimal Linux image five shared libraries
-(`apt-get install libffi8 libtinfo6 zlib1g libzstd1`; a desktop distribution already has them). The
-binary **statically links LLVM**, so there is no Rust, no cargo, no LLVM to install and no version
-to match — `burxt build` hands its object file to the system linker, so `cc` has to exist. `burxt
-check` needs nothing at all.
+A plain-text version of all of this, for AI agents, is at
+[burxt-lang.org/llms.txt](https://burxt-lang.org/llms.txt).
+
+**What Burxt needs on your machine: a C compiler**, for `burxt build` to link with, and on a minimal
+Linux image five shared libraries (`apt-get install libffi8 libtinfo6 zlib1g libzstd1`; a desktop
+distribution already has them). `burxt check` needs nothing at all.
 
 **What the programs you compile need: libc.** A Burxt executable is about **16 KB** with no runtime
 behind it — the allocator, the string operations and the overflow checks are emitted into every

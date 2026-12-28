@@ -1,41 +1,82 @@
 ---
-layout: default
+layout: doc
 title: Install
 section: install
-description: Burxt needs a C compiler and nothing else. Programs it compiles need libc.
+description: How to install Burxt on Linux, macOS, Windows or Docker, step by step. No Rust and no LLVM needed.
 ---
 
-# Install
+# Install Burxt
 
-**Four platforms**, built and tested by the same workflow that publishes them: Linux and macOS, on
-Intel and on ARM. Windows runs through a container — there is no `burxt.exe`, deliberately, and the
-reason is below.
+Burxt is **one self-contained binary**. You do not need Rust, LLVM or anything else from this
+repository's build to use it. The current release is **{{ site.burxt_version }}**.
 
-## One line, on any of the four
-
-Run it from a clone of the repository, which is where the script lives. It works out which tarball
-you need from `uname`, which is exactly how the tarball was named:
-
-```sh
-git clone https://github.com/andrecorugda/burxt && cd burxt
-V={{ site.burxt_version }}
-sh scripts/install.sh \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
-```
-
-Then:
-
-```sh
-burxt run examples/tour.bx
-```
-
-`PREFIX=~/.local sh scripts/install.sh ...` puts it somewhere other than `/usr/local`.
-
-## Or pick your own
+## Pick your system
 
 <div class="tablewrap" markdown="1">
 
-| Your machine | `uname -s`/`-m` | The asset |
+| You are on | Do this | Steps |
+|---|---|---|
+| **Linux** (Ubuntu, Debian, Fedora, Arch, any x86-64 or ARM) | the install script, no `sudo` needed | [Linux](linux.html) |
+| **macOS** (Apple silicon or Intel) | the install script | [macOS](macos.html) |
+| **Windows 10 or 11** | WSL (Ubuntu), then the Linux steps | [Windows](windows.html) |
+| **Any system with Docker** | the `ghcr.io/andrecorugda/burxt` image | [Docker](docker.html) |
+| **Nothing installed at all** | the browser playground | [play.burxt-lang.org](https://play.burxt-lang.org) |
+| **Working on the compiler itself** | build from source (this one needs Rust) | [From source](source.html) |
+
+</div>
+
+Then, optionally, [the VS Code extension](editor.html). If something goes wrong,
+[Troubleshooting](troubleshooting.html) lists every error people hit and its fix.
+
+## The short version
+
+On Linux or macOS, in a terminal:
+
+```sh
+V={{ site.burxt_version }}
+curl -fsSL https://raw.githubusercontent.com/andrecorugda/burxt/main/scripts/install.sh \
+  | PREFIX="$HOME/.local" sh -s -- \
+  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+You also need a C compiler, because `burxt build` and `burxt run` link with it: on Debian or Ubuntu
+`sudo apt install build-essential`, on macOS `xcode-select --install`. Your system's page has the
+details for each.
+
+## Check that it works
+
+```sh
+burxt --version
+printf 'print("hello from Burxt");\n' > hello.bx
+burxt run hello.bx
+```
+
+Expected output:
+
+```
+burxt {{ site.burxt_version }}
+hello from Burxt
+```
+
+## What gets installed
+
+- `$PREFIX/bin/burxt`: the compiler, about 48 MB, nearly all of it LLVM, built in.
+- `$PREFIX/lib/burxt/`: the standard library, which `use "std/…"` reads. It has to stay beside the
+  binary in that layout. Moving only `burxt` somewhere else breaks `use "std/…"`
+  ([why](troubleshooting.html#no-standard-library-found)).
+
+`PREFIX` is `$HOME/.local` in the commands above, so nothing needs administrator rights. Leave
+`PREFIX` out and the script installs to `/usr/local`, which needs `sudo`.
+
+## Downloads
+
+Every release is on [the releases page](https://github.com/andrecorugda/burxt/releases) with a
+`SHA256SUMS` file and the VS Code extension, `burxt.vsix`:
+
+<div class="tablewrap" markdown="1">
+
+| Your machine | `uname -s` / `uname -m` | The file |
 |---|---|---|
 | Linux, Intel or AMD | `Linux` / `x86_64` | `burxt-{{ site.burxt_version }}-linux-x86_64.tar.gz` |
 | Linux, ARM | `Linux` / `aarch64` | `burxt-{{ site.burxt_version }}-linux-aarch64.tar.gz` |
@@ -44,94 +85,8 @@ burxt run examples/tour.bx
 
 </div>
 
-Linux says `aarch64` where macOS says `arm64` for the same processor. The names here follow
-`uname` rather than tidying it, because the command above is `uname` and the two must agree.
-
-Every release also carries **`SHA256SUMS`** and the **VS Code extension** as a `.vsix`. All of it is
-on [the releases page](https://github.com/andrecorugda/burxt/releases).
-
-```sh
-tar xzf burxt-*-*.tar.gz
-cd burxt-*
-cp burxt ~/.local/bin/
-```
-
-## What the tarball needs from your Linux
-
-**glibc 2.39 or newer**, which means **Ubuntu 24.04+, Debian 13+, Fedora 40+, RHEL 10+**.
-
-The Linux binaries are built on Ubuntu 24.04 and link that glibc, so an older distribution answers
-`version GLIBC_2.39 not found` and stops. That is not a helpful message and it is the first thing a
-reader would meet, so it is written here instead.
-
-On an older Linux, use the container below — it is the same binary on a base image that carries the
-right glibc. macOS has no equivalent floor: those binaries link only what the system ships.
-
-## Windows
-
-There is no native build and that is a decision, not a gap: it would mean an MSVC toolchain in the
-matrix and a linker this project does not test. The container is the supported route and it is the
-same binary Linux gets.
-
-```sh
-wslc  run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx   # Windows 11
-docker run --rm -v "$PWD:/work" ghcr.io/andrecorugda/burxt run hello.bx  # anywhere
-```
-
-`wslc` is Windows 11's built-in Linux container runtime — no Docker Desktop and no third-party
-runtime to install.
-
-[Docker](./docker.html) covers building and deploying with containers.
-
-## What it needs from your machine
-
-**A C compiler**, for `burxt build` to link with — `build-essential` on Debian or Ubuntu,
-`xcode-select --install` on macOS. `burxt check` typechecks without linking and needs none of it.
-
-**And on Linux, five shared libraries.** This page said *"That is the whole list"* about the C
-compiler, and it was not:
-
-```
-libffi.so.8   libstdc++.so.6   libtinfo.so.6   libz.so.1   libzstd.so.1
-```
-
-A desktop distribution has all five already. A minimal container or a trimmed server image may not
-— which is exactly how this was found, when the official image moved to a base where `libffi8` was
-no longer pulled in by accident and the binary stopped starting. On Debian or Ubuntu:
-`apt-get install libffi8 libtinfo6 zlib1g libzstd1`.
-
-**macOS needs nothing beyond the system.** Those binaries link only what Apple ships.
-
-`burxt build` produces an object file and hands it to the system linker, so `cc` has to exist.
-
-**No Rust. No LLVM. No version to match.** LLVM is statically linked into the binary, which is why
-it is 48 MB. That is a deliberate trade: one download now, rather than a system dependency that has
-to keep matching forever. A dynamically linked build would be about 2 MB and would greet many people
-with `error while loading shared libraries`, which is the commonest first-run failure for languages
-that go the other way.
-
-## What the programs you write need
-
-**libc.** A compiled Burxt program is a native executable of about **16 KB** with nothing behind it:
-
-```
-linux-vdso.so.1    libc.so.6    ld-linux-x86-64.so.2
-```
-
-The bump allocator, the string operations and the overflow checks are emitted into every module.
-There is no runtime to install, no VM to start, and nothing to keep in step with the compiler.
-
-## The sizes, measured
-
-<div class="tablewrap" markdown="1">
-
-| | |
-|---|---|
-| The tarball | ~18 MB compressed |
-| The binary, stripped | 48 MB — almost all of it LLVM |
-| A compiled program | ~16 KB |
-
-</div>
+Linux says `aarch64` where macOS says `arm64` for the same kind of processor. The file names follow
+`uname` exactly, which is what lets the install command above build the right name for you.
 
 ## Without installing anything
 
@@ -139,30 +94,7 @@ There is no runtime to install, no VM to start, and nothing to keep in step with
 with the compiler checking as you type. It is built with Burxt itself: a
 [star-burxt](https://github.com/andrecorugda/star-burxt) page served by a Burxt program.
 
-## Building from source
+## For AI agents
 
-Only needed to work *on* the compiler. This is the one path that wants a toolchain:
-
-```sh
-git clone https://github.com/andrecorugda/burxt
-cd burxt
-cargo build --release            # needs Rust and LLVM 18
-cargo test                       # 34 invariants, including the byte-identical fixpoint
-```
-
-LLVM **18** exactly — the binding is feature-gated to it, so a newer one will not link.
-`.cargo/config.toml` points at `/usr/lib/llvm-18`, which is where `apt.llvm.org`'s script puts it.
-
-`sh scripts/release.sh` builds the tarball and then unpacks its own output into a scratch directory
-and compiles a program with the *unpacked* binary before reporting success — so a broken artifact
-fails at build time rather than on somebody else's machine.
-
-## Editor support
-
-The tarball ships the compiler; the extension is a separate asset on the same release. It gives
-syntax highlighting and live diagnostics from the compiler itself, not a reimplementation of its
-rules:
-
-```sh
-code --install-extension burxt.vsix
-```
+A plain-text summary of these pages, with every command, is at
+[/llms.txt]({{ site.baseurl }}/llms.txt).

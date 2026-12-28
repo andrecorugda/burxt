@@ -3,35 +3,70 @@
 # Every entry is read out of the page it links to, so a renamed heading moves its own
 # sidebar entry and cannot leave a dead anchor behind. A test regenerates this and diffs.
 
-- title: Start here
+- title: Install
   url: /install/
   items:
-    - name: "Install"
+    - name: "Overview"
       url: /install/
       steps:
-        - name: "One line, on any of the four"
-          id: one-line-on-any-of-the-four
-        - name: "Or pick your own"
-          id: or-pick-your-own
-        - name: "What the tarball needs from your Linux"
-          id: what-the-tarball-needs-from-your-linux
-        - name: "Windows"
-          id: windows
-        - name: "What it needs from your machine"
-          id: what-it-needs-from-your-machine
-        - name: "What the programs you write need"
-          id: what-the-programs-you-write-need
-        - name: "The sizes, measured"
-          id: the-sizes-measured
+        - name: "Pick your system"
+          id: pick-your-system
+        - name: "The short version"
+          id: the-short-version
+        - name: "Check that it works"
+          id: check-that-it-works
+        - name: "What gets installed"
+          id: what-gets-installed
+        - name: "Downloads"
+          id: downloads
         - name: "Without installing anything"
           id: without-installing-anything
-        - name: "Building from source"
-          id: building-from-source
-        - name: "Editor support"
-          id: editor-support
+        - name: "For AI agents"
+          id: for-ai-agents
+    - name: "Linux"
+      url: /install/linux.html
+      steps:
+        - name: "Step 1: Install a C compiler"
+          id: step-1-install-a-c-compiler
+        - name: "Step 2: Install Burxt"
+          id: step-2-install-burxt
+        - name: "Step 3: Put it on your PATH"
+          id: step-3-put-it-on-your-path
+        - name: "Step 4: Check that it works"
+          id: step-4-check-that-it-works
+        - name: "Installing by hand, without the script"
+          id: installing-by-hand-without-the-script
+        - name: "Updating and uninstalling"
+          id: updating-and-uninstalling
+    - name: "macOS"
+      url: /install/macos.html
+      steps:
+        - name: "Step 1: Install the command line tools"
+          id: step-1-install-the-command-line-tools
+        - name: "Step 2: Install Burxt"
+          id: step-2-install-burxt
+        - name: "Step 3: Put it on your PATH"
+          id: step-3-put-it-on-your-path
+        - name: "Step 4: Check that it works"
+          id: step-4-check-that-it-works
+        - name: "If macOS blocks the binary"
+          id: if-macos-blocks-the-binary
+        - name: "Updating and uninstalling"
+          id: updating-and-uninstalling
+    - name: "Windows"
+      url: /install/windows.html
+      steps:
+        - name: "A. WSL (recommended)"
+          id: a-wsl-recommended
+        - name: "B. Docker Desktop"
+          id: b-docker-desktop
+        - name: "C. The browser"
+          id: c-the-browser
     - name: "Docker"
       url: /install/docker.html
       steps:
+        - name: "Before you start"
+          id: before-you-start
         - name: "Try it in one command"
           id: try-it-in-one-command
         - name: "Build a program"
@@ -46,6 +81,52 @@
           id: tags-and-releases
         - name: "Editor support"
           id: editor-support
+    - name: "Editor support"
+      url: /install/editor.html
+      steps:
+        - name: "VS Code"
+          id: vs-code
+        - name: "Neovim and Helix"
+          id: neovim-and-helix
+        - name: "Any other editor"
+          id: any-other-editor
+    - name: "Build from source"
+      url: /install/source.html
+      steps:
+        - name: "Step 1: Install Rust and LLVM 18"
+          id: step-1-install-rust-and-llvm-18
+        - name: "Step 2: Build"
+          id: step-2-build
+        - name: "Step 3: Run the tests"
+          id: step-3-run-the-tests
+        - name: "Making a release tarball"
+          id: making-a-release-tarball
+    - name: "Troubleshooting"
+      url: /install/troubleshooting.html
+      steps:
+        - name: "burxt: command not found"
+          id: burxt-command-not-found
+        - name: "failed to invoke cc"
+          id: failed-to-invoke-cc
+        - name: "error while loading shared libraries"
+          id: error-while-loading-shared-libraries
+        - name: "No standard library found"
+          id: no-standard-library-found
+        - name: "cannot execute binary file: Exec format error"
+          id: cannot-execute-binary-file-exec-format-error
+        - name: "macOS: \"burxt\" cannot be opened"
+          id: macos-burxt-cannot-be-opened
+        - name: "Windows: wsl --install fails with 0x80370102"
+          id: windows-wsl---install-fails-with-0x80370102
+        - name: "Docker: Permission denied in the project folder"
+          id: docker-permission-denied-in-the-project-folder
+        - name: "Docker: Cannot connect to the Docker daemon"
+          id: docker-cannot-connect-to-the-docker-daemon
+        - name: "Still stuck"
+          id: still-stuck
+- title: Start here
+  url: /how-do-i.html
+  items:
     - name: "How do I…?"
       url: /how-do-i.html
       steps:

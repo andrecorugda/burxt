@@ -135,9 +135,20 @@ function reference_pages(mutable names: [String], mutable shown: [String]) -> In
 // Every entry still reads its sub-headings out of the page, so these are as unable to go stale as
 // the generated ones.
 function extra_groups(mutable groups: [Group]) -> Int {
-    push(groups, Group { title: "Start here", url: "/install/", pages: [
-        Page { shown: "Install",          relative: "install/index.md", link: "/install/" },
+    // Install is a menu of its own, one page per system, because a reader (or an agent) arrives
+    // knowing which machine they have and needs that page's steps, not a single page to search.
+    push(groups, Group { title: "Install", url: "/install/", pages: [
+        Page { shown: "Overview",         relative: "install/index.md", link: "/install/" },
+        Page { shown: "Linux",            relative: "install/linux.md", link: "/install/linux.html" },
+        Page { shown: "macOS",            relative: "install/macos.md", link: "/install/macos.html" },
+        Page { shown: "Windows",          relative: "install/windows.md", link: "/install/windows.html" },
         Page { shown: "Docker",           relative: "install/docker.md", link: "/install/docker.html" },
+        Page { shown: "Editor support",   relative: "install/editor.md", link: "/install/editor.html" },
+        Page { shown: "Build from source", relative: "install/source.md", link: "/install/source.html" },
+        Page { shown: "Troubleshooting",  relative: "install/troubleshooting.md",
+               link: "/install/troubleshooting.html" },
+    ] });
+    push(groups, Group { title: "Start here", url: "/how-do-i.html", pages: [
         Page { shown: "How do I…?",       relative: "how-do-i.md",      link: "/how-do-i.html" },
         Page { shown: "What it refuses",  relative: "refused/index.md", link: "/refused/" },
         Page { shown: "Examples",         relative: "examples/index.md", link: "/examples/" },

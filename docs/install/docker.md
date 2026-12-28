@@ -1,8 +1,8 @@
 ---
-layout: default
+layout: doc
 title: Docker
 section: install
-description: Try Burxt, build a program and deploy it with containers.
+description: Run, build and deploy Burxt programs with Docker on Linux, macOS or Windows, using the ghcr.io/andrecorugda/burxt image.
 ---
 
 # Docker
@@ -11,9 +11,32 @@ Two images: **`burxt`**, the compiler with the C toolchain it links with, and **
 a base for running the program you compiled. Their sources are in
 [`docker/`](https://github.com/andrecorugda/burxt/tree/main/docker).
 
+## Before you start
+
+You need Docker installed and running:
+
+<div class="tablewrap" markdown="1">
+
+| System | Install |
+|---|---|
+| Linux | Docker Engine: [docs.docker.com/engine/install](https://docs.docker.com/engine/install/), or `sudo apt install docker.io` on Ubuntu |
+| macOS | [Docker Desktop for Mac](https://docs.docker.com/desktop/setup/install/mac-install/) |
+| Windows | [Docker Desktop for Windows](https://docs.docker.com/desktop/setup/install/windows-install/), or WSL's own `wslc` ([Windows](windows.html#b-docker-desktop)) |
+
+</div>
+
+Check it with `docker version`. Then make a test program:
+
+```sh
+printf 'print("hello from Burxt");\n' > hello.bx
+```
+
+The image is published in two places, with the same contents under the same tags:
+`ghcr.io/andrecorugda/burxt` and `andrecorugda2023/burxt` on Docker Hub.
+
 ## Try it in one command
 
-With a `hello.bx` in the current directory:
+In the folder holding `hello.bx`, on **Linux or macOS**:
 
 ```sh
 docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/burxt run hello.bx
@@ -21,6 +44,29 @@ docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/
 
 `--user` runs the compiler as you: the image's own user cannot read a folder only you can, and
 `run` writes the program it builds into that folder.
+
+On **Windows**, in PowerShell (`--user` is not needed there):
+
+```powershell
+docker run --rm -v "${PWD}:/work" ghcr.io/andrecorugda/burxt run hello.bx
+```
+
+and in Command Prompt:
+
+```bat
+docker run --rm -v "%cd%:/work" ghcr.io/andrecorugda/burxt run hello.bx
+```
+
+Expected output: `hello from Burxt`.
+
+To avoid typing the whole command each time on Linux or macOS, add an alias to `~/.bashrc` or
+`~/.zshrc`:
+
+```sh
+alias burxt='docker run --rm -v "$PWD:/work" --user "$(id -u):$(id -g)" ghcr.io/andrecorugda/burxt'
+```
+
+Then `burxt run hello.bx` works as if it were installed.
 
 ## Build a program
 
@@ -121,6 +167,6 @@ Releases from `docker/` go to two registries under the same tags: GitHub's, as
 
 ## Editor support
 
-The [VS Code extension](./#editor-support) runs a compiler where the editor's files are. A compiler
+The [VS Code extension](editor.html) runs a compiler where the editor's files are. A compiler
 inside a `docker run` is not that: install Burxt locally, or open the project in a dev container
 that has it.
