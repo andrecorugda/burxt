@@ -288,6 +288,27 @@
  },
  {
   "kind": "command",
+  "name": "burxt update",
+  "text": "[X.Y.Z]",
+  "url": "/reference/cli.html",
+  "where": "install the newest release, or exactly X.Y.Z"
+ },
+ {
+  "kind": "command",
+  "name": "burxt update",
+  "text": "<package> [tag]",
+  "url": "/reference/cli.html",
+  "where": "move a dependency to its newest tag, or to tag"
+ },
+ {
+  "kind": "command",
+  "name": "burxt uninstall",
+  "text": "",
+  "url": "/reference/cli.html",
+  "where": "remove this installation"
+ },
+ {
+  "kind": "command",
   "name": "burxt where",
   "text": "<import>",
   "url": "/reference/cli.html",

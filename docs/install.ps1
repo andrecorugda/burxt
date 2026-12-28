@@ -24,6 +24,7 @@
 #   -InstallDir <folder>   somewhere other than %LOCALAPPDATA%\Programs\Burxt
 #   -NoGit                 do not install git, even when it is missing (packages will not work)
 #   -NoPath                change no environment variables (print what to set instead)
+#   -Version <X.Y.Z>       exactly that release instead of the newest (Windows builds start at 1.11.0)
 #   -Package <zip|url>     a Burxt package other than the latest release
 #   -Toolchain <zip|url>   an llvm-mingw zip other than the latest release
 #   -Uninstall             remove Burxt: the folder and its PATH entries
@@ -35,6 +36,7 @@ param(
     [string]$Package = "https://github.com/andrecorugda/burxt/releases/latest/download/burxt-windows-x86_64.zip",
     [string]$Toolchain = "",
     [switch]$Uninstall,
+    [string]$Version = "",
     [switch]$AllUsers
 )
 
@@ -43,6 +45,45 @@ $ProgressPreference = "SilentlyContinue"    # Windows PowerShell 5.1 downloads ~
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 function Step($text) { Write-Host "==> $text" -ForegroundColor Cyan }
+
+# `burxt update` and `burxt uninstall` start this script and then exit; Windows will not delete a
+# running burxt.exe, so a delete waits up to 20 seconds for that process to be gone.
+function Remove-Patiently($path) {
+    for ($try = 0; $try -lt 20; $try++) {
+        try { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop; return }
+        catch { if ($try -eq 19) { throw "Cannot remove $path, which is still in use. Close every window running burxt and try again." }; Start-Sleep -Seconds 1 }
+    }
+}
+
+# PATH is read and written as the registry holds it: unexpanded (`%USERPROFILE%\...` stays that
+# way) and in its own value type, and written only when an entry was actually added or removed.
+# [Environment]::SetEnvironmentVariable would expand every reference and store a plain string.
+function Get-RawPath($scope) {
+    $key = if ($scope -eq "Machine") { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\Session Manager\Environment") }
+           else { [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment") }
+    if (-not $key) { return "" }
+    try { return [string]$key.GetValue("Path", "", [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $key.Close() }
+}
+function Set-RawPath($scope, $value) {
+    $key = if ($scope -eq "Machine") { [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Control\Session Manager\Environment", $true) }
+           else { [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment") }
+    try {
+        $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+        if ($key.GetValueNames() -contains "Path") { $kind = $key.GetValueKind("Path") }
+        $key.SetValue("Path", $value, $kind)
+    } finally { $key.Close() }
+    # Setting and clearing a variable through .NET is what announces the change to Windows, so a
+    # window opened from the Start menu afterwards sees the new PATH.
+    [Environment]::SetEnvironmentVariable("BURXT_PATH_CHANGED", "1", $scope)
+    [Environment]::SetEnvironmentVariable("BURXT_PATH_CHANGED", $null, $scope)
+}
+
+if ($Version -ne "") {
+    if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "-Version takes a release number such as 1.11.0, not '$Version'." }
+    if (-not $PSBoundParameters.ContainsKey("Package")) {
+        $Package = "https://github.com/andrecorugda/burxt/releases/download/v$Version/burxt-windows-x86_64.zip"
+    }
+}
 
 # Where the environment variables go: your account, or the whole machine.
 $scope = "User"
@@ -63,7 +104,12 @@ function Get-Zip($source, $name) {
     if (Test-Path -LiteralPath $source) { return (Resolve-Path -LiteralPath $source).Path }
     $file = Join-Path $env:TEMP $name
     Write-Host "    downloading $source"
-    Invoke-WebRequest -Uri $source -OutFile $file -UseBasicParsing
+    try { Invoke-WebRequest -Uri $source -OutFile $file -UseBasicParsing }
+    catch {
+        $hint = ""
+        if ($Version -ne "") { $hint = " There may be no Windows build of ${Version}: Windows builds start at 1.11.0." }
+        throw "Could not download $source ($($_.Exception.Message)).$hint Nothing was changed."
+    }
     return $file
 }
 
@@ -88,7 +134,7 @@ function Expand-Into($zip, $target) {
     $scratch = Join-Path $env:TEMP ("burxt-unpack-" + [guid]::NewGuid())
     Expand-Archive -LiteralPath $zip -DestinationPath $scratch -Force
     $top = Get-ChildItem -LiteralPath $scratch | Select-Object -First 1
-    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+    if (Test-Path -LiteralPath $target) { Remove-Patiently $target }
     Move-Item -LiteralPath $top.FullName -Destination $target
     Remove-Item -LiteralPath $scratch -Recurse -Force
 }
@@ -98,10 +144,11 @@ if ($Uninstall) {
     # there (installers before 1.11.0 set it). Everything else in your PATH is left as it is.
     $root = [IO.Path]::GetFullPath($InstallDir).TrimEnd("\")
     Step "Removing Burxt from the PATH ($who)"
-    $userPath = [Environment]::GetEnvironmentVariable("Path", $scope)
+    $userPath = Get-RawPath $scope
     if ($userPath) {
-        $kept = $userPath -split ";" | Where-Object { $_ -ne "" -and -not $_.StartsWith($root + "\", [StringComparison]::OrdinalIgnoreCase) }
-        [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), $scope)
+        $all = @($userPath -split ";")
+        $kept = @($all | Where-Object { -not ([Environment]::ExpandEnvironmentVariables($_)).StartsWith($root + "\", [StringComparison]::OrdinalIgnoreCase) })
+        if ($kept.Count -ne $all.Count) { Set-RawPath $scope ($kept -join ";") }
     }
     $libVar = [Environment]::GetEnvironmentVariable("BURXT_LIB", $scope)
     if ($libVar -and $libVar.StartsWith($root + "\", [StringComparison]::OrdinalIgnoreCase)) {
@@ -109,7 +156,7 @@ if ($Uninstall) {
     }
     if (Test-Path -LiteralPath $root) {
         Step "Deleting $root"
-        Remove-Item -LiteralPath $root -Recurse -Force
+        Remove-Patiently $root
     }
     Write-Host "Burxt is uninstalled. Open a new terminal for the PATH change to take effect." -ForegroundColor Green
     return
@@ -168,11 +215,13 @@ if ($NoPath) {
     Write-Host "    PATH  add: $($paths -join ';')"
 } else {
     Step "Adding Burxt to the PATH ($who)"
-    $userPath = [Environment]::GetEnvironmentVariable("Path", $scope)
+    $userPath = Get-RawPath $scope
     $parts = @()
-    if ($userPath) { $parts = $userPath -split ";" | Where-Object { $_ -ne "" } }
-    foreach ($p in $paths) { if ($parts -notcontains $p) { $parts = @($p) + $parts } }
-    [Environment]::SetEnvironmentVariable("Path", ($parts -join ";"), $scope)
+    if ($userPath) { $parts = @($userPath -split ";") }
+    $expanded = @($parts | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_) })
+    $added = $false
+    foreach ($p in $paths) { if ($expanded -notcontains $p) { $parts = @($p) + $parts; $added = $true } }
+    if ($added) { Set-RawPath $scope (($parts | Where-Object { $_ -ne "" }) -join ";") }
 }
 # This window too, so the check below works without opening a new one.
 $env:Path = ($paths -join ";") + ";" + $env:Path

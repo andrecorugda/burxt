@@ -103,6 +103,34 @@ fn compile_main() {
         }
         return;
     }
+    // `burxt update <package> [tag]`: a name after `update` is a package in this project; nothing,
+    // a version or a flag is Burxt itself, below. Stage-1 draws the line in the same place.
+    if arguments.len() >= 3
+        && (arguments[1] == "update" || arguments[1] == "upgrade")
+        && !arguments[2].starts_with('-')
+        && !(arguments[2].starts_with(|c: char| c.is_ascii_digit())
+             && arguments[2].len() >= 5
+             && manifest::tag_version(&arguments[2]).is_some())
+    {
+        if arguments.len() > 4 {
+            eprintln!("usage: burxt update <package> [tag]   (or `burxt update [X.Y.Z]` for Burxt itself)");
+            std::process::exit(2);
+        }
+        if let Err(e) = manifest::update_package(&arguments[2], arguments.get(3).map(|s| s.as_str())) {
+            eprintln!("burxt update: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    // `burxt update [X.Y.Z]` and `burxt uninstall`: the installer, run again for the place this
+    // binary is installed in. Stage-1's `lifecycle_command` is the same, with the Windows branch
+    // this build never needs (it does not ship on Windows); `--dry-run` prints the same command.
+    if arguments.len() >= 2
+        && (arguments[1] == "update" || arguments[1] == "upgrade" || arguments[1] == "uninstall")
+    {
+        let command = if arguments[1] == "uninstall" { "uninstall" } else { "update" };
+        std::process::exit(lifecycle(command, &arguments[2..]));
+    }
     if arguments.len() >= 2 && arguments[1] == "new" {
         if arguments.len() != 3 {
             eprintln!("usage: burxt new <name>");
@@ -251,6 +279,9 @@ fn compile_main() {
         eprintln!("  burxt new     <name>                     a new project, ready to run");
         eprintln!("  burxt add     <star|bmx|git-url> [tag]   add a package and what it needs");
         eprintln!("  burxt fetch                              get the dependencies, write burxt.lock");
+        eprintln!("  burxt update  [X.Y.Z]                    install the newest release, or exactly X.Y.Z");
+        eprintln!("  burxt update  <package> [tag]            move a dependency to its newest tag, or to tag");
+        eprintln!("  burxt uninstall                          remove this installation");
         eprintln!("  burxt where   <import>                   where a package import lands on disk");
         eprintln!("  burxt build   <file.bx> [link args...]   compile to a native executable");
         eprintln!("                <file.bx> --target <triple> ... an object for another machine");
@@ -978,6 +1009,16 @@ fn load_into(
 pub fn strip_imports(text: &str) -> (String, Vec<String>) {
     let mut imports = Vec::new();
     let mut out = String::with_capacity(text.len());
+    // A UTF-8 byte-order mark, which Notepad on Windows 10 writes at the start of a file, becomes
+    // three spaces: as wide as it was, so no offset moves, and invisible to the lexer, which
+    // refused it as `byte 187 starts no token`. Stage-1's `blank_imports` does the same.
+    let text = match text.strip_prefix('\u{feff}') {
+        Some(rest) => {
+            out.push_str("   ");
+            rest
+        }
+        None => text,
+    };
     let mut in_header = true;
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
@@ -1003,6 +1044,58 @@ pub fn strip_imports(text: &str) -> (String, Vec<String>) {
         out.push_str(line);
     }
     (out, imports)
+}
+
+/// One shell word, as stage-1's `shell_word` quotes it.
+fn shell_word(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+fn lifecycle(command: &str, rest: &[String]) -> i32 {
+    let mut dry = false;
+    let mut version = String::new();
+    for arg in rest {
+        if arg == "--dry-run" {
+            dry = true;
+        } else if command == "update" && version.is_empty() && arg.starts_with(|c: char| c.is_ascii_digit())
+            && arg.len() >= 5 && manifest::tag_version(arg).is_some()
+        {
+            version = arg.clone();
+        } else {
+            eprintln!("usage: burxt update [X.Y.Z] [--dry-run]   |   burxt uninstall [--dry-run]");
+            return 2;
+        }
+    }
+    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default();
+    let bin = match exe.rfind('/') { Some(cut) if cut > 0 => exe[..cut].to_string(), _ => String::new() };
+    if !bin.ends_with("/bin") {
+        eprintln!(
+            "burxt {}: this burxt ({}) is not in a `bin` folder the installer made, so there is no \
+             installation to {}. A compiler built from source updates with `git pull` and a rebuild; \
+             to install: curl -fsSL https://burxt-lang.org/install.sh | sh",
+            command, exe, command
+        );
+        return 1;
+    }
+    let prefix = &bin[..bin.len() - 4];
+    let mut args = if prefix == "/usr/local" { " --all-users".to_string() } else { format!(" --prefix {}", shell_word(prefix)) };
+    args.push_str(if command == "uninstall" { " --uninstall" } else { " --no-deps" });
+    if !version.is_empty() { args.push_str(&format!(" --version {}", version)); }
+    let line = match std::env::var("BURXT_INSTALLER") {
+        Ok(from) if !from.is_empty() => {
+            if from.contains("://") { format!("curl -fsSL {} | sh -s --{}", shell_word(&from), args) }
+            else { format!("sh {}{}", shell_word(&from), args) }
+        }
+        _ => format!("curl -fsSL https://burxt-lang.org/install.sh | sh -s --{}", args),
+    };
+    if dry {
+        println!("{}", line);
+        return 0;
+    }
+    match Command::new("sh").arg("-c").arg(&line).status() {
+        Ok(s) if s.success() => 0,
+        _ => 1,
+    }
 }
 
 fn run(

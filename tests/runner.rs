@@ -1372,6 +1372,14 @@ fn both_compilers_manage_packages_the_same_way() {
     git(&lib, &["commit", "-qam", "new"]);
     git(&lib, &["tag", "v0.10.0"]);
     let lib_url = format!("file://{}", lib.display());
+    // The next release of each, for `burxt update`: lib v0.11.0 needs util burxt-1.1.0, which
+    // answers 43, so a program shows which util it was built against.
+    fs::write(util.join("util.bx"), "public function util_answer() -> Int { return 43; }\n").unwrap();
+    git(&util, &["commit", "-qam", "util 1.1"]);
+    git(&util, &["tag", "burxt-1.1.0"]);
+    fs::write(lib.join("burxt.package"), format!("name lib\nversion 0.11.0\ndependency util {} burxt-1.1.0\n", util_url)).unwrap();
+    git(&lib, &["commit", "-qam", "newer"]);
+    git(&lib, &["tag", "v0.11.0"]);
 
     let stage1 = scratch.join("stage1");
     let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
@@ -1398,11 +1406,25 @@ fn both_compilers_manage_packages_the_same_way() {
         log += &run(&app, &["add", &lib_url, "v9.9.9"]);
         assert_eq!(fs::read_to_string(app.join("burxt.package")).unwrap(), before,
                    "{}: a failed `add` must leave burxt.package as it was", side);
-        log += &run(&app, &["add", &lib_url]);
+        log += &run(&app, &["add", &lib_url, "v0.10.0"]);
         log += &run(&app, &["add", &lib_url]);
         fs::write(app.join("use_lib.bx"), "use \"lib/lib.bx\";\nprint(lib_answer());\n").unwrap();
         log += &run(&app, &["run", "use_lib.bx"]);
         log += &run(&app, &["fetch"]);
+        // `burxt update <package>`: to the newest tag, moving util to the tag the new lib needs.
+        let mut with_comment = fs::read_to_string(app.join("burxt.package")).unwrap();
+        with_comment = with_comment.replacen("version", "# kept as written\nversion", 1);
+        fs::write(app.join("burxt.package"), &with_comment).unwrap();
+        log += &run(&app, &["update", "lib"]);
+        log += &run(&app, &["run", "use_lib.bx"]);
+        log += &run(&app, &["update", "lib"]);
+        log += &run(&app, &["update", "lib", "v0.9.1"]);
+        log += &run(&app, &["update", "nothere"]);
+        let pinned = fs::read_to_string(app.join("burxt.package")).unwrap();
+        log += &run(&app, &["update", "lib", "v9.9.9"]);
+        assert_eq!(fs::read_to_string(app.join("burxt.package")).unwrap(), pinned,
+                   "{}: a failed `update` must leave burxt.package as it was", side);
+        assert!(pinned.contains("# kept as written\n"), "{}: update must keep the rest of the file", side);
         for file in ["burxt.package", "burxt.lock", "main.bx", ".gitignore"] {
             log += &format!("--- {}\n{}", file, fs::read_to_string(app.join(file)).unwrap_or_default());
         }
@@ -1421,6 +1443,14 @@ fn both_compilers_manage_packages_the_same_way() {
         "$ burxt run use_lib.bx\n42\n",
         "locked   lib  v0.10.0",
         "hello from app\n",
+        "$ burxt update lib\nupdated  lib  v0.10.0 -> v0.11.0\nfetched  lib  v0.11.0",
+        "updated  util  burxt-1.0.0 -> burxt-1.1.0  (lib needs it)\nfetched  util  burxt-1.1.0",
+        "$ burxt run use_lib.bx\n43\n",
+        "$ burxt update lib\ncurrent  lib  v0.11.0\nlocked   lib  v0.11.0",
+        "$ burxt update lib v0.9.1\nupdated  lib  v0.11.0 -> v0.9.1\n",
+        "`nothere` is not a git dependency in burxt.package",
+        "dependency  lib  file://",
+        "To move it to another version: burxt update lib [tag]",
     ] {
         assert!(zero.contains(wanted), "stage-0 never printed {:?}:\n{}", wanted, zero);
     }
@@ -1549,6 +1579,111 @@ fn both_compilers_refuse_a_missing_file_the_same_way() {
                    args.join(" "));
     }
     let _ = fs::remove_dir_all(&scratch);
+}
+
+/// **`burxt update` and `burxt uninstall` run the installer again, for the prefix the running
+/// binary sits in, and both compilers name the same command.** `--dry-run` prints it rather than
+/// running it, which is what lets this test run offline. The content is asserted as well as the
+/// agreement: two compilers that both printed nothing would agree. A binary outside a `bin`
+/// folder was not installed, and both refuse rather than guess a prefix (a compiler built in a
+/// checkout updates with `git pull`). A pinned version is what keeps a machine on a known release.
+#[test]
+fn both_compilers_update_and_uninstall_through_the_installer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("lifecycle");
+    let prefix = scratch.join("pre fix");
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    let stage1 = prefix.join("bin").join("burxt-one");
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o").arg(&stage1)
+        .current_dir(&scratch)
+        .output().expect("burxt");
+    assert!(build.status.success(), "stage-1 did not compile:\n{}", String::from_utf8_lossy(&build.stderr));
+    let stage0 = prefix.join("bin").join("burxt-zero");
+    fs::copy(env!("CARGO_BIN_EXE_burxt"), &stage0).unwrap();
+    let loose = scratch.join("burxt-loose");
+    fs::copy(&stage1, &loose).unwrap();
+    let say = |exe: &Path, args: &[&str]| -> (String, String, Option<i32>) {
+        let out = Command::new(exe).args(args).current_dir(&scratch)
+            .env("BURXT_LIB", root.join("lib"))
+            .env("BURXT_INSTALLER", "/opt/x/install.sh")
+            .output().expect("compiler");
+        (String::from_utf8_lossy(&out.stdout).into_owned(),
+         String::from_utf8_lossy(&out.stderr).into_owned(),
+         out.status.code())
+    };
+    let p = prefix.display().to_string();
+    for (args, expect) in [
+        (&["update", "--dry-run"][..],
+         format!("sh '/opt/x/install.sh' --prefix '{}' --no-deps\n", p)),
+        (&["update", "1.10.0", "--dry-run"][..],
+         format!("sh '/opt/x/install.sh' --prefix '{}' --no-deps --version 1.10.0\n", p)),
+        (&["upgrade", "--dry-run"][..],
+         format!("sh '/opt/x/install.sh' --prefix '{}' --no-deps\n", p)),
+        (&["uninstall", "--dry-run"][..],
+         format!("sh '/opt/x/install.sh' --prefix '{}' --uninstall\n", p)),
+    ] {
+        let zero = say(&stage0, args);
+        let one = say(&stage1, args);
+        assert_eq!(zero, one, "the two compilers disagree on `burxt {}`", args.join(" "));
+        assert_eq!(zero, (expect, String::new(), Some(0)), "`burxt {}`", args.join(" "));
+    }
+    for args in [&["update", "--bogus"][..], &["uninstall", "1.0.0"][..], &["update", "1.0.0", "2.0.0"][..]] {
+        let zero = say(&stage0, args);
+        let one = say(&stage1, args);
+        assert_eq!(zero, one, "the two compilers disagree on `burxt {}`", args.join(" "));
+        assert_eq!(zero.2, Some(2), "`burxt {}` is a usage error", args.join(" "));
+        assert!(zero.1.contains("usage: burxt update [X.Y.Z]"), "{:?}", zero.1);
+    }
+    // A name after `update` is a package, so outside a project it is refused as one, not as a version.
+    let zero = say(&stage0, &["update", "star"]);
+    assert_eq!(zero, say(&stage1, &["update", "star"]), "the two compilers disagree on `burxt update star`");
+    assert_eq!(zero.2, Some(1));
+    assert!(zero.1.contains("no `burxt.package` here, so there is no package to update"), "{:?}", zero.1);
+    let refused = say(&loose, &["update", "--dry-run"]);
+    assert_eq!(refused.2, Some(1));
+    assert!(refused.1.contains("is not in a `bin` folder the installer made")
+            && refused.1.contains("curl -fsSL https://burxt-lang.org/install.sh | sh"), "{:?}", refused.1);
+}
+
+/// **A byte-order mark at the start of a file is invisible to both compilers.** Notepad on
+/// Windows 10 saves one (EF BB BF), and both lexers refused it as `byte 187 starts no token`, so
+/// the first program a Windows user typed in the default editor would not compile. It becomes
+/// three spaces, as wide as it was, so every reported column is unchanged; a `use` right after
+/// it still imports, and the reverse is asserted: an error on line 2 is still reported there.
+#[test]
+fn a_byte_order_mark_is_invisible_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("bom");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o").arg(&stage1)
+        .current_dir(&scratch)
+        .output().expect("burxt");
+    assert!(build.status.success(), "stage-1 did not compile:\n{}", String::from_utf8_lossy(&build.stderr));
+    fs::write(scratch.join("good.bx"),
+              b"\xef\xbb\xbfuse \"std/math.bx\";\r\nprint(math_max(3, 4));\r\n").unwrap();
+    fs::write(scratch.join("plain.bx"), b"\xef\xbb\xbfprint(\"no imports\");\n").unwrap();
+    fs::write(scratch.join("bad.bx"), b"\xef\xbb\xbfprint(1);\nlet x: Int = ;\n").unwrap();
+    for exe in [Path::new(env!("CARGO_BIN_EXE_burxt")), stage1.as_path()] {
+        let run = |file: &str| {
+            let out = Command::new(exe).arg("run").arg(file).current_dir(&scratch)
+                .env("BURXT_LIB", root.join("lib")).output().expect("compiler");
+            (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+        };
+        let (good, err) = run("good.bx");
+        assert!(good.ends_with("4\n"), "{}: a `use` after a byte-order mark: {:?} {:?}", exe.display(), good, err);
+        let (plain, err) = run("plain.bx");
+        assert!(plain.ends_with("no imports\n"), "{}: {:?} {:?}", exe.display(), plain, err);
+        let checked = Command::new(exe).arg("check").arg("bad.bx").current_dir(&scratch)
+            .env("BURXT_LIB", root.join("lib")).output().expect("compiler");
+        let said = String::from_utf8_lossy(&checked.stdout).into_owned() + &String::from_utf8_lossy(&checked.stderr);
+        assert!(said.contains("bad.bx:2:14") && !said.contains("starts no token"),
+                "{}: the error must stay at line 2, column 14: {:?}", exe.display(), said);
+    }
 }
 
 #[test]

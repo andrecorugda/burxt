@@ -18,6 +18,9 @@ Read out of the usage block in `src/rust-compiler/main.rs`, so this cannot list 
 | `burxt new` | `<name>` | a new project, ready to run |
 | `burxt add` | `<star|bmx|git-url> [tag]` | add a package and what it needs |
 | `burxt fetch` | — | get the dependencies, write burxt.lock |
+| `burxt update` | `[X.Y.Z]` | install the newest release, or exactly X.Y.Z |
+| `burxt update` | `<package> [tag]` | move a dependency to its newest tag, or to tag |
+| `burxt uninstall` | — | remove this installation |
 | `burxt where` | `<import>` | where a package import lands on disk |
 | `burxt build` | `<file.bx> [link args...]` | compile to a native executable |
 | `burxt run` | `<file.bx> [link args] [-- program args]` | compile then run |

@@ -237,7 +237,15 @@ jobs:
           $said = burxt run app.bx
           if ("$said" -ne "star works") { throw "a star program printed '$said'" }
           Set-Location $env:GITHUB_WORKSPACE
-          .\docs\install.ps1 -Uninstall
+          # `burxt update` and `burxt uninstall` write the installer step to a script and open it in a
+          # new window; here the step is taken from --dry-run and run in this one, with this tree's
+          # installer standing in for the site's.
+          $env:BURXT_INSTALLER = "$env:GITHUB_WORKSPACE\docs\install.ps1"
+          $dry = (burxt update 1.11.0 --dry-run) -join "`n"
+          if ($dry -notlike "*-InstallDir '$env:LOCALAPPDATA\Programs\Burxt' -Version 1.11.0*") { throw "burxt update would run: $dry" }
+          (burxt uninstall --dry-run)[0] | Set-Content "$env:TEMP\step.ps1"
+          'x' | powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\step.ps1"
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Burxt") { throw "burxt uninstall left the folder" }
       - name: Install for every user (administrator), and uninstall
         shell: powershell
         run: |
@@ -246,6 +254,9 @@ jobs:
           if (-not (Test-Path "$env:ProgramFiles\Burxt\burxt\bin\burxt.exe")) { throw "not in Program Files" }
           $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
           if ($machine -notlike "*$env:ProgramFiles\Burxt\burxt\bin*") { throw "not on the system PATH" }
+          $env:BURXT_INSTALLER = "$env:GITHUB_WORKSPACE\docs\install.ps1"
+          $dry = (& "$env:ProgramFiles\Burxt\burxt\bin\burxt.exe" uninstall --dry-run) -join "`n"
+          if ($dry -notlike "*-AllUsers -Uninstall*" -or $dry -notlike "*-Verb RunAs*") { throw "burxt uninstall would run: $dry" }
           .\docs\install.ps1 -Uninstall -AllUsers
           if (Test-Path "$env:ProgramFiles\Burxt") { throw "-Uninstall -AllUsers left the folder" }
 
@@ -277,8 +288,15 @@ jobs:
           cd /tmp && "$B" new pkg-check && cd pkg-check && "$B" add star
           printf 'use "star/star.bx";\nprint("star works");\n' > app.bx
           [ "$("$B" run app.bx)" = "star works" ]
-          sh "$GITHUB_WORKSPACE/docs/install.sh" --uninstall
-          [ ! -e "$HOME/.local/bin/burxt" ]
+          # The CLI manages its own installation; this tree's installer stands in for the site's.
+          export BURXT_INSTALLER="$GITHUB_WORKSPACE/docs/install.sh"
+          "$B" uninstall
+          [ ! -e "$B" ] && [ ! -e "$HOME/.local/lib/burxt" ]
+          # Pinning: `burxt update X.Y.Z` installs exactly that release, here the one before.
+          sh "$BURXT_INSTALLER" --tarball /tmp/tarball/burxt-*.tar.gz --no-deps
+          "$B" update 1.10.0
+          "$B" --version | grep -qx "burxt 1.10.0"
+          sh "$BURXT_INSTALLER" --uninstall
 
   image:
     name: Multi-arch OCI image

@@ -89,18 +89,32 @@ Pass them the same way as `-AllUsers` above:
 | `-InstallDir <folder>` | install somewhere else |
 | `-NoGit` | do not install git; packages then need a git of your own |
 | `-NoPath` | change no settings, and print what to add to PATH instead |
+| `-Version <X.Y.Z>` | exactly that release instead of the newest (Windows builds start at 1.11.0) |
 | `-Uninstall` | remove Burxt and its PATH entries (add `-AllUsers` for a machine-wide install) |
 
 </div>
 
-## Uninstall
+## Updating, pinning a version, uninstalling
+
+Burxt manages its own installation:
+
+```powershell
+burxt update            # the newest release
+burxt update 1.11.0     # exactly 1.11.0, to stay on a known version
+burxt uninstall         # remove it
+```
+
+A running `burxt.exe` cannot replace itself, so these continue in a new PowerShell window and
+close when you press Enter. For an install for every user, Windows first asks for administrator
+permission. Add `--dry-run` to see what would run without running it.
+
+Uninstalling removes the Burxt folder and only the PATH entries the installer added; the rest of
+your PATH is left exactly as it was. Your `burxt-start` folder and your projects are left alone.
+Without the `burxt` command:
 
 ```powershell
 & ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -Uninstall
 ```
-
-It removes the Burxt folder and only the PATH entries the installer added. Your `burxt-start`
-folder and your projects are left alone.
 
 ## If the script is blocked
 

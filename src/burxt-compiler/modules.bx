@@ -37,8 +37,14 @@ function end_of_line(text: String, from: Int, width: Int) -> Int {
 // `burxt add star` on Windows checked star out with CRLF line endings. Stage-0 trims each line,
 // which removes `\r`, so it never had the problem; this is the one helper all three header walks
 // (here, the loader, and the LSP) go through.
+//
+// A UTF-8 byte-order mark (EF BB BF) at the start of the file counts as space too, for the same
+// reason: Notepad on Windows 10 writes one, and the header walk must see the `use` after it.
 function first_non_space(text: String, from: Int, stop: Int) -> Int {
     let mutable i: Int = from;
+    if i == 0 && stop >= 3 && byte_at(text, 0) == 239 && byte_at(text, 1) == 187 && byte_at(text, 2) == 191 {
+        i = 3;
+    }
     while i < stop && (byte_at(text, i) == 32 || byte_at(text, i) == 9 || byte_at(text, i) == 13) {
         i += 1;
     }
@@ -129,6 +135,12 @@ function blank_imports(text: String) -> String {
     let mutable copied: Int = 0;
     let mutable at: Int = 0;
     let mutable in_header: Bool = true;
+    // A leading byte-order mark goes out as three spaces, as wide as it was, so the lexer never
+    // sees it (it refused it as `byte 187 starts no token`). Stage-0's `strip_imports` matches.
+    if width >= 3 && byte_at(text, 0) == 239 && byte_at(text, 1) == 187 && byte_at(text, 2) == 191 {
+        out = "   ";
+        copied = 3;
+    }
     while at < width && in_header {
         let stop: Int = end_of_line(text, at, width);
         let begin: Int = first_non_space(text, at, stop);
@@ -136,8 +148,12 @@ function blank_imports(text: String) -> String {
             at = stop + 1;                           // blank or comment: kept verbatim
         } else {
             if len(import_on_line(text, at, stop)) > 0 {
-                out += substring(text, copied, at - copied);
-                out += spaces(stop - at);            // exactly as wide, so no offset moves
+                if at >= copied {
+                    out += substring(text, copied, at - copied);
+                    out += spaces(stop - at);        // exactly as wide, so no offset moves
+                } else {
+                    out += spaces(stop - copied);    // line 1, after a byte-order mark already out
+                }
                 copied = stop;
                 at = stop + 1;
             } else {

@@ -91,9 +91,20 @@ To check the download first, compare it with the release's `SHA256SUMS`:
 sha256sum -c SHA256SUMS --ignore-missing
 ```
 
-## Updating and uninstalling
+## Updating, pinning a version, uninstalling
 
-To **update**, run the install command again. To **uninstall**:
+Burxt manages its own installation:
+
+```sh
+burxt update            # the newest release
+burxt update 1.11.0     # exactly 1.11.0, to stay on a known version
+burxt uninstall         # remove it
+```
+
+Each runs the install script again for the folder Burxt is in, with the same options; add
+`--dry-run` to see the command without running it. Burxt 1.10.0 and older do not have these
+commands: run the install command again, with `-s -- --version X.Y.Z` to pick a version.
+To uninstall without the `burxt` command:
 
 ```sh
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --uninstall

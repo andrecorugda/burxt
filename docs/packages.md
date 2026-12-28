@@ -18,7 +18,14 @@ cd my-app
 burxt add star
 ```
 
-A build never touches the network. `burxt add` and `burxt fetch` are the only commands that do, and only when you run them. Writing the `dependency` line by hand and running `burxt fetch` does the same thing.
+To move a package to its newest version, or to a version you name, use `burxt update` with its name. What the new version needs moves with it, as `burxt add` adds it; the rest of your `burxt.package` is left as you wrote it:
+
+```sh
+burxt update star           # the newest star, and the BMX it needs
+burxt update star v0.4.0    # exactly v0.4.0
+```
+
+A build never touches the network. `burxt add`, `burxt update` and `burxt fetch` are the only commands that do, and only when you run them. Writing the `dependency` line by hand and running `burxt fetch` does the same thing.
 
 ## bmx
 

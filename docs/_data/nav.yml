@@ -38,8 +38,8 @@
           id: options
         - name: "Installing by hand, without the script"
           id: installing-by-hand-without-the-script
-        - name: "Updating and uninstalling"
-          id: updating-and-uninstalling
+        - name: "Updating, pinning a version, uninstalling"
+          id: updating-pinning-a-version-uninstalling
     - name: "macOS"
       url: /install/macos.html
       steps:
@@ -49,8 +49,8 @@
           id: your-first-project-with-a-package
         - name: "If macOS blocks the binary"
           id: if-macos-blocks-the-binary
-        - name: "Updating and uninstalling"
-          id: updating-and-uninstalling
+        - name: "Updating, pinning a version, uninstalling"
+          id: updating-pinning-a-version-uninstalling
     - name: "Windows"
       url: /install/windows.html
       steps:
@@ -64,8 +64,8 @@
           id: for-every-user-on-the-pc
         - name: "Options"
           id: options
-        - name: "Uninstall"
-          id: uninstall
+        - name: "Updating, pinning a version, uninstalling"
+          id: updating-pinning-a-version-uninstalling
         - name: "If the script is blocked"
           id: if-the-script-is-blocked
         - name: "Other ways"

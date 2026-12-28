@@ -89,9 +89,14 @@ its own package manager.
   and Windows, each bringing the C toolchain and git, each with an every-user option.
 - **`burxt new` and `burxt add`**: `burxt add star` writes the dependency, fetches it, and adds BMX,
   which star needs, at the version star was tested with.
+- **`burxt update`, `burxt update X.Y.Z` and `burxt uninstall`**: the CLI manages its own
+  installation, and pinning a version keeps a machine on a known release. `burxt update star`
+  moves a package to its newest version (or `burxt update star v0.4.0` to one you name), and
+  what it needs moves with it.
 - **Fixed in the Burxt-written compiler**: a `use` line after a blank line in a file with Windows
   line endings, a missing source file (now named, as the Rust compiler names it), and finding its
-  own library when run by name from PATH.
+  own library when run by name from PATH. In both compilers: a file that starts with a byte-order
+  mark, which Notepad on Windows 10 writes, compiles.
 
 1.10.0 added `[u8]`, an array that stores each value in one byte, and moves Black
 Hole onto it.
@@ -366,10 +371,13 @@ packages. Then, in a new terminal:
 burxt new my-app && cd my-app
 burxt run main.bx
 burxt add star          # a package, and BMX, which it needs
+burxt update star       # later: its newest version, and what that needs
 ```
 
 **Burxt is its own package manager**: `burxt add` writes the dependency into `burxt.package`, fetches
-it, and adds what that package needs; `burxt.lock` pins every commit. A particular release:
+it, and adds what that package needs; `burxt.lock` pins every commit. It manages itself the same way:
+`burxt update` for the newest release, `burxt update X.Y.Z` to pin one, `burxt uninstall` to remove
+it. A particular release from the start:
 
 ```sh
 V=1.11.0

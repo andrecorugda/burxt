@@ -547,9 +547,8 @@ pub fn add(asked: &str, tag: Option<&str>) -> Result<(), String> {
     Manifest::parse(&original, Path::new(""), MANIFEST_NAME)?;
     if declared_names(&original).contains(&name) {
         return Err(format!(
-            "`{}` is already a dependency in burxt.package. To move it to another version, change its \
-             tag there and run `burxt fetch`.",
-            name
+            "`{}` is already a dependency in burxt.package. To move it to another version: burxt update {} [tag]",
+            name, name
         ));
     }
     let tag = match tag {
@@ -676,4 +675,106 @@ mod tests {
              which is exactly why a scan of that directory cannot answer this question"
         );
     }
+}
+
+/// One dependency line rewritten to `tag`, everything else in the file kept byte for byte.
+/// Stage-1's `with_dependency_tag` is the same.
+fn with_dependency_tag(text: &str, name: &str, tag: &str) -> String {
+    let mut out = String::new();
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (i, line) in lines.iter().enumerate() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() >= 4 && words[0] == "dependency" && words[1] == name {
+            out.push_str(&format!("dependency  {}  {}  {}", name, words[2], tag));
+            if line.ends_with('\r') { out.push('\r'); }
+        } else {
+            out.push_str(line);
+        }
+        if i + 1 < lines.len() { out.push('\n'); }
+    }
+    out
+}
+
+fn declared_dependency(text: &str, name: &str) -> Option<(String, String, String)> {
+    git_dependencies(text).into_iter().find(|(n, _, _)| n == name)
+}
+
+/// `burxt update <package> [tag]`: see stage-1's `update_package_command`, which this matches
+/// line for line in what it prints.
+pub fn update_package(name: &str, tag: Option<&str>) -> Result<(), String> {
+    let path = Path::new(MANIFEST_NAME);
+    if !path.is_file() {
+        return Err("no `burxt.package` here, so there is no package to update. Run it in a project; \
+                    `burxt update` with no name updates Burxt itself.".to_string());
+    }
+    let original = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", MANIFEST_NAME, e))?;
+    Manifest::parse(&original, Path::new(""), MANIFEST_NAME)?;
+    let Some((_, url, old)) = declared_dependency(&original, name) else {
+        return Err(format!(
+            "`{}` is not a git dependency in burxt.package. Add it with `burxt add {}`.", name, name
+        ));
+    };
+    let tag = match tag {
+        Some(t) => t.to_string(),
+        None => newest_tag(&url).ok_or_else(|| format!(
+            "found no version tag at {} (a tag ending in X.Y.Z). Name the tag to use: burxt update {} <tag>",
+            url, name
+        ))?,
+    };
+    if tag == old { println!("current  {}  {}", name, tag); } else { println!("updated  {}  {} -> {}", name, old, tag); }
+    let write = |text: &str| std::fs::write(path, text).map_err(|e| format!("cannot write {}: {}", MANIFEST_NAME, e));
+    let mut manifest = with_dependency_tag(&original, name, &tag);
+    write(&manifest)?;
+    let mut moved: Vec<String> = vec![name.to_string()];
+    let mut reported: Vec<String> = Vec::new();
+    for _ in 0..16 {
+        let parsed = match Manifest::parse(&manifest, Path::new(""), MANIFEST_NAME) {
+            Ok(m) => m,
+            Err(e) => { write(&original)?; return Err(e); }
+        };
+        let report = match fetch(&parsed) {
+            Ok(r) => r,
+            Err(e) => { write(&original)?; return Err(format!("{}\nburxt.package is as it was.", e)); }
+        };
+        for line in report.lines() {
+            let about = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            if moved.contains(&about) && !reported.contains(&about) {
+                println!("{}", line);
+                reported.push(about);
+            }
+        }
+        let mut changed = false;
+        let count = moved.len();
+        for m in 0..count {
+            let mover = moved[m].clone();
+            let Some((_, mine_url, mine_tag)) = declared_dependency(&manifest, &mover) else { continue };
+            let theirs = Path::new(".burxt/packages").join(cache_key(&mine_url, &mine_tag)).join(MANIFEST_NAME);
+            let Ok(text) = std::fs::read_to_string(&theirs) else { continue };
+            for (need, need_url, need_tag) in git_dependencies(&text) {
+                match declared_dependency(&manifest, &need) {
+                    None => {
+                        if !manifest.is_empty() && !manifest.ends_with('\n') { manifest.push('\n'); }
+                        manifest.push_str(&format!("dependency  {}  {}  {}\n", need, need_url, need_tag));
+                        println!("added    {}  {}  ({} needs it)", need, need_tag, mover);
+                        moved.push(need);
+                        changed = true;
+                    }
+                    Some((_, _, held)) if held != need_tag => {
+                        manifest = with_dependency_tag(&manifest, &need, &need_tag);
+                        println!("updated  {}  {} -> {}  ({} needs it)", need, held, need_tag, mover);
+                        if !moved.contains(&need) { moved.push(need); }
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            println!("wrote {}", LOCK_NAME);
+            return Ok(());
+        }
+        write(&manifest)?;
+    }
+    write(&original)?;
+    Err("the dependencies did not settle after 16 rounds; burxt.package is as it was.".to_string())
 }

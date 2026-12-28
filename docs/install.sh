@@ -179,8 +179,12 @@ tar xzf "$WORK/$NAME.tar.gz" -C "$WORK"
 say "Installing into $PREFIX"
 as_owner mkdir -p "$PREFIX/bin" "$PREFIX/lib/burxt"
 as_owner rm -f "$PREFIX/lib/burxt/"*.bx
-as_owner cp "$WORK/$NAME/burxt" "$PREFIX/bin/burxt"
-as_owner chmod 755 "$PREFIX/bin/burxt"
+# Copied beside it, then renamed over it: `burxt update` runs this script FROM the binary being
+# replaced, and Linux refuses to write into a running executable ("Text file busy"), while a
+# rename is allowed and leaves the running process its old copy until it exits.
+as_owner cp "$WORK/$NAME/burxt" "$PREFIX/bin/burxt.new"
+as_owner chmod 755 "$PREFIX/bin/burxt.new"
+as_owner mv -f "$PREFIX/bin/burxt.new" "$PREFIX/bin/burxt"
 as_owner cp "$WORK/$NAME/lib/"*.bx "$PREFIX/lib/burxt/"
 
 # ---- 3b. shared libraries a minimal Linux lacks ---------------------------------------------------

@@ -51,7 +51,16 @@ Use $HOME rather than ~ in arguments: Windows PowerShell does not expand ~ for p
 
     & ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1))) -AllUsers
 
-Other options the same way: -InstallDir <folder>, -NoGit, -NoPath, -Uninstall. WSL and Docker Desktop also work; see the Windows page.
+Other options the same way: -InstallDir <folder>, -Version X.Y.Z, -NoGit, -NoPath, -Uninstall. WSL and Docker Desktop also work; see the Windows page.
+
+### Updating, pinning, uninstalling (every system, Burxt 1.11.0 and later)
+
+    burxt update            # the newest release
+    burxt update 1.11.0     # exactly that release, to stay on a known version
+    burxt uninstall         # remove it
+    burxt update --dry-run  # print the installer command instead of running it
+
+Each runs the installer again for the folder burxt is installed in. On Windows it continues in a new PowerShell window (a running burxt.exe cannot replace itself), elevated for an all-users install.
 
 ### Packages (every system)
 
@@ -61,9 +70,11 @@ Burxt is its own package manager; there is no separate tool:
     cd my-app
     burxt add star              # adds star AND bmx (star needs it), fetches both, writes burxt.lock
     burxt add https://github.com/owner/repo v1.2.0    # any git repository, at a tag
+    burxt update star           # star to its newest tag; what it needs (bmx) moves with it
+    burxt update star v0.4.0    # star pinned to exactly that tag
     burxt fetch                 # after cloning a project: get what burxt.lock pins
 
-`burxt add` without a tag picks the newest X.Y.Z tag. Then `use "star/star.bx";` in a program. A build never touches the network; only add and fetch do.
+`burxt add` and `burxt update <package>` without a tag pick the newest X.Y.Z tag. `burxt update` with no package name updates Burxt itself. Then `use "star/star.bx";` in a program. A build never touches the network; only add, update and fetch do.
 
 ### Docker (Linux or macOS shell)
 

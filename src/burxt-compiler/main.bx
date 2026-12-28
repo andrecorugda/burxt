@@ -212,7 +212,13 @@ pure function last_slash(path: String) -> Int {
 function own_path() -> String touches input, files {
     if argument_count() == 0 { return ""; }
     let exe: String = argument(0);
-    if last_slash(exe) >= 0 { return exe; }
+    if last_slash(exe) >= 0 {
+        // Run by a relative path (`./burxt`, `.local/bin/burxt`): made absolute from the shell's
+        // PWD, as stage-0's current_exe() is, so `burxt update` names a real prefix.
+        let here: String = env_or_empty("PWD");
+        if !on_windows() && byte_at(exe, 0) != 47 && len(here) > 0 { return here + "/" + exe; }
+        return exe;
+    }
     let windows: Bool = on_windows();
     let mutable name: String = exe;
     let mutable separator: Int = 58;
@@ -698,6 +704,10 @@ function usage() -> Int {
     print_error("  burxt new     <name>                     a new project, ready to run");
     print_error("  burxt add     <star|bmx|git-url> [tag]   add a package and what it needs");
     print_error("  burxt fetch                              get the dependencies, write burxt.lock");
+    print_error("");
+    print_error("  burxt update  [X.Y.Z]                    install the newest release, or exactly X.Y.Z");
+    print_error("  burxt update  <package> [tag]            move a dependency to its newest tag, or to tag");
+    print_error("  burxt uninstall                          remove this installation");
     print_error("  burxt <file.bx> [out.ll]                 the phase report, and IR if asked");
     print_error("");
     print_error("  burxt check   -                          ... reading the program from stdin");
@@ -1096,7 +1106,7 @@ function add_command() -> Int touches files, commands, input {
     let checked: Package = manifest_parse(original, "", "burxt.package");
     if names_contain(declared_names(original), name) {
         print_error("burxt add: `" + name + "` is already a dependency in burxt.package. To move it to "
-                + "another version, change its tag there and run `burxt fetch`.");
+                + "another version: burxt update " + name + " [tag]");
         return 1;
     }
     let mutable tag: String = "";
@@ -1171,6 +1181,148 @@ function add_command() -> Int touches files, commands, input {
     return 1;
 }
 
+// `burxt update <package> [tag]`: one dependency moved to its newest version tag, or to the tag
+// given, and then what THAT package needs moved with it: a dependency it declares at another tag
+// is moved to its tag, one missing is added, as `burxt add` adds it. Only the moved packages'
+// needs are followed, so an unrelated dependency is never touched. Resolution is flat, so the
+// project's own `burxt.package` is the one record of every version, and it is rewritten line by
+// line: comments, order and spacing elsewhere are kept. A failed fetch puts it back as it was.
+function with_dependency_tag(text: String, name: String, tag: String) -> String {
+    let mutable out: String = "";
+    let mutable start: Int = 0;
+    let mutable i: Int = 0;
+    while i <= len(text) {
+        if i == len(text) || byte_at(text, i) == 10 {
+            let line: String = substring(text, start, i - start);
+            let words: [String] = manifest_words(line);
+            if len(words) >= 4 && words[0] == "dependency" && words[1] == name {
+                out = out + "dependency  " + name + "  " + words[2] + "  " + tag;
+                if len(line) > 0 && byte_at(line, len(line) - 1) == 13 { out = out + "\r"; }
+            } else {
+                out = out + line;
+            }
+            if i < len(text) { out = out + "\n"; }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// The "name url tag" of one declared git dependency, or "" if it is not declared.
+function declared_dependency(text: String, name: String) -> String {
+    let deps: [String] = git_dependencies(text);
+    let mutable d: Int = 0;
+    while d < len(deps) {
+        let parts: [String] = manifest_words(deps[d]);
+        if parts[0] == name { return deps[d]; }
+        d += 1;
+    }
+    return "";
+}
+
+function update_package_command() -> Int touches files, commands, input {
+    if argument_count() > 4 {
+        print_error("usage: burxt update <package> [tag]   (or `burxt update [X.Y.Z]` for Burxt itself)");
+        return 2;
+    }
+    if !manifest_readable("burxt.package") {
+        print_error("burxt update: no `burxt.package` here, so there is no package to update. Run it in a "
+                + "project; `burxt update` with no name updates Burxt itself.");
+        return 1;
+    }
+    let name: String = argument(2);
+    let original: String = read_file("burxt.package");
+    let checked: Package = manifest_parse(original, "", "burxt.package");
+    let found: String = declared_dependency(original, name);
+    if len(found) == 0 {
+        print_error("burxt update: `" + name + "` is not a git dependency in burxt.package. Add it with "
+                + "`burxt add " + name + "`.");
+        return 1;
+    }
+    let parts: [String] = manifest_words(found);
+    let mutable tag: String = "";
+    if argument_count() == 4 {
+        tag = argument(3);
+    } else {
+        tag = newest_tag(parts[1]);
+        if len(tag) == 0 {
+            print_error("burxt update: found no version tag at " + parts[1] + " (a tag ending in X.Y.Z). "
+                    + "Name the tag to use: burxt update " + name + " <tag>");
+            return 1;
+        }
+    }
+    if tag == parts[2] {
+        print("current  " + name + "  " + tag);
+    } else {
+        print("updated  " + name + "  " + parts[2] + " -> " + tag);
+    }
+    let mutable manifest: String = with_dependency_tag(original, name, tag);
+    let wrote: Int = write_file("burxt.package", manifest);
+    let mutable moved: [String] = [name];
+    let mutable reported: [String] = [];
+    let mutable round: Int = 0;
+    while round < 16 {
+        let report: String = fetch_into("");
+        if len(report) > 7 && substring(report, 0, 7) == "error: " {
+            let restored: Int = write_file("burxt.package", original);
+            print_error("burxt update: " + substring(report, 7, len(report) - 7));
+            print_error("burxt.package is as it was.");
+            return 1;
+        }
+        let lines: [String] = text_lines(report);
+        let mutable l: Int = 0;
+        while l < len(lines) {
+            let about: String = report_name(lines[l]);
+            if names_contain(moved, about) && !names_contain(reported, about) {
+                print(lines[l]);
+                let noted: Int = push(reported, about);
+            }
+            l += 1;
+        }
+        let mutable changed: Bool = false;
+        let mutable m: Int = 0;
+        let count: Int = len(moved);
+        while m < count {
+            let mine: [String] = manifest_words(declared_dependency(manifest, moved[m]));
+            let theirs: String = ".burxt/packages/" + manifest_cache_key(mine[1], mine[2]) + "/burxt.package";
+            if manifest_readable(theirs) {
+                let needs: [String] = git_dependencies(read_file(theirs));
+                let mutable n: Int = 0;
+                while n < len(needs) {
+                    let need: [String] = manifest_words(needs[n]);
+                    let have: String = declared_dependency(manifest, need[0]);
+                    if len(have) == 0 {
+                        manifest = with_final_newline(manifest) + "dependency  " + need[0] + "  " + need[1] + "  " + need[2] + "\n";
+                        print("added    " + need[0] + "  " + need[2] + "  (" + moved[m] + " needs it)");
+                        let grew: Int = push(moved, need[0]);
+                        changed = true;
+                    } else {
+                        let held: [String] = manifest_words(have);
+                        if held[2] != need[2] {
+                            manifest = with_dependency_tag(manifest, need[0], need[2]);
+                            print("updated  " + need[0] + "  " + held[2] + " -> " + need[2] + "  (" + moved[m] + " needs it)");
+                            if !names_contain(moved, need[0]) { let also: Int = push(moved, need[0]); }
+                            changed = true;
+                        }
+                    }
+                    n += 1;
+                }
+            }
+            m += 1;
+        }
+        if !changed {
+            print("wrote burxt.lock");
+            return 0;
+        }
+        let rewrote: Int = write_file("burxt.package", manifest);
+        round += 1;
+    }
+    print_error("burxt update: the dependencies did not settle after 16 rounds; burxt.package is as it was.");
+    let undone: Int = write_file("burxt.package", original);
+    return 1;
+}
+
 pure function contains_text(haystack: String, needle: String) -> Bool {
     let mutable i: Int = 0;
     while i + len(needle) <= len(haystack) {
@@ -1218,6 +1370,132 @@ function new_command() -> Int touches files, commands, input {
     return 0;
 }
 
+// ---- `burxt update [X.Y.Z]` and `burxt uninstall` -----------------------------------------------
+//
+// **The CLI manages its own installation, by running the installer again for the place it is
+// installed in.** One source of truth for where files go: `docs/install.sh` on Linux and macOS,
+// `docs/install.ps1` on Windows, the same scripts a first install uses. `update` with a version
+// installs exactly that release, which is how a machine stays on a known version for stability.
+// `--dry-run` prints the command instead of running it. BURXT_INSTALLER names another copy of
+// the script (a path or a URL), for a mirror or for testing an unreleased installer.
+//
+// On Windows a running `burxt.exe` cannot be replaced, so the installer runs in a NEW window and
+// this process exits; the installer waits for it to go before deleting anything.
+
+pure function ascii_lower(text: String) -> String {
+    let mutable out: String = "";
+    let mutable i: Int = 0;
+    while i < len(text) {
+        let b: Int = byte_at(text, i);
+        if b >= 65 && b <= 90 { out = out + byte_as_string(b + 32); } else { out = out + substring(text, i, 1); }
+        i += 1;
+    }
+    return out;
+}
+
+pure function is_version(text: String) -> Bool {
+    let parts: [Int] = tag_version(text);
+    return len(parts) == 3 && len(text) >= 5 && byte_at(text, 0) >= 48 && byte_at(text, 0) <= 57;
+}
+
+function lifecycle_command(command: String) -> Int touches files, commands, input {
+    let mutable dry: Bool = false;
+    let mutable version: String = "";
+    let mutable a: Int = 2;
+    while a < argument_count() {
+        if argument(a) == "--dry-run" {
+            dry = true;
+        } else {
+            if command == "update" && len(version) == 0 && is_version(argument(a)) {
+                version = argument(a);
+            } else {
+                print_error("usage: burxt update [X.Y.Z] [--dry-run]   |   burxt uninstall [--dry-run]");
+                return 2;
+            }
+        }
+        a += 1;
+    }
+    let exe: String = own_path();
+    let from: String = env_or_empty("BURXT_INSTALLER");
+    let mutable line: String = "";
+    if on_windows() {
+        // <InstallDir>\burxt\bin\burxt.exe, with / and \ both possible from the PATH lookup.
+        let mutable path: String = "";
+        let mutable i: Int = 0;
+        while i < len(exe) {
+            if byte_at(exe, i) == 47 { path = path + "\\"; } else { path = path + substring(exe, i, 1); }
+            i += 1;
+        }
+        let suffix: String = "\\burxt\\bin\\burxt.exe";
+        let lowered: String = ascii_lower(path);
+        if len(path) <= len(suffix) || substring(lowered, len(path) - len(suffix), len(suffix)) != suffix {
+            print_error("burxt " + command + ": this burxt.exe (" + path + ") was not put there by the installer, "
+                    + "so there is no installation to " + command + ". Install with: irm https://burxt-lang.org/install.ps1 | iex");
+            return 1;
+        }
+        let dir: String = substring(path, 0, len(path) - len(suffix));
+        let mutable script: String = "& ([scriptblock]::Create((irm https://burxt-lang.org/install.ps1)))";
+        if len(from) > 0 {
+            if contains_text(from, "://") { script = "& ([scriptblock]::Create((irm '" + from + "')))"; }
+            else { script = "& '" + from + "'"; }
+        }
+        let mutable args: String = " -InstallDir '" + dir + "'";
+        let program_files: String = ascii_lower(env_or_empty("ProgramFiles"));
+        if len(program_files) > 0 && len(lowered) > len(program_files)
+                && substring(lowered, 0, len(program_files)) == program_files {
+            args = args + " -AllUsers";
+        }
+        let every_user: Bool = contains_text(args, "-AllUsers");
+        if command == "uninstall" { args = args + " -Uninstall"; }
+        if len(version) > 0 { args = args + " -Version " + version; }
+        // The step goes in a script file, so no command line has to quote it twice; an install
+        // for every user starts it elevated, which is the Windows permission prompt.
+        let body: String = "try \{ " + script + args + " \} catch \{ Write-Host $_ -ForegroundColor Red \}\r\n"
+                + "Read-Host 'Press Enter to close'\r\n";
+        let step: String = env_or_empty("TEMP") + "\\burxt-" + command + ".ps1";
+        let mutable launch: String = "start \"Burxt\" powershell -NoProfile -ExecutionPolicy Bypass -File \"" + step + "\"";
+        if every_user {
+            launch = "powershell -NoProfile -Command \"Start-Process powershell -Verb RunAs -ArgumentList "
+                    + "'-NoProfile','-ExecutionPolicy','Bypass','-File','" + step + "'\"";
+        }
+        if dry { print(body); print(launch); return 0; }
+        if write_file(step, body) != len(body) {
+            print_error("burxt " + command + ": cannot write " + step + ".");
+            return 1;
+        }
+        if every_user {
+            print("burxt " + command + ": continuing in a new window as administrator (Windows will ask), because Burxt is installed for every user.");
+        } else {
+            print("burxt " + command + ": continuing in a new window, because a running burxt.exe cannot replace itself.");
+        }
+        let started: Int = system(launch);
+        return 0;
+    }
+    // <prefix>/bin/burxt
+    let cut: Int = last_slash(exe);
+    let mutable bin: String = "";
+    if cut > 0 { bin = substring(exe, 0, cut); }
+    if len(bin) < 4 || substring(bin, len(bin) - 4, 4) != "/bin" {
+        print_error("burxt " + command + ": this burxt (" + exe + ") is not in a `bin` folder the installer made, "
+                + "so there is no installation to " + command + ". A compiler built from source updates with "
+                + "`git pull` and a rebuild; to install: curl -fsSL https://burxt-lang.org/install.sh | sh");
+        return 1;
+    }
+    let prefix: String = substring(bin, 0, len(bin) - 4);
+    let mutable args: String = " --prefix " + shell_word(prefix);
+    if prefix == "/usr/local" { args = " --all-users"; }
+    if command == "uninstall" { args = args + " --uninstall"; } else { args = args + " --no-deps"; }
+    if len(version) > 0 { args = args + " --version " + version; }
+    line = "curl -fsSL https://burxt-lang.org/install.sh | sh -s --" + args;
+    if len(from) > 0 {
+        if contains_text(from, "://") { line = "curl -fsSL " + shell_word(from) + " | sh -s --" + args; }
+        else { line = "sh " + shell_word(from) + args; }
+    }
+    if dry { print(line); return 0; }
+    if system(line) != 0 { return 1; }
+    return 0;
+}
+
 // ---- the command line ------------------------------------------------------------------
 
 let mutable command: String = "";
@@ -1244,6 +1522,16 @@ if command == "add" {
 }
 if command == "new" {
     exit(new_command());
+}
+if command == "update" || command == "upgrade" {
+    // A name after `update` is a package in this project; nothing, a version or a flag is Burxt.
+    if argument_count() >= 3 && !is_version(argument(2)) && byte_at(argument(2), 0) != 45 {
+        exit(update_package_command());
+    }
+    exit(lifecycle_command("update"));
+}
+if command == "uninstall" {
+    exit(lifecycle_command("uninstall"));
 }
 
 if command == "lsp" {
