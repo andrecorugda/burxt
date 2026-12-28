@@ -9163,6 +9163,22 @@ impl<'ctx> CodeGen<'ctx> {
         // object is linked by someone else's toolchain, possibly into a host that calls in.
         let whole_program = triple.is_none();
 
+        // **Ext-TSP block placement**, LLVM's profile-free layout that minimises taken jumps. It is
+        // a process-wide LLVM option, so it is set once; giving it twice is an error. Measured
+        // 2026-12-29 against Blood 0.0.25: collatz 9% faster than Blood (the default layout was 3%
+        // slower), churn, sieve and fib unchanged. Stage-1 passes the same flag to `llc`.
+        static LAYOUT: std::sync::Once = std::sync::Once::new();
+        LAYOUT.call_once(|| {
+            let args = [c"burxt".as_ptr(), c"-enable-ext-tsp-block-placement".as_ptr()];
+            unsafe {
+                inkwell::llvm_sys::support::LLVMParseCommandLineOptions(
+                    args.len() as i32,
+                    args.as_ptr(),
+                    std::ptr::null(),
+                );
+            }
+        });
+
         // Every target LLVM was built with, not just this machine's. `initialize_native` is what
         // made `--target` impossible before v0.0.197: the backend for the requested triple was
         // simply not registered, and `Target::from_triple` failed with "no available targets are

@@ -1833,7 +1833,7 @@ if command == "build" || command == "run" {
         // llvm-mingw ships clang and no llc; clang reads the IR and makes the same object.
         // `-O2`, as `llc` defaults to: clang's own default is -O0, which made Windows programs (and
         // their stack frames) several times larger than the same program on Linux.
-        assembled = system(windows_command(windows_clang() + " -O2 -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll)));
+        assembled = system(windows_command(windows_clang() + " -O2 -mllvm -enable-ext-tsp-block-placement -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll)));
     } else {
         // `opt -O2` first, with the same triple as `llc`: the IR names no target, and the optimizer
         // would otherwise assume a 64-bit pointer on wasm32. If `opt` cannot run, the program is
@@ -1847,8 +1847,13 @@ if command == "build" || command == "run" {
             print_error("burxt: `" + opt_command() + "` could not optimize " + ll
                     + ", so this program is built without LLVM's optimizer and will run slower");
         }
+        // **Ext-TSP block placement**: lays a function's blocks out to minimise taken jumps, with
+        // no profile. In collatz it copies the four-instruction tail into the even branch, which
+        // Blood 0.0.25's layout did and LLVM's default does not: 9% faster than Blood where the
+        // default was 3% slower, with churn, sieve and fib unchanged (15 interleaved runs,
+        // 2026-12-29). The same flag is set for stage-0 in `codegen.rs` and for Windows above.
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
-                + machine + " -o " + object + " " + assembling);
+                + " -enable-ext-tsp-block-placement" + machine + " -o " + object + " " + assembling);
         let cleared: Int = system("rm -f " + optimized);
     }
     if windows && assembled == 9009 {
