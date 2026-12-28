@@ -1,0 +1,6 @@
+// A clone has a handle table of its own, which starts empty, so a handle from this thread would
+// name nothing there. Pass the value it names instead.
+class Cell { n: Int }
+pure function read(h: Handle<Cell>) -> Int { return 1; }
+let hs: [Handle<Cell>] = [handle_of(Cell { n: 1 })];
+let ns: [Int] = parallel read(hs);

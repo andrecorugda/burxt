@@ -4491,7 +4491,21 @@ fn every_runtime_declaration_is_listed_as_such() {
 
     // What the runtime actually declares, scraped from the IR it emits.
     let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    // The clone runtime (N12 §6) is skipped, and NOT listed: it is linked only into a program that
+    // uses `parallel`, and it drops its own declaration of any name the module already declares
+    // (`clone_runtime_applied`). Listing its names here would drop a program's own `external
+    // function getenv` from every program WITHOUT `parallel`. That the dedupe works is measured by
+    // `parallel_answers_the_same_for_every_number_of_threads`, whose `with_libc.bx` declares two of them.
+    let mut in_clone_runtime = false;
     for line in emit.lines() {
+        if line.starts_with("function clone_runtime_") {
+            in_clone_runtime = true;
+        } else if line.starts_with('}') {
+            in_clone_runtime = false;
+        }
+        if in_clone_runtime {
+            continue;
+        }
         // Only lines that EMIT a declaration — `+ "declare i32 @foo(...)`. Matching `declare `
         // anywhere caught `@llvm.` intrinsics and the phrase in this test's own doc comment, and
         // a scrape with false positives is a check people switch off.
@@ -17478,4 +17492,178 @@ fn every_declaration_in_the_library_reaches_the_reference() {
          the last one got committed.",
         missing.join("\n  ")
     );
+}
+
+/// N12 §6: the clone runtime is one text, written twice — a Rust const in `codegen.rs` and Burxt
+/// string lines in `emit.bx` — because each compiler links its own copy. They must be the same
+/// bytes, so this decodes the Burxt literal and compares. Both directions at once: an equality has
+/// no reverse to forget, and the length check below keeps it from passing on two empty strings.
+#[test]
+fn the_clone_runtime_is_the_same_text_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let emit = fs::read_to_string(root.join("src/burxt-compiler/emit.bx")).unwrap();
+    let decode = |function: &str| -> String {
+        let head = format!("function {}() -> String {{\n    return \"\"\n", function);
+        let start = emit.find(&head).unwrap_or_else(|| panic!("emit.bx no longer defines {}", function)) + head.len();
+        let end = start + emit[start..].find(";\n}\n").expect("the literal ends");
+        let mut text = String::new();
+        for line in emit[start..end].lines() {
+            let line = line.trim_start();
+            let body = line
+                .strip_prefix("+ \"")
+                .and_then(|l| l.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("{}: not a `+ \"...\"` line: {}", function, line));
+            let mut chars = body.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.next() {
+                        Some('n') => text.push('\n'),
+                        Some(other) => text.push(other),
+                        None => panic!("{}: a line ends in a backslash", function),
+                    }
+                } else {
+                    text.push(c);
+                }
+            }
+        }
+        text
+    };
+    for (function, rust) in [
+        ("clone_runtime_text", burxt_clone_runtime_const("CLONE_RUNTIME")),
+        ("clone_runtime_without_threads_text", burxt_clone_runtime_const("CLONE_RUNTIME_WITHOUT_THREADS")),
+    ] {
+        let burxt = decode(function);
+        assert!(burxt.contains("@burxt.clone.threads"), "{} lost its runtime — the comparison would be vacuous", function);
+        assert_eq!(burxt, rust, "emit.bx's {} and codegen.rs's runtime differ", function);
+    }
+}
+
+fn burxt_clone_runtime_const(name: &str) -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let codegen = fs::read_to_string(root.join("src/rust-compiler/codegen.rs")).unwrap();
+    let head = format!("pub const {}: &str = r#\"", name);
+    let start = codegen.find(&head).unwrap_or_else(|| panic!("codegen.rs no longer defines {}", name)) + head.len();
+    let end = start + codegen[start..].find("\"#;").expect("the raw string ends");
+    codegen[start..end].to_string()
+}
+
+/// N12 §6: `parallel` answers what the ordinary loop answers, for every number of threads, in both
+/// compilers — and a failure is the ordinary loop's failure, whichever clone met it first. The
+/// program has a SLOW failure at element 1 and a FAST one at element 6, so with several threads the
+/// fast one is met first in time; the answer must still be element 1's, because it is first in order.
+#[test]
+fn parallel_answers_the_same_for_every_number_of_threads() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let llc = llc_path();
+    if !llc.exists() {
+        eprintln!("skipping: {} is not installed", llc.display());
+        return;
+    }
+    let scratch = scratch_dir("parallel-threads");
+    fs::create_dir_all(&scratch).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(scratch.join("stage1"))
+        .current_dir(&scratch)
+        .output()
+        .expect("failed to spawn burxt");
+    assert!(built.status.success(), "stage-1 did not compile");
+    let programs = [
+        (
+            "answers.bx",
+            "class Pair { low: Int, high: Int }\n\
+             pure function spread(scale: Int, n: Int) -> Pair { return Pair { low: n * scale, high: n * n }; }\n\
+             class Digits { all: [Int] }\n\
+             pure function digits(n: Int) -> Digits allocates {\n\
+               let mutable out: [Int] = [];\n\
+               let mutable k: Int = n;\n\
+               while k > 0 { push(out, remainder(k, 10)); k = divide_floor(k, 10); }\n\
+               return Digits { all: out };\n\
+             }\n\
+             let mutable ns: [Int] = [];\n\
+             for i in 0..37 { push(ns, i * 7 + 1); }\n\
+             let pairs: [Pair] = parallel spread(3, ns);\n\
+             let lists: [Digits] = parallel digits(ns);\n\
+             let mutable total: Int = 0;\n\
+             for p in pairs { total = total + p.low * 1000 + p.high; }\n\
+             for l in lists { total = total * 3 + len(l.all); for d in l.all { total = remainder(total + d, 1000000007); } }\n\
+             print(len(pairs));\nprint(len(lists));\nprint(total);\n",
+        ),
+        (
+            "first_failure.bx",
+            "pure function work(n: Int) -> Int {\n\
+               let xs: [Int] = [1, 2, 3];\n\
+               if n == 1 {\n\
+                 let mutable s: Int = 0;\n\
+                 for k in 0..3000000 { s = s + bit_and(k, 7); }\n\
+                 return xs[s - s + 5];\n\
+               }\n\
+               if n == 6 { return divide_floor(10, n - n); }\n\
+               return n;\n\
+             }\n\
+             let ns: [Int] = [0, 1, 2, 3, 4, 5, 6, 7];\n\
+             print(\"before\");\n\
+             let out: [Int] = parallel work(ns);\n\
+             print(len(out));\n",
+        ),
+        // The library declares `free` and `getenv` itself, with its own types; the clone runtime
+        // declares them too, and must drop its copies rather than collide.
+        (
+            "with_libc.bx",
+            "use \"std/os.bx\";\nuse \"std/files.bx\";\n\
+             pure function square(n: Int) -> Int { return n * n; }\n\
+             let ns: [Int] = [1, 2, 3, 4, 5, 6];\n\
+             let out: [Int] = parallel square(ns);\n\
+             let mutable t: Int = 0;\nfor v in out { t = t + v; }\nprint(t);\n",
+        ),
+    ];
+    let lib = root.join("lib");
+    let mut failures = Vec::new();
+    for (name, source) in programs {
+        let src = scratch.join(name);
+        fs::write(&src, source).unwrap();
+        let zero = scratch.join(format!("{}.stage0", name));
+        let made = Command::new(env!("CARGO_BIN_EXE_burxt"))
+            .arg("build").arg(&src).arg("-o").arg(&zero).env("BURXT_LIB", &lib).current_dir(&scratch).output().expect("stage-0");
+        assert!(made.status.success(), "stage-0 did not build {}:\n{}", name, String::from_utf8_lossy(&made.stderr));
+        let ll = scratch.join(format!("{}.ll", name));
+        let emitted = Command::new(scratch.join("stage1")).arg(&src).arg(&ll).env("BURXT_LIB", &lib).current_dir(&scratch).output().expect("stage-1");
+        assert!(String::from_utf8_lossy(&emitted.stdout).contains("bytes of IR"), "stage-1 emitted nothing for {}:\n{}",
+            name, String::from_utf8_lossy(&emitted.stdout));
+        let obj = scratch.join(format!("{}.o", name));
+        let assembled = Command::new(&llc).args(["-relocation-model=pic", "-filetype=obj", "-o"]).arg(&obj).arg(&ll).output().expect("llc");
+        assert!(assembled.status.success(), "llc rejected {}:\n{}", name, String::from_utf8_lossy(&assembled.stderr));
+        let one = scratch.join(format!("{}.stage1", name));
+        let linked = Command::new("cc").arg("-o").arg(&one).arg(&obj).arg("-lpthread").output().expect("cc");
+        assert!(linked.status.success(), "link failed for {}:\n{}", name, String::from_utf8_lossy(&linked.stderr));
+
+        let run = |exe: &Path, threads: &str| {
+            let out = Command::new(exe).env("BURXT_THREADS", threads).output().expect("run");
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+        };
+        let reference = run(&zero, "1");
+        for exe in [&zero, &one] {
+            for threads in ["1", "2", "5"] {
+                let got = run(exe, threads);
+                if got != reference {
+                    failures.push(format!("{} ({}, {} threads): {:?}, but one thread gave {:?}",
+                        name, exe.display(), threads, got, reference));
+                }
+            }
+        }
+        // Not vacuous: the answers are there, and the failure is the FIRST element's.
+        if name == "with_libc.bx" {
+            assert_eq!(reference, (Some(0), "91\n".to_string(), String::new()));
+        } else if name == "answers.bx" {
+            assert_eq!(reference.0, Some(0), "answers.bx failed: {:?}", reference);
+            assert!(reference.1.starts_with("37\n37\n"), "answers.bx printed {:?}", reference.1);
+        } else {
+            assert_eq!(reference.0, Some(70), "first_failure.bx did not fail: {:?}", reference);
+            assert_eq!(reference.1, "before\n");
+            assert!(reference.2.contains("index 5 is out of bounds"), "the failure is not element 1's: {}", reference.2);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

@@ -1,8 +1,8 @@
 # N12 — `parallel`: shadow clones on every core
 
 > Status: **approved by Andre 2026-12-28** ("use parallel then, go ahead"; "go do what you need we
-> need to finish the engine"). **§3 and §5 DONE in both compilers the same day; §4 on one thread (stage 2) DONE too**;
-> §6, threads, next.
+> need to finish the engine"). **§3 and §5 DONE in both compilers the same day; §4 on one thread (stage 2)
+> and §6, threads (stage 3), DONE too.** The engine's islands (stage 4) next.
 
 ## 1. The program that needs it
 
@@ -138,6 +138,63 @@ clone's arena is freed.
 
 ## 6. How it runs
 
+### As built (2026-12-28)
+
+The design below held, with five changes made while building it, each for a reason a test can see.
+
+**The pieces.** A program that uses `parallel` links a small **clone runtime**, one text written twice
+(`CLONE_RUNTIME` in `codegen.rs`, `clone_runtime_text` in `emit.bx`;
+`the_clone_runtime_is_the_same_text_in_both_compilers` holds them byte-equal). A program that does not
+use `parallel` is untouched, byte for byte. Each `parallel` also gets a generated worker,
+`burxt.parallel.N(job)`, which runs the ordinary loop over its block: the callee is known at compile
+time, so no user function pointer crosses into C.
+
+**What becomes per-thread.** The arena (`burxt.heap.*` in stage-0, `@burxt.bump`/`@burxt.chunks`/
+`@burxt.chunk_shift` in stage-1), the stack floor, and the handle table become `thread_local`. A clone
+reads the shared arguments and the array through the caller's own slots, since the caller is waiting
+in the join and nothing writes them.
+
+**Coming home.** After the join the caller copies every answer home in index order, deep-copying
+arrays exactly as `copy_of` does, then frees each clone's chunks.
+
+**How many.** `min(cores, elements)`, contiguous blocks. `BURXT_THREADS=n` overrides it, and `1` is
+the ordinary loop on the caller's thread. A `parallel` inside a clone runs on that clone's thread.
+Each clone has a **16 MiB** stack, set through the thread's attributes, and its stack guard is
+measured from that stack's own end rather than `main`'s.
+
+1. **A failure is repeated, not recorded.** A runtime error inside a clone is silent: the runtime's
+   `exit`, `dprintf`, `fprintf` and `fputs` are routed through wrappers that, in a clone, record the
+   failing index and end the thread. After the join the caller finds the first block that failed and
+   **runs that element again on its own thread**, where it fails for real, with exactly the message
+   and exit code the ordinary loop prints. A pure call repeats exactly, so recording the message would
+   only have added a buffer to keep in sync. If the repeat *succeeds*, the failure came from the
+   machine (memory, a thread's stack), and the program says so and exits 70 rather than return an
+   answer the ordinary loop would not have.
+2. **A thread that cannot be started costs speed, not the answer.** If `pthread_create` refuses, every
+   clone's work is discarded and the whole `parallel` runs on the caller's thread.
+3. **Handles are refused in both directions.** A clone's handle table is its own and starts empty, so a
+   handle *handed to* a clone names nothing there (`parallel_cannot_hand_a_clone_a_handle`), as well
+   as one brought home.
+4. **Strings are refused in answers, in v1** (`parallel_cannot_bring_a_string_home`). A String the
+   clone builds lives in the clone's chunks, which are freed once its answers are home, and a copy
+   shares Strings rather than copying them. Copying Strings home is the fix, and it is deferred until
+   a program needs it: the engine's islands return numbers.
+5. **wasm32 and Windows link the one-clone runtime**, whose every answer is "one clone": the same
+   results through the same code, without the speed and without a thread library. wasm32 has no
+   threads (the browser's cores are the engine's workers, stage 5). Windows is not yet measured:
+   llvm-mingw links winpthreads, but `sysconf` and the link line are unverified there.
+
+**Measured (2026-12-28, Linux, 22 logical cores, stage-0).** A CPU-bound `parallel` over 44 elements:
+2.00 s on 1 thread, 1.02 s on 2, 0.52 s on 4, 0.29 s on 8, 0.16 s on 22. **12.5×**, with the same
+answer on every row. The same program from stage-1: 0.86 s on 1 thread, 0.15 s on 16.
+
+**Not yet.** The CPU count is `sysconf(84)`, Linux's `_SC_NPROCESSORS_ONLN`. macOS numbers that
+query differently, so there the default count is wrong (still deterministic, still the same answer);
+`BURXT_THREADS` sets it.
+
+### The design as approved
+
+
 **Native (Linux, macOS, Windows).** Threads, created by the compiler's own generated entry function:
 the callee is known at compile time, so no user function pointer crosses into C, which is what kept
 the door shut (`docs/limitations.md`). Linux and macOS use `pthread_create`; Windows the same through
@@ -195,5 +252,10 @@ running the same module) are the browser's cores, in the engine repository, afte
      have silently dropped a use from the region analysis. Stage-0's `Parallel` arm counts every
      argument as a possible alias root and relay source, so at worst one copy too many.
 3. Threads, thread-local arenas and the copy home in both compilers; the identity and speed tests.
+   **DONE 2026-12-28**; §6 "As built" has the five changes and the measurement.
+   `parallel_answers_the_same_for_every_number_of_threads` runs three programs, built by both
+   compilers, under `BURXT_THREADS` 1, 2 and 5, and requires byte-identical output, stderr and exit
+   code, plus the content: the answers, a slow failure at element 1 that is reported even though a
+   fast one at element 6 is met first in time, and a library that declares `free` and `getenv` itself.
 4. The engine solves islands with `parallel`; measured against today's 8.8 ms.
 5. The engine's island workers in the browser.

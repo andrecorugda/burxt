@@ -4175,9 +4175,19 @@ impl TypeChecker {
                 Self::declared_name(&symbol)
             ));
         }
+        // `targs` is the shared arguments and the element, so this sees every value a clone is given.
+        for given in targs.iter().map(|a| &a.ty) {
+            if self.holds_handle(given, &mut Vec::new()) {
+                return Err(format!(
+                    "`parallel {}` cannot hand a clone {}: a handle names an entry in this \
+                     thread's table, and a clone has a table of its own. Pass the value it names.",
+                    name, given
+                ));
+            }
+        }
         if let Some(why) = self.clone_cannot_bring_home(&typed.ty) {
             return Err(format!(
-                "`parallel {}` cannot bring {} home: {}. Return the value it names instead.",
+                "`parallel {}` cannot bring {} home: {}.",
                 name, typed.ty, why
             ));
         }
@@ -4197,6 +4207,31 @@ impl TypeChecker {
         })
     }
 
+    /// Whether a value of this type holds a handle at any depth.
+    fn holds_handle(&self, ty: &Type, seen: &mut Vec<String>) -> bool {
+        match ty {
+            Type::Handle(_) => true,
+            Type::Slice(e) | Type::Array { elem: e, .. } => self.holds_handle(e, seen),
+            Type::Named(n) => {
+                if seen.contains(n) {
+                    return false;
+                }
+                seen.push(n.clone());
+                let mut inner: Vec<Type> = Vec::new();
+                if let Some(fields) = self.structs.get(n) {
+                    inner.extend(fields.iter().map(|(_, t)| t.clone()));
+                }
+                if let Some(variants) = self.enums.get(n) {
+                    for (_, payload) in variants {
+                        inner.extend(payload.iter().cloned());
+                    }
+                }
+                inner.iter().any(|t| self.holds_handle(t, seen))
+            }
+            _ => false,
+        }
+    }
+
     /// Why a clone's answer of this type could not be brought home, if it could not: a handle
     /// names an entry in a table the clone owns, and an interface object points at a value
     /// whose copy is not defined yet (N12 §4 rule 3).
@@ -4207,6 +4242,13 @@ impl TypeChecker {
     fn clone_cannot_bring_home_within(&self, ty: &Type, seen: &mut Vec<String>) -> Option<String> {
         match ty {
             Type::Handle(_) => Some("a handle names an entry in a table the clone owns".to_string()),
+            // A String the clone built lives in the clone's arena, which is freed once its answers
+            // are copied home, and a copy shares Strings rather than copying them.
+            Type::String => Some(
+                "a String the clone builds lives in the clone's memory, which is freed when it \
+                 finishes; return the numbers it is made from, or build the String afterwards"
+                    .to_string(),
+            ),
             Type::Dyn(_) | Type::DynGeneric { .. } => {
                 Some("an interface object points at a value whose copy is not defined".to_string())
             }

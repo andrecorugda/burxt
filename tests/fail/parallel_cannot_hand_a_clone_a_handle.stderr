@@ -1,0 +1,1 @@
+`parallel read` cannot hand a clone Handle<Cell>: a handle names an entry in this thread's table, and a clone has a table of its own

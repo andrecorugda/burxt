@@ -512,6 +512,12 @@ function module_text(mutable unit: Unit) -> String {
 // uses, for the same reason — a Span stays a byte range, and only a renderer needs to know
 // which file an offset fell in. See spec/1.0/M6-MODULES.md §1.5.
 function drive(path: String, out_ll: String, loud: Int) -> Int touches files, input {
+    return drive_for(path, out_ll, loud, true);
+}
+
+// `threads` is false for a target without them (wasm32): a `parallel` there links the runtime whose
+// every answer is "one clone", so the program needs no thread library and no thread-local storage.
+function drive_for(path: String, out_ll: String, loud: Int, threads: Bool) -> Int touches files, input {
     // The same refusal stage-0 gives, word for word, naming the file. Without it the loader died
     // with the runtime's anonymous "cannot open file for reading", exit 70, and no file name: found
     // on Windows by running `burxt run hello.bx` before hello.bx existed. `access` asks only
@@ -520,7 +526,7 @@ function drive(path: String, out_ll: String, loud: Int) -> Int touches files, in
         print_error("error: cannot read " + path + ": No such file or directory (os error 2)");
         return 1;
     }
-    return drive_source(load_program(path, std_roots()), path, out_ll, loud);
+    return drive_reporting(load_program(path, std_roots()), path, out_ll, loud, 0, "", false, threads);
 }
 
 // Given the loaded TEXT. `drive` above is the only caller with a path on disk.
@@ -539,7 +545,7 @@ function drive(path: String, out_ll: String, loud: Int) -> Int touches files, in
 // directory, which `the_repository_root_holds_only_what_belongs_there` would have failed on the
 // first time anyone ran `check -` from the repository root.
 function drive_source(src: String, path: String, out_ll: String, loud: Int) -> Int touches files, input {
-    return drive_reporting(src, path, out_ll, loud, 0, "", false);
+    return drive_reporting(src, path, out_ll, loud, 0, "", false, true);
 }
 
 // The same pipeline, with a choice of how a problem is REPORTED.
@@ -556,7 +562,7 @@ function drive_source(src: String, path: String, out_ll: String, loud: Int) -> I
 // `root_text`/`root_given`: the root file's bytes when they are not on disk under `path` — only
 // `check -`. Every reload of the program (the package ranges, the source map) needs them too.
 function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
-        shape: Int, root_text: String, root_given: Bool) -> Int touches files, input {
+        shape: Int, root_text: String, root_given: Bool, threads: Bool) -> Int touches files, input {
     let mutable unit: Unit = Unit { pending_public: 0, package_names: [], package_starts: [], package_ends: [], private_names: [], private_owners: [], tokens: [], keywords: [], nodes: [], children: [], nested_children: [], items: [], bindings: [], consts: [], functions: [], stack: [], methods: [], types: [], params_in_scope: [], generics: [], type_parameters: [], type_param_bounds: [], pending_bounds: [], current_generic: 0 - 1, current_method: 0 - 1, probing: 0, probe_changes: 0, grow_parameters: [], grow_self: [], relay_parameters: [], relay_self: [], relay_method_parameters: [], relay_aliases: [], relay_ceiling: 0, type_bindings: [], measure_clause: 0 - 1, measure_slot: 0, measure_parameters: 0 - 1, measure_owner: "", old_nodes: [], old_slots: [], ensures_start: 0, ensures_count: 0, ensures_owner: "", bracket_clauses: [], clause_subjects: [], it_token: 0 - 1, it_is_result: 0, used_it: 0, it_seen: 0, result_type_node: 0 - 1, result_slot: 0 - 1, returns_node: 0 - 1, walked_types: [], type_binding_floor: 0, binding_floor: 0, allowed_effects: 63, effects_owner: "", function_buckets: [], function_chain: [], instances: [], instance_arguments: [], impls: [], impl_traits: [], typed: [], copy_at: [], region_depth: 0, region_token: 0 - 1, in_caller_region: 0, in_pure: 0, loop_depth: 0, in_contract: 0, in_ensures: 0, current_function: -1, chunks: [], pending: "", globals: "", global_chunks: [], sret: "", sret_cells: 0, function_entry: "", body_chunks: [], body_pending: "", next_register: 0, next_slot: 0, next_label: 0, slots: [], strings: [], declared: [], loop_condition_labels: [], loop_end_labels: [], region_marks: [], loop_region_depths: [], block_release: [], placing: 0, rel_frames: [], rel_names: [], in_function: 0, depth: 0, param_depth: 0 - 1, problems: 0, diagnose: 0, problem_start: 0 - 1, problem_length: 0, problem_message: "", position: 0, token_end: 0, no_record_literal: 0, in_extern_signature: 0, range_bounds: 0, in_multiply: 0, print_to_stderr: 0, int_type_node: 0 - 1, errors: 0, type_of_calls: 0, find_binding_calls: 0, find_function_calls: 0, show_type_calls: 0, expr_allocates_calls: 0, type_at_calls: 0 };
     if shape > 0 {
         unit.diagnose = 1;
@@ -633,7 +639,7 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         }
         return unit.problems;
     }
-    let text: String = module_text(unit);
+    let text: String = unit.clone_runtime_applied(module_text(unit), threads);
     let wrote: Int = write_file(out_ll, text);
     if loud == 1 {
         print("wrote " + out_ll + ", " + to_string(len(text)) + " bytes of IR");
@@ -1616,7 +1622,7 @@ if command == "check" {
         // and a diagnostic that names the file differently in the two compilers is a diagnostic
         // a tool cannot rely on.
         let loaded: String = load_program_from("-", text, true, std_roots());
-        let piped: Int = drive_reporting(loaded, "-", "", 0, shape, text, true);
+        let piped: Int = drive_reporting(loaded, "-", "", 0, shape, text, true, true);
         if piped == 0 {
             if shape == 1 {
                 print_error("-: no errors");
@@ -1638,7 +1644,7 @@ if command == "check" {
         exit(1);
     }
     let problems: Int = drive_reporting(load_program(argument(2), std_roots()), argument(2), "", 0, shape,
-            "", false);
+            "", false, true);
     if problems == 0 {
         // Silent under `--json`, as the Rust build is: a JSON reader is told "no problems" by
         // there being no lines, and a status line on the other stream is noise it has to ignore.
@@ -1770,7 +1776,22 @@ if command == "build" || command == "run" {
     }
     let ll: String = output + ".ll";
     let object: String = output + ".o";
-    let problems: Int = drive(source, ll, 0);
+    // The one thing the triple decides before the IR: a target without threads (wasm32, and Windows
+    // until it is measured) gets the clone runtime whose every answer is "one clone" (N12 §6).
+    let mutable wanted: String = "";
+    let mutable w: Int = 3;
+    while w < argument_count() {
+        if argument(w) == "--target" && w + 1 < argument_count() {
+            wanted = argument(w + 1);
+        }
+        w += 1;
+    }
+    // Windows is not yet measured with threads (N12 §6), so it is treated as a target without them.
+    let mutable threads: Bool = !on_windows();
+    if len(wanted) > 0 {
+        threads = !(contains_text(wanted, "wasm") || contains_text(wanted, "windows") || contains_text(wanted, "mingw"));
+    }
+    let problems: Int = drive_for(source, ll, 0, threads);
     if problems > 0 {
         exit(1);
     }
@@ -1779,8 +1800,9 @@ if command == "build" || command == "run" {
     // makes the two paths comparable at all.
     // `--target <triple>` says which machine the code is FOR, and it stops after the object for
     // the reason the Rust build states: linking needs that target's libc and linker, so it is
-    // left to that target's toolchain. The IR is identical for every target, which is what makes
-    // the decimal answers identical too — so here the triple only ever reaches `llc`.
+    // left to that target's toolchain. The program's own IR is identical for every target, which is
+    // what makes the decimal answers identical too; the one exception is the clone runtime above,
+    // which decides how many threads a `parallel` gets and never what it answers.
     let mutable triple: String = "";
     let mutable a: Int = 3;
     while a < argument_count() {
@@ -1833,7 +1855,7 @@ if command == "build" || command == "run" {
         linked = system(windows_command(windows_clang() + " -Wl,--stack,8388608 -o " + windows_path(output) + " "
                 + windows_path(object) + " " + windows_path(glue)));
     } else {
-        linked = system("cc -o " + output + " " + object);
+        linked = system("cc -o " + output + " " + object + " -lpthread");
     }
     if linked != 0 {
         print_error("burxt: cc could not link " + object);

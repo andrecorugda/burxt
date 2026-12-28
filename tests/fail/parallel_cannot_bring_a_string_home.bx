@@ -1,0 +1,4 @@
+// A String the clone builds lives in the clone's memory, which is freed when the clone finishes.
+pure function name(n: Int) -> String allocates { return "item " + to_string(n); }
+let ns: [Int] = [1, 2];
+let names: [String] = parallel name(ns);

@@ -7480,6 +7480,13 @@ function (mutable self: Unit) parallel_type(src: String, n: Node) -> Type {
                     "argument " + to_string(i + 1) + " should be " + self.show_type(src, want)
                     + ", but it is " + self.show_type(src, got));
         }
+        if !is_unknown(got) && self.holds_handle(src, got) {
+            let complained: Int = self.complain_at(src, n.token,
+                    "`parallel " + name + "` cannot hand a clone " + self.show_type(src, got)
+                    + ": a handle names an entry in this thread's table, and a clone has a table of "
+                    + "its own. Pass the value it names.");
+            return unknown_type();
+        }
         i += 1;
     }
     if flag_pure(signature.flags) == 0 {
@@ -7493,9 +7500,9 @@ function (mutable self: Unit) parallel_type(src: String, n: Node) -> Type {
     let answer: Type = self.declared_type(src, returns);
     if self.clone_cannot_bring_home(src, answer) {
         let complained: Int = self.complain_at(src, n.token,
-                "`parallel " + name + "` cannot bring " + self.show_type(src, answer) + " home: a "
-                + "handle names a table the clone owns, and an interface object a value whose copy "
-                + "is not defined. Return the value it names instead.");
+                "`parallel " + name + "` cannot bring " + self.show_type(src, answer) + " home: it "
+                + "holds a handle, an interface object or a String, and each of those points into "
+                + "the clone's own memory, which is freed when it finishes.");
         return unknown_type();
     }
     if !self.has_region() {
@@ -7522,12 +7529,78 @@ function (self: Unit) function_return_node(src: String, signature: DeclaredFunct
     return 0 - 1;
 }
 
+// Whether a value of this type holds a handle (54) at any depth.
+function (mutable self: Unit) holds_handle(src: String, written: Type) -> Bool {
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 54 {
+        return true;
+    }
+    if t.kind == 47 || t.kind == 48 {
+        return self.holds_handle(src, self.declared_type(src, t.scale));
+    }
+    if t.kind == 53 {
+        let mutable e: Int = 0;
+        while e < t.contract {
+            if self.holds_handle(src, self.declared_type(src, self.nested_children[t.scale + e])) {
+                return true;
+            }
+            e += 1;
+        }
+        return false;
+    }
+    if t.kind != 46 {
+        return false;
+    }
+    let found: Int = self.find_type(src, t.name_start, t.name_length);
+    if found < 0 {
+        return false;
+    }
+    let mutable w: Int = 0;
+    while w < len(self.walked_types) {
+        if self.walked_types[w] == found {
+            return false;
+        }
+        w += 1;
+    }
+    let depth: Int = len(self.walked_types);
+    let added: Int = push(self.walked_types, found);
+    let decl: TypeDeclaration = self.types[found];
+    let item: Node = self.nodes[decl.node];
+    let mutable answer: Bool = false;
+    if decl.kind == 82 {
+        let mutable f: Int = 0;
+        while f < item.b {
+            let field: Node = self.nodes[self.children[item.a + f]];
+            if self.holds_handle(src, self.declared_type(src, field.a)) {
+                answer = true;
+            }
+            f += 1;
+        }
+    }
+    if decl.kind == 83 {
+        let mutable v: Int = 0;
+        while v < item.b {
+            let variant: Node = self.nodes[self.children[item.a + v]];
+            let mutable p: Int = 0;
+            while p < variant.c {
+                if self.holds_handle(src, self.declared_type(src, self.nested_children[variant.b + p])) {
+                    answer = true;
+                }
+                p += 1;
+            }
+            v += 1;
+        }
+    }
+    let dropped: Int = truncate(self.walked_types, depth);
+    return answer;
+}
+
 // Whether a clone's answer of this type could not come home: it holds a handle (54) or an
 // interface object (49) at any depth. Walks exactly what `may_be_region_storage` walks.
 function (mutable self: Unit) clone_cannot_bring_home(src: String, written: Type) -> Bool {
     let t: Type = self.resolve_shallow(src, written);
-    if t.kind == 54 || t.kind == 49 {
-        return true;
+    if t.kind == 54 || t.kind == 49 || t.kind == 42 {
+        return true;                                 // a handle, an interface object, a String
     }
     if t.kind == 47 || t.kind == 48 {
         return self.clone_cannot_bring_home(src, self.declared_type(src, t.scale));

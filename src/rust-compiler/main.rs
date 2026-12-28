@@ -1362,6 +1362,8 @@ fn package_ranges(
             // would compile can be READ, and compared against another target's.
             if let Some(triple) = target {
                 cg.retarget(triple)?;
+            } else {
+                cg.link_clone_runtime(!cfg!(windows))?;
             }
             // The text goes to stdout; the file is an intermediate, so it is written
             // where intermediates belong unless a path was asked for. Writing it beside
@@ -1443,9 +1445,12 @@ fn package_ranges(
                     .into_owned(),
                 None => format!("./{}", stem),
             };
+            // N12: a program that uses `parallel` starts threads.
+            let threads: &[&str] = if cg.uses_parallel() && !cfg!(windows) { &["-lpthread"] } else { &[] };
             let status = Command::new("cc")
                 .args([obj.as_str(), "-o", exe.as_str()])
                 .args(link_args)
+                .args(threads)
                 .status()
                 .map_err(|e| format!("failed to invoke cc: {}", e))?;
             if !status.success() {

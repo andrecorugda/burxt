@@ -1,0 +1,1 @@
+`parallel name` cannot bring String home: a String the clone builds lives in the clone's memory

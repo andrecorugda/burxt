@@ -67,6 +67,11 @@ pub struct CodeGen<'ctx> {
     vars: HashMap<String, (PointerValue<'ctx>, Type)>,
     /// A counter naming each `parallel`'s hidden locals, so two in one function cannot collide.
     parallel_serial: usize,
+    /// Whether any `parallel` was emitted, so the clone runtime is linked (N12 §6).
+    uses_parallel: bool,
+    clone_runtime_linked: std::cell::Cell<bool>,
+    /// The heads of the counted loops `gen_parallel` is inside, innermost last.
+    loop_heads: Vec<inkwell::basic_block::BasicBlock<'ctx>>,
     /// lazily created overflow-checked arithmetic helpers, one per operator
     checked_fns: HashMap<BinOp, FunctionValue<'ctx>>,
     /// user function name -> its LLVM function (mangled `bx.<name>`)
@@ -238,6 +243,9 @@ impl<'ctx> CodeGen<'ctx> {
             builder,
             vars: HashMap::new(),
             parallel_serial: 0,
+            uses_parallel: false,
+            clone_runtime_linked: std::cell::Cell::new(false),
+            loop_heads: Vec::new(),
             checked_fns: HashMap::new(),
             user_fns: HashMap::new(),
             extern_sigs: HashMap::new(),
@@ -5724,13 +5732,20 @@ impl<'ctx> CodeGen<'ctx> {
         }
     }
 
-    /// N12 §4, on one thread: `f(shared..., items[i])` for every `i`, pushed in order.
+    /// N12 §4 and §6: `f(shared..., items[i])` for every `i`, the answers in order.
     ///
-    /// The call is built as an ordinary `Call` over hidden locals, so it is emitted by exactly the
-    /// code every other call goes through: the same ABI, the same contracts, the same failures.
-    /// That is what makes "the result is bit-identical to the ordinary loop" true by construction
-    /// rather than by testing. The threaded form (§6) hands each clone this same loop over a
-    /// block of the elements.
+    /// The shared arguments and the array are evaluated ONCE, into hidden locals. Then the number of
+    /// clones is asked of the runtime (`BURXT_THREADS`, else the cores, never more than the
+    /// elements, and 1 inside a clone or on a target without threads):
+    ///
+    /// - **one**: the ordinary loop, here. Every call is built as an ordinary `Call` over the
+    ///   hidden locals, so it is emitted by exactly the code every other call goes through.
+    /// - **more**: each clone runs that same loop over a contiguous block in its own thread, with
+    ///   its own arena (the heap globals are thread-local in a program that uses `parallel`). After
+    ///   the join, in block order: the first block that failed has its failing element repeated
+    ///   HERE, where it fails for real with the message the loop would print (a pure call repeats
+    ///   exactly); otherwise every answer is deep-copied into this thread's arena and the clone's
+    ///   chunks are freed. So the answer is bit-identical for every number of threads.
     fn gen_parallel(
         &mut self,
         result_ty: &Type,
@@ -5741,21 +5756,24 @@ impl<'ctx> CodeGen<'ctx> {
     ) -> Result<BasicValueEnum<'ctx>, String> {
         let err = |e: inkwell::builder::BuilderError| e.to_string();
         let i64t = self.ctx.i64_type();
+        let ptr_t = self.ctx.ptr_type(AddressSpace::default());
         self.parallel_serial += 1;
+        self.uses_parallel = true;
         let tag = self.parallel_serial;
         let answer_ty = match result_ty {
             Type::Slice(r) => r.as_ref().clone(),
             other => other.clone(),
         };
-        // Shared arguments and the array, each evaluated ONCE, in the order written.
-        let mut call_args = Vec::new();
+        let mut shared_vars: Vec<(String, Type)> = Vec::new();
+        let mut shared_slots: Vec<PointerValue<'ctx>> = Vec::new();
         for (k, a) in shared.iter().enumerate() {
             let v = self.gen_expr(a)?;
             let hidden = format!("parallel{}.shared{}", tag, k);
             let slot = self.create_entry_alloca(&hidden, &a.ty)?;
             self.builder.build_store(slot, v).map_err(err)?;
             self.vars.insert(hidden.clone(), (slot, a.ty.clone()));
-            call_args.push(TypedExpr { ty: a.ty.clone(), kind: TypedExprKind::Var(hidden) });
+            shared_vars.push((hidden, a.ty.clone()));
+            shared_slots.push(slot);
         }
         let items_v = self.gen_expr(items)?;
         let items_name = format!("parallel{}.items", tag);
@@ -5767,15 +5785,256 @@ impl<'ctx> CodeGen<'ctx> {
             .build_extract_value(items_v.into_struct_value(), 1, "count")
             .map_err(err)?
             .into_int_value();
-        let i_name = format!("parallel{}.i", tag);
-        let i_slot = self.create_entry_alloca(&i_name, &Type::Int)?;
-        self.builder.build_store(i_slot, i64t.const_zero()).map_err(err)?;
-        self.vars.insert(i_name.clone(), (i_slot, Type::Int));
         let results_slot = self.create_entry_alloca(&format!("parallel{}.answers", tag), result_ty)?;
-        let null = self.ctx.ptr_type(AddressSpace::default()).const_null();
-        let empty = self.build_slice_value(result_ty, null, i64t.const_zero(), i64t.const_zero())?;
+        let empty = self.build_slice_value(result_ty, ptr_t.const_null(), i64t.const_zero(), i64t.const_zero())?;
         self.builder.build_store(results_slot, empty).map_err(err)?;
 
+        let worker = self.parallel_worker(tag, name, &shared_vars, &items_name, &items.ty, element, &answer_ty, result_ty)?;
+        let threads_fn = self.libc("burxt.clone.threads", i64t.fn_type(&[i64t.into()], false));
+        let threads = self.call_int(threads_fn, &[len.into()])?;
+        let function = self
+            .builder
+            .get_insert_block()
+            .and_then(|b| b.get_parent())
+            .ok_or("codegen bug: parallel outside a function")?;
+        let serial_bb = self.ctx.append_basic_block(function, "parallel.serial");
+        let threaded_bb = self.ctx.append_basic_block(function, "parallel.threaded");
+        let done_bb = self.ctx.append_basic_block(function, "parallel.done");
+        let alone = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::SLE, threads, i64t.const_int(1, false), "alone")
+            .map_err(err)?;
+        self.builder.build_conditional_branch(alone, serial_bb, threaded_bb).map_err(err)?;
+
+        self.builder.position_at_end(serial_bb);
+        self.gen_parallel_loop(tag, "here", name, &shared_vars, &items_name, &items.ty, element, &answer_ty,
+            result_ty, results_slot, i64t.const_zero(), len, None)?;
+        self.builder.build_unconditional_branch(done_bb).map_err(err)?;
+
+        // ---- the clones -------------------------------------------------------------------
+        self.builder.position_at_end(threaded_bb);
+        let cells = 9 + shared_vars.len() as u64;
+        // Through the runtime, so a target without threads imports neither `malloc` nor `free`.
+        let malloc = self.libc("burxt.clone.jobs", ptr_t.fn_type(&[i64t.into()], false));
+        let free = self.libc("burxt.clone.forget_jobs", self.ctx.void_type().fn_type(&[ptr_t.into()], false));
+        let per_job = i64t.const_int(cells * 8, false);
+        let bytes = self.builder.build_int_mul(threads, per_job, "job_bytes").map_err(err)?;
+        let jobs = self.call_ptr(malloc, &[bytes.into()])?;
+        let cell = |cg: &Self, job: PointerValue<'ctx>, k: u64| -> Result<PointerValue<'ctx>, String> {
+            unsafe {
+                cg.builder
+                    .build_gep(i64t, job, &[i64t.const_int(k, false)], "cell")
+                    .map_err(|e| e.to_string())
+            }
+        };
+        let job_at = |cg: &Self, t: IntValue<'ctx>| -> Result<PointerValue<'ctx>, String> {
+            let off = cg.builder.build_int_mul(t, i64t.const_int(cells, false), "job_off").map_err(|e| e.to_string())?;
+            unsafe { cg.builder.build_gep(i64t, jobs, &[off], "job").map_err(|e| e.to_string()) }
+        };
+        let t_slot = self.create_entry_alloca(&format!("parallel{}.t", tag), &Type::Int)?;
+
+        // Fill: job t takes the elements [len*t/threads, len*(t+1)/threads).
+        let (body, after) = self.counted_loop(function, t_slot, threads, "parallel.fill")?;
+        self.builder.position_at_end(body);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        let lo = self.builder.build_int_mul(len, t, "lo_n").map_err(err)?;
+        let lo = self.builder.build_int_signed_div(lo, threads, "lo").map_err(err)?;
+        let t1 = self.builder.build_int_add(t, i64t.const_int(1, false), "t1").map_err(err)?;
+        let hi = self.builder.build_int_mul(len, t1, "hi_n").map_err(err)?;
+        let hi = self.builder.build_int_signed_div(hi, threads, "hi").map_err(err)?;
+        let items_at = self.builder.build_ptr_to_int(items_slot, i64t, "items_at").map_err(err)?;
+        let mut fill: Vec<IntValue<'ctx>> = vec![lo, hi, lo, i64t.const_all_ones(), i64t.const_zero(),
+            i64t.const_zero(), i64t.const_zero(), i64t.const_zero(), items_at];
+        for slot in &shared_slots {
+            fill.push(self.builder.build_ptr_to_int(*slot, i64t, "shared_at").map_err(err)?);
+        }
+        for (k, v) in fill.iter().enumerate() {
+            let at = cell(self, job, k as u64)?;
+            self.builder.build_store(at, *v).map_err(err)?;
+        }
+        self.counted_loop_next(t_slot, "parallel.fill")?;
+        self.builder.position_at_end(after);
+        let run = self.libc("burxt.clone.run", self.ctx.void_type().fn_type(
+            &[ptr_t.into(), ptr_t.into(), i64t.into(), i64t.into()], false));
+        self.builder
+            .build_call(run, &[worker.as_global_value().as_pointer_value().into(), jobs.into(), threads.into(),
+                i64t.const_int(cells, false).into()], "")
+            .map_err(err)?;
+
+        // A clone that could not be started (-2): forget every clone's work and run the loop here.
+        let release = self.libc("burxt.clone.release", self.ctx.void_type().fn_type(&[ptr_t.into()], false));
+        let unrun_slot = self.create_entry_alloca(&format!("parallel{}.unrun", tag), &Type::Int)?;
+        self.builder.build_store(unrun_slot, i64t.const_zero()).map_err(err)?;
+        let (body, after) = self.counted_loop(function, t_slot, threads, "parallel.started")?;
+        self.builder.position_at_end(body);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        let state = self.builder.build_load(i64t, cell(self, job, 3)?, "state").map_err(err)?.into_int_value();
+        let unrun = self.builder.build_int_compare(inkwell::IntPredicate::EQ, state, i64t.const_int((-2i64) as u64, true), "unrun").map_err(err)?;
+        let flag = self.builder.build_int_z_extend(unrun, i64t, "flag").map_err(err)?;
+        let before = self.builder.build_load(i64t, unrun_slot, "before").map_err(err)?.into_int_value();
+        let now = self.builder.build_or(before, flag, "now").map_err(err)?;
+        self.builder.build_store(unrun_slot, now).map_err(err)?;
+        self.counted_loop_next(t_slot, "parallel.started")?;
+        self.builder.position_at_end(after);
+        let any_unrun = self.builder.build_load(i64t, unrun_slot, "any_unrun").map_err(err)?.into_int_value();
+        let fallback_bb = self.ctx.append_basic_block(function, "parallel.fallback");
+        let check_bb = self.ctx.append_basic_block(function, "parallel.check");
+        let some = self.builder.build_int_compare(inkwell::IntPredicate::NE, any_unrun, i64t.const_zero(), "some").map_err(err)?;
+        self.builder.build_conditional_branch(some, fallback_bb, check_bb).map_err(err)?;
+        self.builder.position_at_end(fallback_bb);
+        let (body, after) = self.counted_loop(function, t_slot, threads, "parallel.forget")?;
+        self.builder.position_at_end(body);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        self.builder.build_call(release, &[job.into()], "").map_err(err)?;
+        self.counted_loop_next(t_slot, "parallel.forget")?;
+        self.builder.position_at_end(after);
+        self.builder.build_call(free, &[jobs.into()], "").map_err(err)?;
+        self.builder.build_unconditional_branch(serial_bb).map_err(err)?;
+
+        // The first block that failed: repeat its failing element here, where it fails for real.
+        self.builder.position_at_end(check_bb);
+        let (body, after) = self.counted_loop(function, t_slot, threads, "parallel.failed")?;
+        self.builder.position_at_end(body);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        let failed = self.builder.build_load(i64t, cell(self, job, 3)?, "failed").map_err(err)?.into_int_value();
+        let did = self.builder.build_int_compare(inkwell::IntPredicate::SGE, failed, i64t.const_zero(), "did").map_err(err)?;
+        let repeat_bb = self.ctx.append_basic_block(function, "parallel.repeat");
+        let fine_bb = self.ctx.append_basic_block(function, "parallel.fine");
+        self.builder.build_conditional_branch(did, repeat_bb, fine_bb).map_err(err)?;
+        self.builder.position_at_end(repeat_bb);
+        let next = self.builder.build_int_add(failed, i64t.const_int(1, false), "past").map_err(err)?;
+        self.gen_parallel_loop(tag, "again", name, &shared_vars, &items_name, &items.ty, element, &answer_ty,
+            result_ty, results_slot, failed, next, None)?;
+        let again = self.libc("burxt.clone.again", self.ctx.void_type().fn_type(&[], false));
+        self.builder.build_call(again, &[], "").map_err(err)?;
+        self.builder.build_unreachable().map_err(err)?;
+        self.builder.position_at_end(fine_bb);
+        self.counted_loop_next(t_slot, "parallel.failed")?;
+        self.builder.position_at_end(after);
+
+        // The copy home, in block order, then the clone's chunks are freed.
+        let part_name = format!("parallel{}.part", tag);
+        let part_slot = self.create_entry_alloca(&part_name, result_ty)?;
+        self.vars.insert(part_name.clone(), (part_slot, result_ty.clone()));
+        let k_name = format!("parallel{}.k", tag);
+        let k_slot = self.create_entry_alloca(&k_name, &Type::Int)?;
+        self.vars.insert(k_name.clone(), (k_slot, Type::Int));
+        let (body, after) = self.counted_loop(function, t_slot, threads, "parallel.home")?;
+        self.builder.position_at_end(body);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        let data = self.builder.build_load(i64t, cell(self, job, 4)?, "data").map_err(err)?.into_int_value();
+        let data = self.builder.build_int_to_ptr(data, ptr_t, "data_ptr").map_err(err)?;
+        let count = self.builder.build_load(i64t, cell(self, job, 5)?, "part_len").map_err(err)?.into_int_value();
+        let part = self.build_slice_value(result_ty, data, count, count)?;
+        self.builder.build_store(part_slot, part).map_err(err)?;
+        let (inner, inner_after) = self.counted_loop(function, k_slot, count, "parallel.copy")?;
+        self.builder.position_at_end(inner);
+        let read = TypedExpr {
+            ty: answer_ty.clone(),
+            kind: TypedExprKind::SliceIndex {
+                base: Box::new(TypedExpr { ty: result_ty.clone(), kind: TypedExprKind::Var(part_name.clone()) }),
+                index: Box::new(TypedExpr { ty: Type::Int, kind: TypedExprKind::Var(k_name.clone()) }),
+            },
+        };
+        let value = self.gen_expr(&read)?;
+        let value = self.gen_copy(&answer_ty, value)?;
+        self.build_push(result_ty, &answer_ty, results_slot, value)?;
+        self.counted_loop_next(k_slot, "parallel.copy")?;
+        self.builder.position_at_end(inner_after);
+        let t = self.builder.build_load(i64t, t_slot, "t").map_err(err)?.into_int_value();
+        let job = job_at(self, t)?;
+        self.builder.build_call(release, &[job.into()], "").map_err(err)?;
+        self.counted_loop_next(t_slot, "parallel.home")?;
+        self.builder.position_at_end(after);
+        self.builder.build_call(free, &[jobs.into()], "").map_err(err)?;
+        self.builder.build_unconditional_branch(done_bb).map_err(err)?;
+
+        self.builder.position_at_end(done_bb);
+        self.builder
+            .build_load(self.llvm_type(result_ty), results_slot, "answers")
+            .map_err(err)
+    }
+
+    /// `for slot in 0..bound`, the shape every loop above has. Leaves the builder nowhere; the
+    /// caller positions at `body`, emits, and ends with `counted_loop_next`, then goes on at `after`.
+    fn counted_loop(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        slot: PointerValue<'ctx>,
+        bound: IntValue<'ctx>,
+        stem: &str,
+    ) -> Result<(inkwell::basic_block::BasicBlock<'ctx>, inkwell::basic_block::BasicBlock<'ctx>), String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        self.builder.build_store(slot, i64t.const_zero()).map_err(err)?;
+        let head = self.ctx.append_basic_block(function, &format!("{}.head", stem));
+        let body = self.ctx.append_basic_block(function, &format!("{}.body", stem));
+        let after = self.ctx.append_basic_block(function, &format!("{}.after", stem));
+        self.builder.build_unconditional_branch(head).map_err(err)?;
+        self.builder.position_at_end(head);
+        let i = self.builder.build_load(i64t, slot, "i").map_err(err)?.into_int_value();
+        let more = self.builder.build_int_compare(inkwell::IntPredicate::SLT, i, bound, "more").map_err(err)?;
+        self.builder.build_conditional_branch(more, body, after).map_err(err)?;
+        self.loop_heads.push(head);
+        Ok((body, after))
+    }
+
+    fn counted_loop_next(&mut self, slot: PointerValue<'ctx>, _stem: &str) -> Result<(), String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let head = self.loop_heads.pop().ok_or("codegen bug: counted loop underflow")?;
+        let i = self.builder.build_load(i64t, slot, "i").map_err(err)?.into_int_value();
+        let next = self.builder.build_int_add(i, i64t.const_int(1, false), "next").map_err(err)?;
+        self.builder.build_store(slot, next).map_err(err)?;
+        self.builder.build_unconditional_branch(head).map_err(err)?;
+        Ok(())
+    }
+
+    fn call_int(&mut self, f: FunctionValue<'ctx>, args: &[BasicMetadataValueEnum<'ctx>]) -> Result<IntValue<'ctx>, String> {
+        match self.builder.build_call(f, args, "r").map_err(|e| e.to_string())?.try_as_basic_value() {
+            inkwell::values::ValueKind::Basic(v) => Ok(v.into_int_value()),
+            _ => Err("codegen bug: expected an integer".to_string()),
+        }
+    }
+
+    fn call_ptr(&mut self, f: FunctionValue<'ctx>, args: &[BasicMetadataValueEnum<'ctx>]) -> Result<PointerValue<'ctx>, String> {
+        match self.builder.build_call(f, args, "p").map_err(|e| e.to_string())?.try_as_basic_value() {
+            inkwell::values::ValueKind::Basic(v) => Ok(v.into_pointer_value()),
+            _ => Err("codegen bug: expected a pointer".to_string()),
+        }
+    }
+
+    /// `f(shared..., items[i])` for `i` in `[start, end)`, each answer pushed onto `results_slot`.
+    /// The call is an ordinary `Call` over hidden locals. `current`, in a clone, is the job cell
+    /// that says which element is running, so a failure can name it.
+    #[allow(clippy::too_many_arguments)]
+    fn gen_parallel_loop(
+        &mut self,
+        tag: usize,
+        which: &str,
+        name: &str,
+        shared_vars: &[(String, Type)],
+        items_name: &str,
+        items_ty: &Type,
+        element: &Type,
+        answer_ty: &Type,
+        result_ty: &Type,
+        results_slot: PointerValue<'ctx>,
+        start: IntValue<'ctx>,
+        end: IntValue<'ctx>,
+        current: Option<PointerValue<'ctx>>,
+    ) -> Result<(), String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let i_name = format!("parallel{}.{}.i", tag, which);
+        let i_slot = self.create_entry_alloca(&i_name, &Type::Int)?;
+        self.vars.insert(i_name.clone(), (i_slot, Type::Int));
+        self.builder.build_store(i_slot, start).map_err(err)?;
         let function = self
             .builder
             .get_insert_block()
@@ -5783,21 +6042,27 @@ impl<'ctx> CodeGen<'ctx> {
             .ok_or("codegen bug: parallel outside a function")?;
         let head = self.ctx.append_basic_block(function, "parallel.head");
         let body = self.ctx.append_basic_block(function, "parallel.call");
-        let done = self.ctx.append_basic_block(function, "parallel.done");
+        let done = self.ctx.append_basic_block(function, "parallel.end");
         self.builder.build_unconditional_branch(head).map_err(err)?;
         self.builder.position_at_end(head);
         let i = self.builder.build_load(i64t, i_slot, "i").map_err(err)?.into_int_value();
         let more = self
             .builder
-            .build_int_compare(inkwell::IntPredicate::SLT, i, len, "more")
+            .build_int_compare(inkwell::IntPredicate::SLT, i, end, "more")
             .map_err(err)?;
         self.builder.build_conditional_branch(more, body, done).map_err(err)?;
         self.builder.position_at_end(body);
-        let mut arguments = call_args;
+        if let Some(cell) = current {
+            self.builder.build_store(cell, i).map_err(err)?;
+        }
+        let mut arguments: Vec<TypedExpr> = shared_vars
+            .iter()
+            .map(|(n, t)| TypedExpr { ty: t.clone(), kind: TypedExprKind::Var(n.clone()) })
+            .collect();
         arguments.push(TypedExpr {
             ty: element.clone(),
             kind: TypedExprKind::SliceIndex {
-                base: Box::new(TypedExpr { ty: items.ty.clone(), kind: TypedExprKind::Var(items_name) }),
+                base: Box::new(TypedExpr { ty: items_ty.clone(), kind: TypedExprKind::Var(items_name.to_string()) }),
                 index: Box::new(TypedExpr { ty: Type::Int, kind: TypedExprKind::Var(i_name) }),
             },
         });
@@ -5806,15 +6071,152 @@ impl<'ctx> CodeGen<'ctx> {
             kind: TypedExprKind::Call { name: name.to_string(), arguments },
         };
         let answer = self.gen_expr(&call)?;
-        self.build_push(result_ty, &answer_ty, results_slot, answer)?;
+        self.build_push(result_ty, answer_ty, results_slot, answer)?;
         let i = self.builder.build_load(i64t, i_slot, "i").map_err(err)?.into_int_value();
         let next = self.builder.build_int_add(i, i64t.const_int(1, false), "next").map_err(err)?;
         self.builder.build_store(i_slot, next).map_err(err)?;
         self.builder.build_unconditional_branch(head).map_err(err)?;
         self.builder.position_at_end(done);
-        self.builder
-            .build_load(self.llvm_type(result_ty), results_slot, "answers")
-            .map_err(err)
+        Ok(())
+    }
+
+    /// The function each clone's thread runs: `ptr burxt.parallel.N(ptr job)`. It reads the
+    /// shared arguments and the array through the caller's own slots (the caller waits in the
+    /// join, so they are alive and nobody writes them), runs the loop over its block into its own
+    /// arena, and leaves its answers and its chunks in the job.
+    #[allow(clippy::too_many_arguments)]
+    fn parallel_worker(
+        &mut self,
+        tag: usize,
+        name: &str,
+        shared_vars: &[(String, Type)],
+        items_name: &str,
+        items_ty: &Type,
+        element: &Type,
+        answer_ty: &Type,
+        result_ty: &Type,
+    ) -> Result<FunctionValue<'ctx>, String> {
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let ptr_t = self.ctx.ptr_type(AddressSpace::default());
+        let saved_block = self.builder.get_insert_block();
+        let saved_vars = std::mem::take(&mut self.vars);
+        let saved_measure = self.current_measure.take();
+        let saved_heads = std::mem::take(&mut self.loop_heads);
+        let saved_location = if self.debug.is_some() {
+            let here = self.builder.get_current_debug_location();
+            self.builder.unset_current_debug_location();
+            here
+        } else {
+            None
+        };
+        let f = self.module.add_function(&format!("burxt.parallel.{}", tag), ptr_t.fn_type(&[ptr_t.into()], false), None);
+        let entry = self.ctx.append_basic_block(f, "entry");
+        self.builder.position_at_end(entry);
+        let job = f.get_first_param().ok_or("codegen bug: worker without a job")?.into_pointer_value();
+        let cell = |cg: &Self, k: u64| -> Result<PointerValue<'ctx>, String> {
+            unsafe {
+                cg.builder
+                    .build_gep(i64t, job, &[i64t.const_int(k, false)], "cell")
+                    .map_err(|e| e.to_string())
+            }
+        };
+        let enter = self.libc("burxt.clone.enter", i64t.fn_type(&[ptr_t.into()], false));
+        let floor = self.call_int(enter, &[job.into()])?;
+        // Zero where there are no threads: the guard keeps the floor `main` set.
+        let set_bb = self.ctx.append_basic_block(f, "floor");
+        let go_bb = self.ctx.append_basic_block(f, "go");
+        let has = self.builder.build_int_compare(inkwell::IntPredicate::NE, floor, i64t.const_zero(), "has").map_err(err)?;
+        self.builder.build_conditional_branch(has, set_bb, go_bb).map_err(err)?;
+        self.builder.position_at_end(set_bb);
+        let g = self.stack_floor_global();
+        self.builder.build_store(g.as_pointer_value(), floor).map_err(err)?;
+        self.builder.build_unconditional_branch(go_bb).map_err(err)?;
+        self.builder.position_at_end(go_bb);
+        for (k, (n, t)) in shared_vars.iter().enumerate() {
+            let at = self.builder.build_load(i64t, cell(self, 9 + k as u64)?, "shared").map_err(err)?.into_int_value();
+            let p = self.builder.build_int_to_ptr(at, ptr_t, "shared_ptr").map_err(err)?;
+            self.vars.insert(n.clone(), (p, t.clone()));
+        }
+        let at = self.builder.build_load(i64t, cell(self, 8)?, "items").map_err(err)?.into_int_value();
+        let p = self.builder.build_int_to_ptr(at, ptr_t, "items_ptr").map_err(err)?;
+        self.vars.insert(items_name.to_string(), (p, items_ty.clone()));
+        let results_slot = self.create_entry_alloca("answers", result_ty)?;
+        let empty = self.build_slice_value(result_ty, ptr_t.const_null(), i64t.const_zero(), i64t.const_zero())?;
+        self.builder.build_store(results_slot, empty).map_err(err)?;
+        let start = self.builder.build_load(i64t, cell(self, 0)?, "start").map_err(err)?.into_int_value();
+        let end = self.builder.build_load(i64t, cell(self, 1)?, "end").map_err(err)?.into_int_value();
+        let current = cell(self, 2)?;
+        self.gen_parallel_loop(tag, "clone", name, shared_vars, items_name, items_ty, element, answer_ty,
+            result_ty, results_slot, start, end, Some(current))?;
+        let answers = self.builder.build_load(self.llvm_type(result_ty), results_slot, "answers").map_err(err)?;
+        let data = self.builder.build_extract_value(answers.into_struct_value(), 0, "data").map_err(err)?;
+        let data = self.builder.build_ptr_to_int(data.into_pointer_value(), i64t, "data_at").map_err(err)?;
+        let count = self.builder.build_extract_value(answers.into_struct_value(), 1, "count").map_err(err)?;
+        self.builder.build_store(cell(self, 4)?, data).map_err(err)?;
+        self.builder.build_store(cell(self, 5)?, count).map_err(err)?;
+        let keep = self.libc("burxt.clone.keep", self.ctx.void_type().fn_type(&[ptr_t.into(), ptr_t.into()], false));
+        let table = self.heap_table(4096);
+        self.builder.build_call(keep, &[job.into(), table.as_pointer_value().into()], "").map_err(err)?;
+        self.builder.build_return(Some(&ptr_t.const_null())).map_err(err)?;
+
+        self.vars = saved_vars;
+        self.current_measure = saved_measure;
+        self.loop_heads = saved_heads;
+        if let Some(bb) = saved_block {
+            self.builder.position_at_end(bb);
+        }
+        if let Some(loc) = saved_location {
+            self.builder.set_current_debug_location(loc);
+        }
+        Ok(f)
+    }
+
+    /// N12 §6, once the target is known: link the clone runtime into a program that uses
+    /// `parallel`, and on a target with threads make the per-thread state thread-local and route
+    /// every runtime error through the wrappers that keep a clone quiet. A program without
+    /// `parallel` is untouched, byte for byte.
+    pub fn link_clone_runtime(&self, threads: bool) -> Result<(), String> {
+        if !self.uses_parallel || self.clone_runtime_linked.get() {
+            return Ok(());
+        }
+        self.clone_runtime_linked.set(true);
+        let text = if threads {
+            for g in ["burxt.heap.next", "burxt.heap.table", "burxt.heap.shift", "burxt.stack_floor",
+                "burxt.handle.where", "burxt.handle.generation", "burxt.handle.tag", "burxt.handle.next"] {
+                if let Some(global) = self.module.get_global(g) {
+                    global.set_thread_local(true);
+                }
+            }
+            for (old, new) in [("exit", "burxt.exit"), ("fputs", "burxt.fputs"),
+                ("fprintf", "burxt.fprintf"), ("dprintf", "burxt.dprintf")] {
+                if let Some(f) = self.module.get_function(old) {
+                    let wrapper = match self.module.get_function(new) {
+                        Some(w) => w,
+                        None => self.module.add_function(new, f.get_type(), None),
+                    };
+                    f.replace_all_uses_with(wrapper);
+                }
+            }
+            CLONE_RUNTIME
+        } else {
+            CLONE_RUNTIME_WITHOUT_THREADS
+        };
+        // LLVM parses IR text from a NUL-terminated buffer.
+        let terminated = format!("{}\0", text);
+        let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(terminated.as_bytes(), "clone");
+        let runtime = self
+            .ctx
+            .create_module_from_ir(buffer)
+            .map_err(|e| format!("codegen bug: the clone runtime does not parse: {}", e))?;
+        self.module
+            .link_in_module(runtime)
+            .map_err(|e| format!("codegen bug: the clone runtime does not link: {}", e))
+    }
+
+    /// Whether the program used `parallel`, so the link adds the threads library.
+    pub fn uses_parallel(&self) -> bool {
+        self.uses_parallel
     }
 
     /// Whether a copy of this type has anything to do: does it hold an array, at any depth?
@@ -8592,6 +8994,7 @@ impl<'ctx> CodeGen<'ctx> {
             )
             .ok_or("failed to create target machine")?;
         self.stamp_target(&triple, &tm);
+        self.link_clone_runtime(target_has_clone_threads(&triple.as_str().to_string_lossy()))?;
         Ok(())
     }
 
@@ -8666,6 +9069,7 @@ impl<'ctx> CodeGen<'ctx> {
             .ok_or("failed to create target machine")?;
 
         self.stamp_target(&triple, &tm);
+        self.link_clone_runtime(target_has_clone_threads(&triple.as_str().to_string_lossy()))?;
 
         // The optimisation level on a TargetMachine governs instruction selection and
         // scheduling — it does NOT run the mid-level IR pipeline, and `write_to_file`
@@ -8823,4 +9227,295 @@ fn decimal_with_rounding(ty: &Type) -> Result<(u32, Rounding), String> {
             other
         )),
     }
+}
+
+/// N12 §6: the clone runtime, linked into a program that uses `parallel` on a target with threads.
+/// The same text is in `src/burxt-compiler/emit.bx`; a test holds the two equal.
+pub const CLONE_RUNTIME: &str = r#"; ---- N12 clone runtime (shared by both compilers) ----
+@burxt.clone = thread_local global ptr null
+@burxt.clone.env = private unnamed_addr constant [14 x i8] c"BURXT_THREADS\00"
+@burxt.clone.again_msg = private unnamed_addr constant [203 x i8] c"burxt runtime error: a call inside `parallel` failed on another core and succeeded when it was repeated here, so the failure came from the machine (its memory or a thread's stack), not from the program\0A\00"
+
+declare i32 @pthread_create(ptr, ptr, ptr, ptr)
+declare i32 @pthread_join(i64, ptr)
+declare void @pthread_exit(ptr) noreturn
+declare i32 @pthread_attr_init(ptr)
+declare i32 @pthread_attr_setstacksize(ptr, i64)
+declare i32 @pthread_attr_destroy(ptr)
+declare i64 @sysconf(i32)
+declare ptr @getenv(ptr)
+declare i64 @strtol(ptr, ptr, i32)
+declare ptr @malloc(i64)
+declare void @free(ptr)
+declare void @exit(i32) noreturn
+declare i32 @dprintf(i32, ptr, ...)
+declare i32 @fprintf(ptr, ptr, ...)
+declare i32 @fputs(ptr, ptr)
+
+define i64 @burxt.clone.threads(i64 %n) {
+entry:
+  %me = load ptr, ptr @burxt.clone
+  %nested = icmp ne ptr %me, null
+  br i1 %nested, label %one, label %ask
+ask:
+  %env = call ptr @getenv(ptr @burxt.clone.env)
+  %unset = icmp eq ptr %env, null
+  br i1 %unset, label %cores, label %told
+told:
+  %t = call i64 @strtol(ptr %env, ptr null, i32 10)
+  br label %clamp
+cores:
+  %c = call i64 @sysconf(i32 84)
+  br label %clamp
+clamp:
+  %k = phi i64 [ %t, %told ], [ %c, %cores ]
+  %low = icmp slt i64 %k, 1
+  %high = icmp sgt i64 %k, 1024
+  %bad = or i1 %low, %high
+  %k1 = select i1 %bad, i64 1, i64 %k
+  %more = icmp sgt i64 %k1, %n
+  %k2 = select i1 %more, i64 %n, i64 %k1
+  %none = icmp slt i64 %k2, 1
+  %k3 = select i1 %none, i64 1, i64 %k2
+  ret i64 %k3
+one:
+  ret i64 1
+}
+
+; Spawn one thread per job, `cells` i64s apart, and join them all. A job whose thread cannot be
+; created is marked -2, not run here: running it on this thread would mark this thread a clone.
+; The caller then runs the whole loop itself, which gives the same answer, only slower.
+define void @burxt.clone.run(ptr %worker, ptr %jobs, i64 %count, i64 %cells) {
+entry:
+  %attr = alloca [16 x i64]
+  %ai = call i32 @pthread_attr_init(ptr %attr)
+  %as = call i32 @pthread_attr_setstacksize(ptr %attr, i64 16777216)
+  %bytes = mul i64 %count, 8
+  %ids = call ptr @malloc(i64 %bytes)
+  %stride = mul i64 %cells, 8
+  br label %spawn
+spawn:
+  %i = phi i64 [ 0, %entry ], [ %i1, %spawned ]
+  %go = icmp slt i64 %i, %count
+  br i1 %go, label %one, label %join
+one:
+  %off = mul i64 %i, %stride
+  %job = getelementptr i8, ptr %jobs, i64 %off
+  %id = getelementptr i64, ptr %ids, i64 %i
+  %r = call i32 @pthread_create(ptr %id, ptr %attr, ptr %worker, ptr %job)
+  %failed = icmp ne i32 %r, 0
+  br i1 %failed, label %inline, label %spawned
+inline:
+  store i64 0, ptr %id
+  %at3 = getelementptr i64, ptr %job, i64 3
+  store i64 -2, ptr %at3
+  br label %spawned
+spawned:
+  %i1 = add i64 %i, 1
+  br label %spawn
+join:
+  %j = phi i64 [ 0, %spawn ], [ %j1, %joined ]
+  %more = icmp slt i64 %j, %count
+  br i1 %more, label %wait, label %done
+wait:
+  %jid = getelementptr i64, ptr %ids, i64 %j
+  %tid = load i64, ptr %jid
+  %ran_here = icmp eq i64 %tid, 0
+  br i1 %ran_here, label %joined, label %really
+really:
+  %jr = call i32 @pthread_join(i64 %tid, ptr null)
+  br label %joined
+joined:
+  %j1 = add i64 %j, 1
+  br label %join
+done:
+  call void @free(ptr %ids)
+  %ad = call i32 @pthread_attr_destroy(ptr %attr)
+  ret void
+}
+
+; A worker's first act: say this thread is a clone, and where its stack ends (16 MiB less a margin).
+define i64 @burxt.clone.enter(ptr %job) {
+entry:
+  store ptr %job, ptr @burxt.clone
+  %here = alloca i8
+  %sp = ptrtoint ptr %here to i64
+  %floor = sub i64 %sp, 16252928
+  ret i64 %floor
+}
+
+; A worker's last act: hand its chunks to the job, so the caller can free them after the copy home.
+define void @burxt.clone.keep(ptr %job, ptr %table) {
+entry:
+  %list = call ptr @malloc(i64 32768)
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %entry ], [ %i1, %next ]
+  %n = phi i64 [ 0, %entry ], [ %n2, %next ]
+  %go = icmp slt i64 %i, 4096
+  br i1 %go, label %look, label %done
+look:
+  %slot = getelementptr ptr, ptr %table, i64 %i
+  %chunk = load ptr, ptr %slot
+  %empty = icmp eq ptr %chunk, null
+  br i1 %empty, label %next, label %take
+take:
+  %to = getelementptr ptr, ptr %list, i64 %n
+  store ptr %chunk, ptr %to
+  %n1 = add i64 %n, 1
+  br label %next
+next:
+  %n2 = phi i64 [ %n, %look ], [ %n1, %take ]
+  %i1 = add i64 %i, 1
+  br label %scan
+done:
+  %at6 = getelementptr i64, ptr %job, i64 6
+  store ptr %list, ptr %at6
+  %at7 = getelementptr i64, ptr %job, i64 7
+  store i64 %n, ptr %at7
+  ret void
+}
+
+define void @burxt.clone.release(ptr %job) {
+entry:
+  %at6 = getelementptr i64, ptr %job, i64 6
+  %list = load ptr, ptr %at6
+  %none = icmp eq ptr %list, null
+  br i1 %none, label %out, label %start
+start:
+  %at7 = getelementptr i64, ptr %job, i64 7
+  %n = load i64, ptr %at7
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %start ], [ %i1, %body ]
+  %go = icmp slt i64 %i, %n
+  br i1 %go, label %body, label %done
+body:
+  %slot = getelementptr ptr, ptr %list, i64 %i
+  %chunk = load ptr, ptr %slot
+  call void @free(ptr %chunk)
+  %i1 = add i64 %i, 1
+  br label %loop
+done:
+  call void @free(ptr %list)
+  br label %out
+out:
+  ret void
+}
+
+define ptr @burxt.clone.jobs(i64 %bytes) {
+entry:
+  %p = call ptr @malloc(i64 %bytes)
+  ret ptr %p
+}
+define void @burxt.clone.forget_jobs(ptr %jobs) {
+entry:
+  call void @free(ptr %jobs)
+  ret void
+}
+define void @burxt.clone.again() noreturn {
+entry:
+  %w = call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @burxt.clone.again_msg)
+  call void @exit(i32 70)
+  unreachable
+}
+
+; Every runtime error ends here. On the caller's thread it is `exit`; in a clone it records which
+; element failed and ends only this thread, and the caller repeats that element to fail for real.
+define void @burxt.exit(i32 %code) noreturn {
+entry:
+  %job = load ptr, ptr @burxt.clone
+  %mine = icmp eq ptr %job, null
+  br i1 %mine, label %really, label %clone
+really:
+  call void @exit(i32 %code)
+  unreachable
+clone:
+  %at2 = getelementptr i64, ptr %job, i64 2
+  %current = load i64, ptr %at2
+  %at3 = getelementptr i64, ptr %job, i64 3
+  store i64 %current, ptr %at3
+  call void @pthread_exit(ptr null)
+  unreachable
+}
+
+; A clone says nothing: the caller repeats the failing element and says it once, in order.
+define i32 @burxt.dprintf(i32 %fd, ptr %format, ...) {
+entry:
+  %job = load ptr, ptr @burxt.clone
+  %quiet = icmp ne ptr %job, null
+  br i1 %quiet, label %hush, label %say
+hush:
+  ret i32 0
+say:
+  %r = musttail call i32 (i32, ptr, ...) @dprintf(i32 %fd, ptr %format, ...)
+  ret i32 %r
+}
+
+define i32 @burxt.fprintf(ptr %stream, ptr %format, ...) {
+entry:
+  %job = load ptr, ptr @burxt.clone
+  %quiet = icmp ne ptr %job, null
+  br i1 %quiet, label %hush, label %say
+hush:
+  ret i32 0
+say:
+  %r = musttail call i32 (ptr, ptr, ...) @fprintf(ptr %stream, ptr %format, ...)
+  ret i32 %r
+}
+
+define i32 @burxt.fputs(ptr %text, ptr %stream) {
+entry:
+  %job = load ptr, ptr @burxt.clone
+  %quiet = icmp ne ptr %job, null
+  br i1 %quiet, label %hush, label %say
+hush:
+  ret i32 0
+say:
+  %r = call i32 @fputs(ptr %text, ptr %stream)
+  ret i32 %r
+}
+"#;
+
+/// The same names for a target without threads, where every `parallel` is the ordinary loop.
+pub const CLONE_RUNTIME_WITHOUT_THREADS: &str = r#"; ---- N12 clone runtime, for a target without threads: every `parallel` is the ordinary loop ----
+define i64 @burxt.clone.threads(i64 %n) {
+entry:
+  ret i64 1
+}
+define void @burxt.clone.run(ptr %worker, ptr %jobs, i64 %count, i64 %cells) {
+entry:
+  unreachable
+}
+define i64 @burxt.clone.enter(ptr %job) {
+entry:
+  ret i64 0
+}
+define void @burxt.clone.keep(ptr %job, ptr %table) {
+entry:
+  ret void
+}
+define void @burxt.clone.release(ptr %job) {
+entry:
+  ret void
+}
+define ptr @burxt.clone.jobs(i64 %bytes) {
+entry:
+  unreachable
+}
+define void @burxt.clone.forget_jobs(ptr %jobs) {
+entry:
+  ret void
+}
+define void @burxt.clone.again() {
+entry:
+  unreachable
+}
+"#;
+
+/// N12 §6: the targets whose `parallel` runs on threads. wasm32 has none; Windows is not yet measured
+/// (llvm-mingw links winpthreads, but `sysconf` and the link line are unverified), so it gets the
+/// runtime whose every answer is "one clone": the same results, without the speed.
+pub fn target_has_clone_threads(triple: &str) -> bool {
+    !(triple.contains("wasm") || triple.contains("windows") || triple.contains("mingw"))
 }
