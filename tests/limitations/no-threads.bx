@@ -1,9 +1,10 @@
-// CLAIM: No threads. Processes, yes
+// CLAIM: Threads only through `parallel`. No async, no channels
 // HOLDS: refused
 // REFUSED-BECAUSE: expected a type, found `function`
-// WHY: threads need `pthread_create`, which takes a FUNCTION POINTER — C calling back into
-//      Burxt, the door this page says is shut. A signature that names a Burxt function as a
-//      C argument is the smallest way to ask for it.
+// WHY: a thread you start yourself needs `pthread_create`, which takes a FUNCTION POINTER — C
+//      calling back into Burxt, the door this page says is shut. `parallel` starts its threads
+//      from a worker the compiler generates, so no Burxt function crosses into C. A signature
+//      that names a Burxt function as a C argument is the smallest way to ask for the other kind.
 external function pthread_create(thread: CPointer, attributes: CPointer,
         start: function() -> Int, argument: CPointer) -> CInt;
 region main { print(1); }

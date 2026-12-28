@@ -64,7 +64,7 @@ Burxt manages its own installation:
 
 ```sh
 burxt update            # the newest release
-burxt update 1.11.0     # exactly 1.11.0, to stay on a known version
+burxt update 1.12.0     # exactly 1.12.0, to stay on a known version
 burxt uninstall         # remove it
 ```
 

@@ -77,10 +77,27 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.11.0
+## Status — 1.12.0
 
-**Released.** 1.11.0 runs natively on Windows, installs with one command everywhere, and makes Burxt
-its own package manager.
+**Released.** 1.12.0 runs a pure function on every core with the same answer as the plain loop, and
+the programs both compilers build are faster.
+
+- **`parallel f(shared, items)`**: calls a `pure` function once per element on every core, and the
+  answer is bit-identical to the ordinary loop on 1 core or 64; if calls fail, the program fails
+  exactly as the loop would. 12.5x on 22 cores. `BURXT_THREADS=n` sets the count.
+  [The guide](docs/guide/06-effects.md) has the rules.
+- **Faster programs, from both compilers**: an executable is optimized as one whole program,
+  multiplication is one `imul` and an overflow check, a bounds check is one unsigned compare, the
+  stack guard is two instructions and waits for a recursion's base cases, and blocks are laid out
+  to minimise taken jumps. The Burxt-written compiler now runs LLVM's optimizer (its programs were
+  2-5x slower) and stops releasing memory a loop never allocated.
+- **`reserve(xs, n)`**: an array's room, made once, for a loop that knows how many it will push.
+- **Fixed**: an alias could write through a name that cannot write, even inside a `pure` function.
+  A store into a writable place now copies when it may share with a read-only one, and
+  `copy_of(x)` gives a value that shares nothing with `x`.
+
+1.11.0 runs natively on Windows, installs with one command everywhere, and makes Burxt its own
+package manager.
 
 - **Windows**: a native `burxt.exe`, installed by `irm https://burxt-lang.org/install.ps1 | iex` with
   no WSL, no Docker and no administrator rights. The compiler on Windows is the one written in
@@ -380,7 +397,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.11.0
+V=1.12.0
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 

@@ -258,6 +258,30 @@ error: `pure function f` cannot also `touches files`: `pure` means the answer de
 
 Use `pure` for a calculation. Use `touches` for a function that reaches the world and says so.
 
+### `parallel`: a pure function on every core
+
+Because a `pure` function cannot write anything another call can see, many calls of one can run at
+once without a lock. `parallel` does that:
+
+```burxt
+pure function score(weight: Int, n: Int) -> Int {
+    return n * n * weight;
+}
+
+let ns: [Int] = [1, 2, 3, 4];
+let scores: [Int] = parallel score(10, ns);    // [10, 40, 90, 160]
+```
+
+It calls `score(10, ns[i])` for every element, on as many threads as the machine has cores, and
+answers the results in the order of `ns`. Every argument but the last is shared, read-only; the last
+is an array, handed out one element per call. The answer is **the same, bit for bit, as the
+ordinary loop** on 1 core or 64, and if calls fail, the program fails exactly as the loop would, at
+the lowest-numbered element. `BURXT_THREADS=n` sets the number of threads; `1` is the loop itself.
+
+The callee must be a named `pure function` that is not generic, and its answer may not hold a
+`String` or a handle (v1). Each is refused with its reason. In WebAssembly the same code runs on
+one thread, with the same answers.
+
 ## Why it is built this way
 {: #why-it-is-built-this-way}
 

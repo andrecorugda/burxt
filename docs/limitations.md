@@ -157,19 +157,28 @@ binary freely; do not `print` it.**
 Reported by the BMX session against published 1.6.0 and measured with the star-burxt session,
 2026-08-21.
 
-### No threads. Processes, yes
+### Threads only through `parallel`. No async, no channels
 
-No threads, no async, no channels. `os_fork` and `os_wait_for_child` in `lib/os.bx` are what a Burxt
-program has for doing more than one thing at once, and a pre-forked server is written with them
-today.
+Since 1.12.0, `parallel f(shared, items)` runs a `pure` function on every core, with an answer that
+is bit-identical to the ordinary loop on any number of cores ([the guide](guide/06-effects.md)).
+That is the only way a Burxt program has threads. There is no thread you start yourself, no async,
+no channels, and no shared memory you can write to: two calls of a `pure` function cannot write
+anything the other can see, so there is nothing to lock.
 
-Threads need `pthread_create`, which takes a **function pointer** — C calling back into Burxt, which
-is the door below that is genuinely still shut.
+What `parallel` does not do yet (v1), each refused with its reason:
 
-The sequencing is deliberate rather than disinterested. The intended claim is that *two threads
-cannot corrupt a balance*, derived from a declared invariant rather than from a lock somebody
-remembered, and shipping that half-done would be worse than not shipping it. Separate processes get
-the same guarantee the coarse way: two workers share no memory, so there is nothing to corrupt.
+- **Bring a `String` home.** A string a clone builds lives in memory freed when the clone ends.
+  Copying strings home is the fix, deferred until a program needs it.
+- **Pass or return a handle.** A clone's handle table is its own.
+- **Call a generic function.** Wrap it in a concrete `pure function`.
+- **Use the cores in WebAssembly**, which has no threads: the same code runs on one thread there,
+  with the same answers.
+- **Count macOS cores correctly.** The default count uses Linux's number for the query; the answers
+  stay identical, and `BURXT_THREADS=n` sets the count.
+
+For work that is not a pure calculation, `os_fork` and `os_wait_for_child` in `lib/os.bx` give
+separate processes, and a pre-forked server is written with them today. Two workers share no
+memory, so there is nothing to corrupt.
 
 ### TCP, HTTP and TLS, yes. No DNS
 
