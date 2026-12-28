@@ -9790,8 +9790,9 @@ fn the_reference_is_not_stale() {
             // package entry drifted was told to go look at a compiler that had nothing to do with
             // it. The generator's own `--check` already names the file and the command; this says
             // only what it can know, which is that the two disagree.
-            "{} is out of date. Regenerate it:\n    python3 {}\n{}{}",
+            "{} is out of date. Regenerate it:\n    {} {}\n{}{}",
             what,
+            if script.ends_with(".bx") { "burxt run" } else { "python3" },
             script,
             String::from_utf8_lossy(&checked.stdout),
             String::from_utf8_lossy(&checked.stderr)

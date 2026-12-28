@@ -172,6 +172,10 @@
           id: split-a-string
         - name: "…see everything a module offers"
           id: see-everything-a-module-offers
+        - name: "…install, update or remove Burxt"
+          id: install-update-or-remove-burxt
+        - name: "…use someone else's package"
+          id: use-someone-elses-package
         - name: "…find out why it refused"
           id: find-out-why-it-refused
         - name: "…learn it properly rather than looking things up"

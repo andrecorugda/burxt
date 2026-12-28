@@ -92,19 +92,21 @@ language that demands a wrapper around five lines discourages the checking those
 ## A step closer
 {: #a-step-closer}
 
-**You need neither Rust nor LLVM.** A release is one binary with LLVM inside it. Clone the
-repository for its install script, and the script picks the tarball for your machine:
+**You need neither Rust nor LLVM.** One command installs Burxt, and brings what it needs with it:
+the C toolchain `burxt build` links with, and git for packages.
 
 ```sh
-git clone https://github.com/andrecorugda/burxt && cd burxt
-V={{ site.burxt_version }}
-sh scripts/install.sh \
-  https://github.com/andrecorugda/burxt/releases/download/v$V/burxt-$V-$(uname -s | tr 'A-Z' 'a-z')-$(uname -m).tar.gz
+curl -fsSL https://burxt-lang.org/install.sh | sh          # Linux and macOS
 ```
 
-`burxt build` links with your system's C compiler (`cc`), so have one installed. Building the
-compiler itself from source is the only step that needs Rust and LLVM 18; the
-[install page]({{ site.baseurl }}/install/) covers both.
+```powershell
+irm https://burxt-lang.org/install.ps1 | iex                # Windows 10 and 11, in PowerShell
+```
+
+Open a new terminal, and Burxt works from any folder. It manages itself from then on: `burxt update`
+for the newest release, `burxt update {{ site.burxt_version }}` to stay on exactly that one, and
+`burxt uninstall` to remove it. Building the compiler itself from source is the only step that needs
+Rust and LLVM 18; the [install page]({{ site.baseurl }}/install/) covers every way.
 
 Nothing to install at all? [Try it in your browser at play.burxt-lang.org](https://play.burxt-lang.org):
 write a program and run it, with the compiler checking as you type. The playground is itself Burxt,
@@ -235,7 +237,7 @@ nothing.
 
 **Burxt {{ site.burxt_version }} is released**, and what that means here is narrow and checkable: you can write a
 program, test it, debug it with a real debugger, depend on other people's code with a lockfile that
-pins commits, and ship it to a machine with neither Rust nor LLVM installed. The standard library is
+pins commits (`burxt add star`, and `burxt update star` later), and ship it to a machine with neither Rust nor LLVM installed. The standard library is
 **31 modules**.
 
 What is still missing is named rather than implied: no threads, and no DNS.

@@ -336,6 +336,8 @@ increment
       <h2>Ready for real programs, honest about the gaps</h2>
       <ul class="facts">
         <li><strong>Version 1.11.0.</strong> The compiler is written in Burxt and compiles itself to a byte-identical copy.</li>
+        <li><strong>Linux, macOS and Windows.</strong> A native <code>burxt.exe</code>, one install command on each, and <code>burxt update</code> to move to a new release or stay on one.</li>
+        <li><strong>Its own package manager.</strong> <code>burxt add star</code> brings star and what it needs, pinned in a lockfile; <code>burxt update star</code> moves it later.</li>
         <li><strong>Small, native binaries.</strong> About 16 KB, linking nothing but libc. No runtime, no VM, no garbage collector.</li>
         <li><strong>Checked when it runs, not proved.</strong> A broken rule stops the program at that line. Burxt does not prove code correct ahead of time.</li>
         <li><strong>Not there yet:</strong> threads and DNS. <a href="{{ site.baseurl }}/limitations.html">Every gap is named, with its reason →</a></li>
@@ -356,10 +358,17 @@ increment
   <div class="band-in">
     <h2>Start in five minutes</h2>
     <ol class="steps">
-      <li><span>1</span><div><strong>Install</strong><p>One script for Linux and macOS. No Rust, no LLVM.</p><a href="{{ site.baseurl }}/install/">Install →</a></div></li>
+      <li><span>1</span><div><strong>Install</strong><p>One command on Linux, macOS or Windows, below. It brings everything Burxt needs. No Rust, no LLVM, no WSL.</p><a href="{{ site.baseurl }}/install/">Every system, step by step →</a></div></li>
       <li><span>2</span><div><strong>Write two lines</strong><p><code>print("hello");</code> is a whole program. There is no <code>main</code> to declare.</p><a href="{{ site.baseurl }}/guide/01-getting-started.html">Getting started →</a></div></li>
       <li><span>3</span><div><strong>Break a rule on purpose</strong><p>See the compiler's message. Each one names the rule and shows the fix.</p><a href="{{ site.baseurl }}/refused/">What it refuses →</a></div></li>
     </ol>
+    <div class="install-lines">
+      <p>Linux and macOS, in a terminal</p>
+      <pre><code>curl -fsSL https://burxt-lang.org/install.sh | sh</code></pre>
+      <p>Windows 10 and 11, in PowerShell</p>
+      <pre><code>irm https://burxt-lang.org/install.ps1 | iex</code></pre>
+      <p>Then <code>burxt new my-app</code>, and later <code>burxt update</code> to move to a new release.</p>
+    </div>
     <div class="cta">
       <a class="btn ghost" href="{{ site.baseurl }}/guide/01-getting-started.html">Take the tour</a>
       <a class="btn" href="https://play.burxt-lang.org">Try it in your browser</a>

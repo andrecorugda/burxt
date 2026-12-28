@@ -296,8 +296,9 @@ answers `Option<[Int]>` and is the door for data that is not text.
 ### Nothing runs on a phone or in a browser yet
 
 Objects compile for eight targets including `wasm32`, `aarch64-apple-darwin` and
-`x86_64-pc-windows-msvc`, and **the IR is byte-identical across all of them**. What is missing is
-linking: a sysroot per platform, Android's NDK and JNI shell, iOS signing, and a wasm host. That is
+`x86_64-pc-windows-msvc`, and **the IR is byte-identical across all of them**. Desktops link: Linux,
+macOS, and since 1.11.0 Windows natively (`x86_64-pc-windows-gnu`, through llvm-mingw, which the
+Windows installer brings). What is missing for the rest is linking: a sysroot per platform, Android's NDK and JNI shell, iOS signing, and a wasm host. That is
 packaging work rather than compiler work.
 
 ### Other absences

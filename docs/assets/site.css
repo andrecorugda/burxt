@@ -1458,6 +1458,9 @@ footer a { color: var(--accent); }
 .home .steps strong { display: block; font-size: 17px; }
 .home .steps p { margin: .3rem 0 .5rem; font-size: 15px; line-height: 1.5; }
 .home .steps a { font-size: 14px; font-weight: 500; }
+.home .install-lines { max-width: 34rem; margin: 1.75rem auto 0; text-align: left; }
+.home .install-lines p { margin: .9rem 0 .35rem; font-size: 14px; color: var(--ink-2); }
+.home .install-lines pre { margin: 0; padding: .7rem .9rem; border-radius: 10px; overflow-x: auto; }
 .home .start .cta { margin-top: 2.25rem; display: flex; gap: .75rem; justify-content: center; flex-wrap: wrap; }
 
 .tryit > .code:first-child, .tryit > pre:first-child { margin-top: 0; }
