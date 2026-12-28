@@ -17667,3 +17667,89 @@ fn parallel_answers_the_same_for_every_number_of_threads() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Stage-1's `burxt build` runs LLVM's optimizer. For its whole life it ran only `llc`, whose `-O2`
+/// is the code generator's level and inlines nothing, so a program built by stage-1 ran 2 to 5 times
+/// slower than the same program built by stage-0 (collatz: 3,993 ms against 899, measured
+/// 2026-12-28 in a side-by-side against another language). Nothing failed, because every answer was
+/// still right: speed was the one property no fixture could see.
+///
+/// The margin is 2x on the best of three runs, against a gap that was 4.5x, so a busy machine does
+/// not fail it and the old pipeline cannot pass it. Checked in reverse once by hand: with `opt`
+/// hidden (a prefix holding only `llc`), stage-1 warns that it built without the optimizer and this
+/// test fails.
+#[test]
+fn a_program_built_by_stage_1_runs_as_fast_as_one_built_by_stage_0() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let llc = llc_path();
+    if !llc.exists() {
+        eprintln!("skipping: {} is not installed", llc.display());
+        return;
+    }
+    let scratch = scratch_dir("stage1-speed");
+    fs::create_dir_all(&scratch).unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(scratch.join("stage1"))
+        .current_dir(&scratch)
+        .output()
+        .expect("failed to spawn burxt");
+    assert!(built.status.success(), "stage-1 did not compile");
+    let src = scratch.join("collatz.bx");
+    fs::write(
+        &src,
+        "pure function collatz(limit: Int) -> Int {\n\
+           let mutable best: Int = 0;\n\
+           let mutable best_at: Int = 0;\n\
+           for start in 1..limit {\n\
+             let mutable x: Int = start;\n\
+             let mutable steps: Int = 0;\n\
+             while x != 1 {\n\
+               if remainder(x, 2) == 0 { x = divide_floor(x, 2); } else { x = 3 * x + 1; }\n\
+               steps = steps + 1;\n\
+             }\n\
+             if steps > best { best = steps; best_at = start; }\n\
+           }\n\
+           return best_at * 1000 + best;\n\
+         }\n\
+         print(collatz(1500000));\n",
+    )
+    .unwrap();
+    let zero = scratch.join("by-stage0");
+    let one = scratch.join("by-stage1");
+    let a = Command::new(env!("CARGO_BIN_EXE_burxt")).arg("build").arg(&src).arg("-o").arg(&zero)
+        .current_dir(&scratch).output().expect("stage-0");
+    assert!(a.status.success(), "stage-0 did not build the program");
+    let b = Command::new(scratch.join("stage1")).arg("build").arg(&src).arg("-o").arg(&one)
+        .current_dir(&scratch).output().expect("stage-1");
+    assert!(b.status.success(), "stage-1 did not build the program:\n{}", String::from_utf8_lossy(&b.stderr));
+    assert!(
+        !String::from_utf8_lossy(&b.stderr).contains("without LLVM's optimizer"),
+        "stage-1 built without the optimizer:\n{}",
+        String::from_utf8_lossy(&b.stderr)
+    );
+    let best = |exe: &Path| -> (std::time::Duration, String) {
+        let mut fastest = std::time::Duration::MAX;
+        let mut printed = String::new();
+        for _ in 0..3 {
+            let started = std::time::Instant::now();
+            let out = Command::new(exe).output().expect("run");
+            fastest = fastest.min(started.elapsed());
+            printed = String::from_utf8_lossy(&out.stdout).to_string();
+        }
+        (fastest, printed)
+    };
+    let (t0, out0) = best(&zero);
+    let (t1, out1) = best(&one);
+    assert_eq!(out0, "1117065527\n", "stage-0's program printed {:?}", out0);
+    assert_eq!(out1, out0, "the two programs disagree");
+    assert!(
+        t1 <= t0 * 2,
+        "a program built by stage-1 took {:?}, the same program built by stage-0 {:?}: more than twice \
+         as long. Stage-1's `burxt build` must run `opt -O2` before `llc`.",
+        t1,
+        t0
+    );
+}

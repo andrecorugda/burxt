@@ -329,6 +329,18 @@ function llc_command() -> String touches input {
     return prefix + "/bin/llc";
 }
 
+// `opt`, beside `llc` in the same LLVM: Debian's directory, `LLVM_SYS_181_PREFIX`, Homebrew's keg.
+//
+// **`llc` alone does not optimize a program.** Its `-O2` is the code generator's level (instruction
+// selection, registers); the passes that inline, hoist and simplify loops are `opt`'s. Stage-1 ran
+// only `llc` for its whole life, and its programs ran 2 to 5 times slower than the same program from
+// stage-0, which runs the pass pipeline in-process (measured 2026-12-28: collatz 3,993 ms against
+// 899; 1,079 once `opt -O2` ran first). Windows never had the gap, because `clang -O2` runs both.
+function opt_command() -> String touches input {
+    let llc: String = llc_command();
+    return substring(llc, 0, len(llc) - 3) + "opt";
+}
+
 // `byte_as_string(b)` used to be DECLARED HERE, as a table of the 95 printable ASCII bytes plus
 // three whitespace ones, and it `exit(2)`-ed on anything else — so `burxt check -` could not read a
 // source file containing a single non-ASCII character from a pipe. **It is a BUILTIN now (roadmap
@@ -1823,8 +1835,21 @@ if command == "build" || command == "run" {
         // their stack frames) several times larger than the same program on Linux.
         assembled = system(windows_command(windows_clang() + " -O2 -Wno-override-module -c -o " + windows_path(object) + " " + windows_path(ll)));
     } else {
+        // `opt -O2` first, with the same triple as `llc`: the IR names no target, and the optimizer
+        // would otherwise assume a 64-bit pointer on wasm32. If `opt` cannot run, the program is
+        // still built, unoptimized, and the build says so rather than refusing.
+        let optimized: String = output + ".bc";
+        let mutable assembling: String = ll;
+        let improved: Int = system(opt_command() + " -O2" + machine + " -o " + optimized + " " + ll);
+        if improved == 0 {
+            assembling = optimized;
+        } else {
+            print_error("burxt: `" + opt_command() + "` could not optimize " + ll
+                    + ", so this program is built without LLVM's optimizer and will run slower");
+        }
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
-                + machine + " -o " + object + " " + ll);
+                + machine + " -o " + object + " " + assembling);
+        let cleared: Int = system("rm -f " + optimized);
     }
     if windows && assembled == 9009 {
         // 9009 is cmd.exe's "is not recognized": no clang at all, which is an install problem,
