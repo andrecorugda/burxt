@@ -166,8 +166,8 @@ function std_roots() -> String touches input, files {
             roots = named;
         }
     }
-    if argument_count() > 0 {
-        let exe: String = argument(0);
+    let exe: String = own_path();
+    if len(exe) > 0 {
         let bin_cut: Int = last_slash(exe);
         if bin_cut > 0 {
             let bin: String = substring(exe, 0, bin_cut);
@@ -201,11 +201,67 @@ pure function last_slash(path: String) -> Int {
     return 0 - 1;
 }
 
+// Where this program lives, as a path with a directory in it, or "" when that cannot be known.
+//
+// `argument(0)` is what the caller typed, and a shell that found `burxt` on PATH passes the bare
+// word. Stage-0 asks the OS (`current_exe`) and never sees this; stage-1 read argv[0] alone, so an
+// installed stage-1 found no library unless BURXT_LIB was set. That never showed on Linux, where
+// the shipped compiler is stage-0, and it was the first thing to break on Windows, where it is
+// stage-1. So a bare name is looked up on PATH the way the shell just did: the first directory
+// holding it wins, with `.exe` appended on Windows when the name has none.
+function own_path() -> String touches input, files {
+    if argument_count() == 0 { return ""; }
+    let exe: String = argument(0);
+    if last_slash(exe) >= 0 { return exe; }
+    let windows: Bool = on_windows();
+    let mutable name: String = exe;
+    let mutable separator: Int = 58;
+    if windows {
+        separator = 59;
+        let n: Int = len(exe);
+        if n < 4 || substring(exe, n - 4, 4) != ".exe" { name = exe + ".exe"; }
+    }
+    let path: String = env_or_empty("PATH");
+    let mutable from: Int = 0;
+    let mutable i: Int = 0;
+    while i <= len(path) {
+        if i == len(path) || byte_at(path, i) == separator {
+            if i > from {
+                let candidate: String = substring(path, from, i - from) + "/" + name;
+                if access(candidate, 0) == 0 { return candidate; }
+            }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    return "";
+}
+
 // Windows sets `OS=Windows_NT` for every process, and nothing else does.
 function on_windows() -> Bool touches input {
     let os: CPointer = getenv("OS");
     if c_is_null(os) { return false; }
     return c_string_at(os) == "Windows_NT";
+}
+
+// `windows-glue.o`, from the first standard-library root that has it: the package ships it in
+// `lib/burxt/` beside the `.bx` files, so it is found exactly as `use "std/..."` is. "" if no root
+// has it, and then the link fails naming the missing functions rather than this guessing a path.
+function windows_glue() -> String touches input, files {
+    let roots: String = std_roots();
+    let mutable from: Int = 0;
+    let mutable i: Int = 0;
+    while i <= len(roots) {
+        if i == len(roots) || byte_at(roots, i) == 10 {
+            if i > from {
+                let candidate: String = substring(roots, from, i - from) + "/windows-glue.o";
+                if access(candidate, 0) == 0 { return candidate; }
+            }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    return "";
 }
 
 // A path for cmd.exe: forward slashes become backslashes, and the whole is quoted.
@@ -638,6 +694,10 @@ function usage() -> Int {
     print_error("  burxt build   <file.bx> [-o <path>]      compile to a native executable");
     print_error("  burxt run     <file.bx>                  compile then run");
     print_error("  burxt emit-ir <file.bx>                  print LLVM IR");
+    print_error("");
+    print_error("  burxt new     <name>                     a new project, ready to run");
+    print_error("  burxt add     <star|bmx|git-url> [tag]   add a package and what it needs");
+    print_error("  burxt fetch                              get the dependencies, write burxt.lock");
     print_error("  burxt <file.bx> [out.ll]                 the phase report, and IR if asked");
     print_error("");
     print_error("  burxt check   -                          ... reading the program from stdin");
@@ -652,6 +712,501 @@ function usage() -> Int {
     print_error("Not here yet, and named rather than silently missing:");
     print_error("  explain memory — the allocation inference is stage-0's alone until A12");
     print_error("They exist in the Rust build. spec/1.0/ROADMAP-1.0.md THE GATE tracks the rest.");
+    return 0;
+}
+
+// ---- packages: `burxt new`, `burxt add`, `burxt fetch` -----------------------------------------
+//
+// **Burxt is its own package manager, and these three commands are all of it.** A package is a git
+// repository with a tag; `burxt.package` names them and `burxt.lock` pins the commits. There is no
+// registry and no second tool: `add` writes the line a person would have typed, `fetch` clones what
+// the lines name. Stage-0 has the same three in `manifest.rs`, and the two must print the same.
+//
+// They are here, in stage-1, because this is the compiler shipped on Windows: without them a
+// Windows user could build a program but not use a package.
+//
+// **`add` closes over what a dependency needs.** Resolution is flat (C2): only the ROOT manifest is
+// read when building, so a package that uses BMX works only if the program's own manifest names
+// BMX too. Leaving that to the person produced `cannot read …/bmx/burxt/bmx.bx`, which looks like a
+// broken star rather than a missing line. So after fetching, `add` reads each fetched package's own
+// `burxt.package` and adds every dependency it names that this package lacks, at the tag that
+// package was tested with, and fetches again, until nothing is missing.
+
+// Two short names for the family, so `burxt add star` needs no URL. Anything else is a git URL.
+function package_url_for(name: String) -> String {
+    if name == "star" { return "https://github.com/andrecorugda/star-burxt"; }
+    if name == "bmx" { return "https://github.com/andrecorugda/bmx"; }
+    return "";
+}
+
+// The dependency name a URL gets: its last segment, without `.git` and without a `-burxt` suffix,
+// so `…/star-burxt` is imported as `star/...`, the name its own documentation uses.
+pure function package_name_from_url(url: String) -> String {
+    let mutable end: Int = len(url);
+    while end > 0 && byte_at(url, end - 1) == 47 { end -= 1; }
+    let mutable start: Int = end;
+    while start > 0 && byte_at(url, start - 1) != 47 && byte_at(url, start - 1) != 58 { start -= 1; }
+    let mutable name: String = substring(url, start, end - start);
+    if len(name) > 4 && substring(name, len(name) - 4, 4) == ".git" { name = substring(name, 0, len(name) - 4); }
+    if len(name) > 6 && substring(name, len(name) - 6, 6) == "-burxt" { name = substring(name, 0, len(name) - 6); }
+    return name;
+}
+
+// One shell word: a path or URL quoted for cmd.exe on Windows and for sh elsewhere.
+function shell_word(text: String) -> String touches input {
+    if on_windows() { return "\"" + text + "\""; }
+    let mutable out: String = "'";
+    let mutable i: Int = 0;
+    while i < len(text) {
+        if byte_at(text, i) == 39 { out = out + "'\\''"; } else { out = out + substring(text, i, 1); }
+        i += 1;
+    }
+    return out + "'";
+}
+
+function make_directory(path: String) -> Bool touches files, commands, input {
+    if manifest_readable(path) { return true; }
+    if on_windows() { return system("mkdir " + windows_path(path)) == 0; }
+    return system("mkdir -p " + shell_word(path)) == 0;
+}
+
+function remove_tree(path: String) -> Bool touches files, commands, input {
+    if !manifest_readable(path) { return true; }
+    if on_windows() { return system("rmdir /s /q " + windows_path(path)) == 0; }
+    return system("rm -rf " + shell_word(path)) == 0;
+}
+
+// The lines of `text`, without their newlines (and without a `\r` a Windows editor left).
+pure function text_lines(text: String) -> [String] {
+    let mutable out: [String] = [];
+    let mutable from: Int = 0;
+    let mutable i: Int = 0;
+    while i <= len(text) {
+        if i == len(text) || byte_at(text, i) == 10 {
+            let mutable stop: Int = i;
+            if stop > from && byte_at(text, stop - 1) == 13 { stop -= 1; }
+            if i < len(text) || stop > from {
+                let kept: Int = push(out, substring(text, from, stop - from));
+            }
+            from = i + 1;
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// Byte order, which is what stage-0's `String` ordering is, so both sort a lockfile identically.
+pure function text_before(a: String, b: String) -> Bool {
+    let mutable i: Int = 0;
+    while i < len(a) && i < len(b) {
+        if byte_at(a, i) != byte_at(b, i) { return byte_at(a, i) < byte_at(b, i); }
+        i += 1;
+    }
+    return len(a) < len(b);
+}
+
+// The git dependencies a manifest names, as `name url tag` triples, sorted by name as stage-0's
+// BTreeMap is. `manifest_parse` has already refused anything malformed.
+function git_dependencies(manifest_text: String) -> [String] {
+    let mutable found: [String] = [];
+    let lines: [String] = text_lines(manifest_text);
+    let mutable i: Int = 0;
+    while i < len(lines) {
+        let words: [String] = manifest_words(lines[i]);
+        if len(words) == 4 && words[0] == "dependency" {
+            let mutable at: Int = len(found);
+            let added: Int = push(found, words[1] + " " + words[2] + " " + words[3]);
+            while at > 0 && text_before(found[at], found[at - 1]) {
+                let swap: String = found[at];
+                found[at] = found[at - 1];
+                found[at - 1] = swap;
+                at -= 1;
+            }
+        }
+        i += 1;
+    }
+    return found;
+}
+
+// Every dependency name a manifest declares, git or path.
+function declared_names(manifest_text: String) -> [String] {
+    let mutable names: [String] = [];
+    let lines: [String] = text_lines(manifest_text);
+    let mutable i: Int = 0;
+    while i < len(lines) {
+        let words: [String] = manifest_words(lines[i]);
+        if len(words) >= 3 && words[0] == "dependency" {
+            let kept: Int = push(names, words[1]);
+        }
+        i += 1;
+    }
+    return names;
+}
+
+pure function names_contain(names: [String], name: String) -> Bool {
+    let mutable i: Int = 0;
+    while i < len(names) {
+        if names[i] == name { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+// One line a program printed into `file`, or "" when it printed nothing.
+function first_line_of(file: String) -> String touches files {
+    if !manifest_readable(file) { return ""; }
+    let lines: [String] = text_lines(read_file(file));
+    if len(lines) == 0 { return ""; }
+    return lines[0];
+}
+
+// `burxt fetch` for the package rooted at `root` ("" is the current directory). Answers the report,
+// one `fetched|locked  name  tag  commit` line per git dependency, or a line starting `error: `.
+// Writes `burxt.lock`. The order of work is stage-0's `manifest::fetch`, step for step.
+function fetch_into(root: String) -> String touches files, commands, input {
+    let manifest_text: String = read_file(root + "burxt.package");
+    let wanted: [String] = git_dependencies(manifest_text);
+    let cache: String = root + ".burxt/packages";
+    if !make_directory(cache) { return "error: cannot create " + cache; }
+
+    // The lock as it stands: a locked commit is what gets checked out, not the tag.
+    let mutable lock_keys: [String] = [];
+    let mutable lock_commits: [String] = [];
+    let lock_path: String = root + "burxt.lock";
+    if manifest_readable(lock_path) {
+        let lock_lines: [String] = text_lines(read_file(lock_path));
+        let mutable n: Int = 0;
+        while n < len(lock_lines) {
+            let words: [String] = manifest_words(lock_lines[n]);
+            if len(words) > 0 && byte_at(words[0], 0) != 35 {
+                if len(words) != 5 || words[0] != "package" {
+                    return "error: " + lock_path + ":" + to_string(n + 1) + ": a lockfile line is "
+                            + "`package <name> <url> <tag> <commit>`. This file is written by `burxt "
+                            + "fetch` — if it has been edited by hand, delete it and fetch again.";
+                }
+                let k: Int = push(lock_keys, words[1] + " " + words[2] + " " + words[3]);
+                let c: Int = push(lock_commits, words[4]);
+            }
+            n += 1;
+        }
+    }
+
+    let mutable report: String = "";
+    let mutable lock: String = "# Written by `burxt fetch`. Every dependency, pinned to the exact commit that was\n"
+            + "# resolved — so the next person to fetch gets these bytes even if the tag has moved.\n"
+            + "# Commit this file. Do not edit it by hand.\n";
+    let mutable i: Int = 0;
+    while i < len(wanted) {
+        let parts: [String] = manifest_words(wanted[i]);
+        let name: String = parts[0];
+        let url: String = parts[1];
+        let tag: String = parts[2];
+        let into: String = cache + "/" + manifest_cache_key(url, tag);
+        let mutable pinned: String = "";
+        let mutable p: Int = 0;
+        while p < len(lock_keys) {
+            if lock_keys[p] == wanted[i] { pinned = lock_commits[p]; }
+            p += 1;
+        }
+        // git's own complaint goes to a file and into the message, as stage-0 captures stderr.
+        let complaint: String = cache + "/burxt-git-error";
+        let mutable to_complaint: String = " 2> " + shell_word(complaint);
+        if on_windows() { to_complaint = " 2> " + windows_path(complaint); }
+        if !manifest_readable(into + "/.git") {
+            let cleared: Bool = remove_tree(into);
+            if system("git clone --quiet " + shell_word(url) + " " + shell_word(into) + to_complaint) != 0 {
+                return "error: could not clone `" + name + "` from " + url + ":\n" + complaint_text(complaint);
+            }
+        }
+        let mutable target: String = tag;
+        if len(pinned) > 0 { target = pinned; }
+        if system("git -C " + shell_word(into) + " checkout --quiet " + shell_word(target) + to_complaint) != 0 {
+            if len(pinned) > 0 {
+                return "error: `" + name + "` is locked to commit " + pinned + ", and that commit is not in "
+                        + url + ". The history was rewritten or the repository moved. Delete `burxt.lock` "
+                        + "and fetch again to record what is there now — and know that you are changing "
+                        + "what this project builds.";
+            }
+            return "error: `" + name + "` has no tag `" + tag + "` at " + url + ":\n" + complaint_text(complaint);
+        }
+        let head_file: String = into + "/.git/burxt-head";
+        let mutable head_target: String = shell_word(head_file);
+        if on_windows() { head_target = windows_path(head_file); }
+        let asked: Int = system("git -C " + shell_word(into) + " rev-parse HEAD > " + head_target);
+        let commit: String = first_line_of(head_file);
+        let mutable status: String = "fetched";
+        if len(pinned) > 0 { status = "locked "; }
+        let mutable short: String = commit;
+        if len(short) > 12 { short = substring(commit, 0, 12); }
+        report = report + status + "  " + name + "  " + tag + "  " + short + "\n";
+        lock = lock + "package  " + name + "  " + url + "  " + tag + "  " + commit + "\n";
+        i += 1;
+    }
+    let written: Int = write_file(lock_path, lock);
+    return report;
+}
+
+// What git wrote to `file`, without the newline it ends with, and the file removed.
+function complaint_text(file: String) -> String touches files, commands, input {
+    if !manifest_readable(file) { return ""; }
+    let text: String = read_file(file);
+    let cleared: Bool = remove_tree(file);
+    let mutable end: Int = len(text);
+    while end > 0 && (byte_at(text, end - 1) == 10 || byte_at(text, end - 1) == 13 || byte_at(text, end - 1) == 32) {
+        end -= 1;
+    }
+    return substring(text, 0, end);
+}
+
+// The second word of a report line: the dependency it is about.
+function report_name(line: String) -> String {
+    let words: [String] = manifest_words(line);
+    if len(words) < 2 { return ""; }
+    return words[1];
+}
+
+// `burxt fetch`, the command.
+function fetch_command() -> Int touches files, commands, input {
+    if !manifest_readable("burxt.package") {
+        print_error("burxt fetch: no `burxt.package` here. A package declares what it depends on; "
+                + "without one there is nothing to fetch. Start one with `burxt new <name>`.");
+        return 1;
+    }
+    let checked: Package = manifest_parse(read_file("burxt.package"), "", "burxt.package");
+    let report: String = fetch_into("");
+    if len(report) > 7 && substring(report, 0, 7) == "error: " {
+        print_error("burxt fetch: " + substring(report, 7, len(report) - 7));
+        return 1;
+    }
+    if len(report) == 0 {
+        print("nothing to fetch — every dependency is a local directory");
+    } else {
+        print(substring(report, 0, len(report) - 1));
+        print("wrote burxt.lock");
+    }
+    return 0;
+}
+
+// The numbers at the end of a tag — `v0.4.0` and `burxt-0.12.2` both end in X.Y.Z — or [] when it
+// does not end in a version. Compared as numbers, so 0.10.0 comes after 0.9.1.
+pure function tag_version(tag: String) -> [Int] {
+    let mutable out: [Int] = [];
+    let mutable end: Int = len(tag);
+    let mutable group: Int = 0;
+    while group < 3 {
+        let mutable start: Int = end;
+        while start > 0 && byte_at(tag, start - 1) >= 48 && byte_at(tag, start - 1) <= 57 && end - start < 9 {
+            start -= 1;
+        }
+        if start == end { return []; }
+        let mutable value: Int = 0;
+        let mutable d: Int = start;
+        while d < end {
+            value = value * 10 + byte_at(tag, d) - 48;
+            d += 1;
+        }
+        let kept: Int = push(out, value);
+        group += 1;
+        if group < 3 {
+            if start == 0 || byte_at(tag, start - 1) != 46 { return []; }
+            end = start - 1;
+        } else {
+            if start > 0 && byte_at(tag, start - 1) >= 48 && byte_at(tag, start - 1) <= 57 { return []; }
+        }
+    }
+    // Read from the end, so the groups came out patch, minor, major.
+    return [out[2], out[1], out[0]];
+}
+
+pure function version_after(a: [Int], b: [Int]) -> Bool {
+    if len(b) == 0 { return len(a) > 0; }
+    if len(a) == 0 { return false; }
+    let mutable i: Int = 0;
+    while i < 3 {
+        if a[i] != b[i] { return a[i] > b[i]; }
+        i += 1;
+    }
+    return false;
+}
+
+// The newest version tag at `url`, or "" when it has none.
+function newest_tag(url: String) -> String touches files, commands, input {
+    if !make_directory(".burxt") { return ""; }
+    let listing: String = ".burxt/tags";
+    let mutable target: String = shell_word(listing);
+    if on_windows() { target = windows_path(listing); }
+    if system("git ls-remote --tags --refs " + shell_word(url) + " > " + target) != 0 { return ""; }
+    let lines: [String] = text_lines(read_file(listing));
+    let mutable best: String = "";
+    let mutable best_version: [Int] = [];
+    let mutable i: Int = 0;
+    while i < len(lines) {
+        let words: [String] = manifest_words(lines[i]);
+        if len(words) == 2 && len(words[1]) > 10 && substring(words[1], 0, 10) == "refs/tags/" {
+            let tag: String = substring(words[1], 10, len(words[1]) - 10);
+            let version: [Int] = tag_version(tag);
+            if version_after(version, best_version) {
+                best = tag;
+                best_version = version;
+            }
+        }
+        i += 1;
+    }
+    let cleared: Bool = remove_tree(listing);
+    return best;
+}
+
+pure function with_final_newline(text: String) -> String {
+    if len(text) == 0 || byte_at(text, len(text) - 1) == 10 { return text; }
+    return text + "\n";
+}
+
+// `burxt add <star|bmx|git-url> [tag]`.
+function add_command() -> Int touches files, commands, input {
+    if argument_count() < 3 || argument_count() > 4 {
+        print_error("usage: burxt add <star|bmx|git-url> [tag]");
+        return 2;
+    }
+    if !manifest_readable("burxt.package") {
+        print_error("burxt add: no `burxt.package` here. Start a project with `burxt new <name>`, "
+                + "then run `burxt add` inside it.");
+        return 1;
+    }
+    let asked: String = argument(2);
+    let mutable url: String = package_url_for(asked);
+    let mutable name: String = asked;
+    if len(url) == 0 {
+        if !(contains_text(asked, "://") || (len(asked) > 4 && substring(asked, 0, 4) == "git@")) {
+            print_error("burxt add: `" + asked + "` is not a package this compiler knows by name (it knows "
+                    + "`star` and `bmx`) and not a git URL. Give the repository: burxt add https://host/owner/repo");
+            return 1;
+        }
+        url = asked;
+        name = package_name_from_url(asked);
+    }
+    let original: String = read_file("burxt.package");
+    let checked: Package = manifest_parse(original, "", "burxt.package");
+    if names_contain(declared_names(original), name) {
+        print_error("burxt add: `" + name + "` is already a dependency in burxt.package. To move it to "
+                + "another version, change its tag there and run `burxt fetch`.");
+        return 1;
+    }
+    let mutable tag: String = "";
+    if argument_count() == 4 {
+        tag = argument(3);
+    } else {
+        tag = newest_tag(url);
+        if len(tag) == 0 {
+            print_error("burxt add: found no version tag at " + url + " (a tag ending in X.Y.Z). Name "
+                    + "the tag to use: burxt add " + url + " <tag>");
+            return 1;
+        }
+    }
+    let mutable manifest: String = with_final_newline(original) + "dependency  " + name + "  " + url + "  " + tag + "\n";
+    let wrote: Int = write_file("burxt.package", manifest);
+    print("added    " + name + "  " + tag);
+
+    let mutable reported: [String] = [];
+    let mutable round: Int = 0;
+    while round < 16 {
+        let report: String = fetch_into("");
+        if len(report) > 7 && substring(report, 0, 7) == "error: " {
+            let restored: Int = write_file("burxt.package", original);
+            print_error("burxt add: " + substring(report, 7, len(report) - 7));
+            print_error("burxt.package is as it was.");
+            return 1;
+        }
+        let lines: [String] = text_lines(report);
+        let mutable l: Int = 0;
+        while l < len(lines) {
+            let about: String = report_name(lines[l]);
+            if !names_contain(reported, about) {
+                print(lines[l]);
+                let noted: Int = push(reported, about);
+            }
+            l += 1;
+        }
+        // What the fetched packages need that this one does not declare.
+        let have: [String] = declared_names(manifest);
+        let deps: [String] = git_dependencies(manifest);
+        let mutable additions: String = "";
+        let mutable added_names: [String] = [];
+        let mutable d: Int = 0;
+        while d < len(deps) {
+            let parts: [String] = manifest_words(deps[d]);
+            let theirs: String = ".burxt/packages/" + manifest_cache_key(parts[1], parts[2]) + "/burxt.package";
+            if manifest_readable(theirs) {
+                let needs: [String] = git_dependencies(read_file(theirs));
+                let mutable n: Int = 0;
+                while n < len(needs) {
+                    let need: [String] = manifest_words(needs[n]);
+                    if !names_contain(have, need[0]) && !names_contain(added_names, need[0]) {
+                        additions = additions + "dependency  " + need[0] + "  " + need[1] + "  " + need[2] + "\n";
+                        let noted_need: Int = push(added_names, need[0]);
+                        print("added    " + need[0] + "  " + need[2] + "  (" + parts[0] + " needs it)");
+                    }
+                    n += 1;
+                }
+            }
+            d += 1;
+        }
+        if len(additions) == 0 {
+            print("wrote burxt.lock");
+            return 0;
+        }
+        manifest = manifest + additions;
+        let grew: Int = write_file("burxt.package", manifest);
+        round += 1;
+    }
+    print_error("burxt add: the dependencies did not settle after 16 rounds; burxt.package is as it was.");
+    let undone: Int = write_file("burxt.package", original);
+    return 1;
+}
+
+pure function contains_text(haystack: String, needle: String) -> Bool {
+    let mutable i: Int = 0;
+    while i + len(needle) <= len(haystack) {
+        if substring(haystack, i, len(needle)) == needle { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+// `burxt new <name>`: a project that runs as made, and is ready for `burxt add`.
+function new_command() -> Int touches files, commands, input {
+    if argument_count() != 3 {
+        print_error("usage: burxt new <name>");
+        return 2;
+    }
+    let name: String = argument(2);
+    let mutable fine: Bool = len(name) > 0;
+    let mutable i: Int = 0;
+    while i < len(name) {
+        let b: Int = byte_at(name, i);
+        if !((b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 45 || b == 95) {
+            fine = false;
+        }
+        i += 1;
+    }
+    if !fine {
+        print_error("burxt new: a project name is letters, digits, `-` and `_`, such as `my-app`");
+        return 2;
+    }
+    if manifest_readable(name) {
+        print_error("burxt new: `" + name + "` already exists; choose another name");
+        return 1;
+    }
+    if !make_directory(name) {
+        print_error("burxt new: cannot create the folder `" + name + "`");
+        return 1;
+    }
+    let a: Int = write_file(name + "/burxt.package", "name     " + name + "\nversion  0.1.0\n");
+    let b: Int = write_file(name + "/main.bx", "print(\"hello from " + name + "\");\n");
+    let c: Int = write_file(name + "/.gitignore", ".burxt/\n");
+    print("created " + name + "/ with burxt.package, main.bx and .gitignore");
+    print("  cd " + name);
+    print("  burxt run main.bx      prints: hello from " + name);
+    print("  burxt add star         adds a package, and everything it needs");
     return 0;
 }
 
@@ -670,6 +1225,17 @@ if command == "--version" || command == "-V" {
 if command == "--help" || command == "-h" || command == "help" {
     let helped: Int = usage();
     exit(0);
+}
+
+// The package commands take no source file, so they sit above the "needs a file" guard.
+if command == "fetch" && argument_count() == 2 {
+    exit(fetch_command());
+}
+if command == "add" {
+    exit(add_command());
+}
+if command == "new" {
+    exit(new_command());
 }
 
 if command == "lsp" {
@@ -913,6 +1479,14 @@ if command == "build" || command == "run" {
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
                 + machine + " -o " + object + " " + ll);
     }
+    if windows && assembled == 9009 {
+        // 9009 is cmd.exe's "is not recognized": no clang at all, which is an install problem,
+        // not a problem with the program. Say so, and say the one command that fixes it.
+        print_error("burxt: no C toolchain: `clang` is not on PATH, and `burxt build` and `burxt run` "
+                + "link with it (`burxt check` does not need it). Run the installer again, which "
+                + "installs it: irm https://burxt-lang.org/install.ps1 | iex");
+        exit(1);
+    }
     if assembled != 0 {
         print_error("burxt: llc could not assemble " + ll);
         exit(1);
@@ -928,7 +1502,7 @@ if command == "build" || command == "run" {
     let mutable linked: Int = 0;
     if windows {
         // The glue supplies the few C functions Windows does not have (dprintf, getrlimit).
-        let glue: String = env_or_empty("BURXT_LIB") + "/windows-glue.o";
+        let glue: String = windows_glue();
         linked = system("clang -o " + windows_path(output) + " " + windows_path(object) + " " + windows_path(glue));
     } else {
         linked = system("cc -o " + output + " " + object);

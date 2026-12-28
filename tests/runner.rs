@@ -1326,6 +1326,153 @@ fn the_windows_build_imports_only_what_windows_or_the_glue_provides() {
     let _ = fs::remove_dir_all(&scratch);
 }
 
+/// **`burxt new`, `burxt add` and `burxt fetch` do the same thing in both compilers.**
+///
+/// Burxt is its own package manager, and Linux and macOS ship stage-0 while Windows ships stage-1,
+/// so the same project must come out the same on every system: the same lines printed, the same
+/// `burxt.package`, the same `burxt.lock`. Offline, with two local repositories:
+///
+/// * `lib-burxt`, tagged `v0.9.1` and `v0.10.0`: the newest must win by NUMBER, where text order
+///   would pick 0.9.1, and the name loses its `-burxt` suffix;
+/// * whose own `burxt.package` needs `util`: `add` must add that line itself, at util's declared
+///   tag, because resolution reads only the program's manifest;
+/// * a tag that does not exist: refused, and `burxt.package` restored byte for byte;
+/// * a name it does not know: refused with the fix.
+#[test]
+fn both_compilers_manage_packages_the_same_way() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("package-manager");
+    fs::create_dir_all(&scratch).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t").env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t").env("GIT_COMMITTER_EMAIL", "t@t")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z").env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
+            .output().expect("git");
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    let util = scratch.join("util");
+    fs::create_dir_all(&util).unwrap();
+    git(&util, &["init", "-q"]);
+    fs::write(util.join("util.bx"), "public function util_answer() -> Int { return 42; }\n").unwrap();
+    git(&util, &["add", "."]);
+    git(&util, &["commit", "-qm", "util"]);
+    git(&util, &["tag", "burxt-1.0.0"]);
+    let util_url = format!("file://{}", util.display());
+
+    let lib = scratch.join("lib-burxt");
+    fs::create_dir_all(&lib).unwrap();
+    git(&lib, &["init", "-q"]);
+    fs::write(lib.join("lib.bx"), "use \"util/util.bx\";\npublic function lib_answer() -> Int { return util_answer(); }\n").unwrap();
+    fs::write(lib.join("burxt.package"), "name lib\nversion 0.9.1\n").unwrap();
+    git(&lib, &["add", "."]);
+    git(&lib, &["commit", "-qm", "old"]);
+    git(&lib, &["tag", "v0.9.1"]);
+    fs::write(lib.join("burxt.package"), format!("name lib\nversion 0.10.0\ndependency util {} burxt-1.0.0\n", util_url)).unwrap();
+    git(&lib, &["commit", "-qam", "new"]);
+    git(&lib, &["tag", "v0.10.0"]);
+    let lib_url = format!("file://{}", lib.display());
+
+    let stage1 = scratch.join("stage1");
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx")).arg("-o").arg(&stage1)
+        .env("BURXT_LIB", root.join("lib")).current_dir(&scratch).output().expect("burxt");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    // Everything one compiler does to a fresh project, as text: each command's output, then files.
+    let session = |exe: &Path, side: &str| -> String {
+        let home = scratch.join(side);
+        fs::create_dir_all(&home).unwrap();
+        let run = |dir: &Path, args: &[&str]| -> String {
+            let out = Command::new(exe).args(args).current_dir(dir)
+                .env("BURXT_LIB", root.join("lib")).output().expect("compiler");
+            format!("$ burxt {}\n{}{}exit {:?}\n", args.join(" "),
+                    String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr),
+                    out.status.code())
+        };
+        let app = home.join("app");
+        let mut log = run(&home, &["new", "app"]);
+        log += &run(&app, &["run", "main.bx"]);
+        log += &run(&app, &["add", "nonsense"]);
+        let before = fs::read_to_string(app.join("burxt.package")).unwrap();
+        log += &run(&app, &["add", &lib_url, "v9.9.9"]);
+        assert_eq!(fs::read_to_string(app.join("burxt.package")).unwrap(), before,
+                   "{}: a failed `add` must leave burxt.package as it was", side);
+        log += &run(&app, &["add", &lib_url]);
+        log += &run(&app, &["add", &lib_url]);
+        fs::write(app.join("use_lib.bx"), "use \"lib/lib.bx\";\nprint(lib_answer());\n").unwrap();
+        log += &run(&app, &["run", "use_lib.bx"]);
+        log += &run(&app, &["fetch"]);
+        for file in ["burxt.package", "burxt.lock", "main.bx", ".gitignore"] {
+            log += &format!("--- {}\n{}", file, fs::read_to_string(app.join(file)).unwrap_or_default());
+        }
+        log.replace(&home.display().to_string(), "<home>")
+    };
+    let zero = session(Path::new(env!("CARGO_BIN_EXE_burxt")), "zero");
+    let one = session(&stage1, "one");
+
+    // Agreement is not enough: both could be wrong the same way. The content is asserted too.
+    for wanted in [
+        "added    lib  v0.10.0\n",
+        "added    util  burxt-1.0.0  (lib needs it)\n",
+        "`lib` is already a dependency",
+        "has no tag `v9.9.9`",
+        "not a package this compiler knows by name",
+        "$ burxt run use_lib.bx\n42\n",
+        "locked   lib  v0.10.0",
+        "hello from app\n",
+    ] {
+        assert!(zero.contains(wanted), "stage-0 never printed {:?}:\n{}", wanted, zero);
+    }
+    // Stage-0 says `compiled … -> …` on `run`, stage-1 too; both are under <home>, so equal.
+    assert_eq!(zero, one, "the two compilers manage packages differently");
+    let _ = fs::remove_dir_all(&scratch);
+}
+
+/// **An installed stage-1, run by its bare name from PATH, finds its own standard library.**
+///
+/// A shell that finds `burxt` on PATH passes the word `burxt` as argv[0], with no directory, so
+/// stage-1 (which read argv[0] alone) found no exe-relative root and every `use "std/..."` failed
+/// unless BURXT_LIB was set. Stage-0 asks the OS and never had the problem, which is why nothing on
+/// Linux showed it: the shipped compiler there is stage-0. On Windows the shipped compiler is
+/// stage-1, and the installer had to set BURXT_LIB to paper over it. Measured on the parent commit:
+/// this test fails there with `cannot find "std/json.bx"`.
+#[test]
+fn an_installed_stage1_run_by_name_finds_its_library() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("stage1-by-name");
+    let prefix = scratch.join("prefix");
+    fs::create_dir_all(prefix.join("bin")).unwrap();
+    fs::create_dir_all(prefix.join("lib/burxt")).unwrap();
+    for entry in fs::read_dir(root.join("lib")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().map_or(false, |e| e == "bx") {
+            fs::copy(&path, prefix.join("lib/burxt").join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let build = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build").arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o").arg(prefix.join("bin/burxt"))
+        .env("BURXT_LIB", root.join("lib")).current_dir(&scratch)
+        .output().expect("burxt");
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+
+    let work = scratch.join("elsewhere");
+    fs::create_dir_all(&work).unwrap();
+    fs::write(work.join("uses_std.bx"), "use \"std/json.bx\";\nprint(\"found the library\");\n").unwrap();
+    let path = format!("{}:/usr/bin:/bin", prefix.join("bin").display());
+    let out = Command::new("burxt")
+        .args(["run", "uses_std.bx"])
+        .env("PATH", &path).env_remove("BURXT_LIB")
+        .current_dir(&work).output().expect("burxt on PATH");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout), "found the library\n",
+        "stage-1 run as `burxt` from PATH did not find its standard library:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 /// **A missing source file is refused the same way by both compilers, naming the file.**
 ///
 /// Stage-1 let the loader find out, and the loader died with the runtime's

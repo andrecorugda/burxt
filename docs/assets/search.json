@@ -267,6 +267,20 @@
  },
  {
   "kind": "command",
+  "name": "burxt new",
+  "text": "<name>",
+  "url": "/reference/cli.html",
+  "where": "a new project, ready to run"
+ },
+ {
+  "kind": "command",
+  "name": "burxt add",
+  "text": "<star|bmx|git-url> [tag]",
+  "url": "/reference/cli.html",
+  "where": "add a package and what it needs"
+ },
+ {
+  "kind": "command",
   "name": "burxt fetch",
   "text": "",
   "url": "/reference/cli.html",

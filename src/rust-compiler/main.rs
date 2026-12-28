@@ -90,6 +90,31 @@ fn compile_main() {
         }
     }
 
+    // `burxt new` and `burxt add` — the rest of the package manager, beside `fetch` because they
+    // take no source file either. Stage-1 has the same two, printing the same lines.
+    if arguments.len() >= 2 && arguments[1] == "add" {
+        if arguments.len() < 3 || arguments.len() > 4 {
+            eprintln!("usage: burxt add <star|bmx|git-url> [tag]");
+            std::process::exit(2);
+        }
+        if let Err(e) = manifest::add(&arguments[2], arguments.get(3).map(|s| s.as_str())) {
+            eprintln!("burxt add: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if arguments.len() >= 2 && arguments[1] == "new" {
+        if arguments.len() != 3 {
+            eprintln!("usage: burxt new <name>");
+            std::process::exit(2);
+        }
+        if let Err((code, e)) = manifest::new_project(&arguments[2]) {
+            eprintln!("burxt new: {}", e);
+            std::process::exit(code);
+        }
+        return;
+    }
+
     // `burxt where <import>` — where a package import lands on this machine.
     //
     // **Asked for by star-burxt, and the reason is the point.** star reads `.sbmx` files itself, so
@@ -223,6 +248,8 @@ fn compile_main() {
         eprintln!("                <file.bx> --json         ... as JSON, for editors and CI");
         eprintln!("                -                        ... reading the program from stdin");
         eprintln!("  burxt lsp                                language server over stdio");
+        eprintln!("  burxt new     <name>                     a new project, ready to run");
+        eprintln!("  burxt add     <star|bmx|git-url> [tag]   add a package and what it needs");
         eprintln!("  burxt fetch                              get the dependencies, write burxt.lock");
         eprintln!("  burxt where   <import>                   where a package import lands on disk");
         eprintln!("  burxt build   <file.bx> [link args...]   compile to a native executable");

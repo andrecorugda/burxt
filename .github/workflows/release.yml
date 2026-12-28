@@ -167,6 +167,103 @@ jobs:
           path: dist/burxt-*.tar.gz
           if-no-files-found: error
 
+  # Windows, built on Linux from the linux-x86_64 tarball's compiler: see scripts/release-windows.sh
+  # for why no Windows machine and no MSVC are involved. The same script a laptop runs.
+  windows:
+    name: windows-x86_64
+    needs: tarball
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarball-linux-x86_64
+          path: /tmp/tarball
+      - name: Build the Windows zip
+        run: |
+          set -eu
+          tar xzf /tmp/tarball/burxt-*.tar.gz -C /tmp/tarball
+          STAGE0="$(echo /tmp/tarball/burxt-*-linux-x86_64)/burxt"
+          sh scripts/release-windows.sh "$STAGE0"
+          # What the tour prints on Linux, for the Windows job to compare against byte for byte.
+          BURXT_LIB="$PWD/lib" "$STAGE0" run examples/tour.bx > dist/tour.expected
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: |
+            dist/burxt-windows-x86_64.zip
+            dist/tour.expected
+          if-no-files-found: error
+
+  # The installer people run, on a real Windows machine, against the zip this run built. This is
+  # what keeps a second install surface from going stale (spec/ROADMAP-2.0.md §W3). Windows
+  # PowerShell 5.1 (`shell: powershell`), because that is what every Windows 10 and 11 has.
+  windows-install:
+    name: Install on Windows
+    needs: windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+          path: dist
+      - name: Install for this user, and run the tour
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\docs\install.ps1 -Package "$PWD\dist\burxt-windows-x86_64.zip"
+          # A fresh PATH from the registry, as a NEW window would see it.
+          $env:Path = [Environment]::GetEnvironmentVariable("Path", "User") + ";" + [Environment]::GetEnvironmentVariable("Path", "Machine")
+          # From the checkout, as on Linux: the tour reads its own source as `examples/tour.bx`.
+          Set-Location $env:GITHUB_WORKSPACE
+          $want = [IO.File]::ReadAllBytes("$env:GITHUB_WORKSPACE\dist\tour.expected")
+          # Through cmd, because PowerShell's `>` re-encodes: this compares burxt's own bytes.
+          cmd /c "burxt run `"$env:GITHUB_WORKSPACE\examples\tour.bx`" > `"$env:TEMP\tour.raw`""
+          if ($LASTEXITCODE -ne 0) { throw "burxt run exited $LASTEXITCODE" }
+          $raw = [IO.File]::ReadAllBytes("$env:TEMP\tour.raw")
+          if ([Convert]::ToBase64String($raw) -ne [Convert]::ToBase64String($want)) { throw "the tour on Windows differs from Linux" }
+          burxt run "$HOME\burxt-start\hello.bx"
+          .\docs\install.ps1 -Uninstall
+      - name: Install for every user (administrator), and uninstall
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          .\docs\install.ps1 -AllUsers -Package "$PWD\dist\burxt-windows-x86_64.zip"
+          if (-not (Test-Path "$env:ProgramFiles\Burxt\burxt\bin\burxt.exe")) { throw "not in Program Files" }
+          $machine = [Environment]::GetEnvironmentVariable("Path", "Machine")
+          if ($machine -notlike "*$env:ProgramFiles\Burxt\burxt\bin*") { throw "not on the system PATH" }
+          .\docs\install.ps1 -Uninstall -AllUsers
+          if (Test-Path "$env:ProgramFiles\Burxt") { throw "-Uninstall -AllUsers left the folder" }
+
+  # The Linux and macOS installer, against the tarballs this run built.
+  unix-install:
+    name: Install on ${{ matrix.name }}
+    needs: tarball
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runs-on: ubuntu-24.04 }
+          - { name: darwin-arm64, runs-on: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarball-${{ matrix.name }}
+          path: /tmp/tarball
+      - name: Install, run, uninstall
+        run: |
+          set -eu
+          sh docs/install.sh --tarball /tmp/tarball/burxt-*.tar.gz
+          cd /tmp && "$HOME/.local/bin/burxt" run "$HOME/burxt-start/hello.bx" | grep -qx "hello from Burxt"
+          sh "$GITHUB_WORKSPACE/docs/install.sh" --uninstall
+          [ ! -e "$HOME/.local/bin/burxt" ]
+
   image:
     name: Multi-arch OCI image
     needs: tarball
@@ -249,7 +346,7 @@ jobs:
 
   publish:
     name: Collect and publish
-    needs: [tarball, image]
+    needs: [tarball, image, windows, windows-install, unix-install]
     runs-on: ubuntu-latest
     permissions:
       contents: write        # only to attach assets to the release
@@ -261,6 +358,11 @@ jobs:
           pattern: tarball-*
           path: /tmp/tarballs
           merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+          path: /tmp/windows
 
       # The extension too, so the editor experience is one download away rather than a build step.
       #
@@ -284,6 +386,7 @@ jobs:
         run: |
           mkdir -p upload
           cp /tmp/tarballs/burxt-*.tar.gz upload/
+          cp /tmp/windows/burxt-windows-x86_64.zip upload/
           cp editors/vscode/*.vsix upload/
           cd upload && sha256sum * > SHA256SUMS && cat SHA256SUMS
 
@@ -293,6 +396,7 @@ jobs:
         run: |
           count=$(ls upload/burxt-*.tar.gz | wc -l)
           [ "$count" -eq 4 ] || { echo "expected 4 tarballs, found $count:"; ls -1 upload/; exit 1; }
+          [ -f upload/burxt-windows-x86_64.zip ] || { echo "no Windows zip"; ls -1 upload/; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:

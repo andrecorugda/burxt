@@ -15,6 +15,8 @@ Read out of the usage block in `src/rust-compiler/main.rs`, so this cannot list 
 |---|---|---|
 | `burxt check` | `<file.bx>` | parse and typecheck only |
 | `burxt lsp` | — | language server over stdio |
+| `burxt new` | `<name>` | a new project, ready to run |
+| `burxt add` | `<star|bmx|git-url> [tag]` | add a package and what it needs |
 | `burxt fetch` | — | get the dependencies, write burxt.lock |
 | `burxt where` | `<import>` | where a package import lands on disk |
 | `burxt build` | `<file.bx> [link args...]` | compile to a native executable |

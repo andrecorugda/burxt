@@ -431,6 +431,208 @@ pub fn fetch(package: &Manifest) -> Result<String, String> {
     Ok(report)
 }
 
+/// The two short names `burxt add` knows, so `burxt add star` needs no URL. Stage-1's
+/// `package_url_for` is the same table; anything else is a git URL.
+pub fn package_url_for(name: &str) -> Option<&'static str> {
+    match name {
+        "star" => Some("https://github.com/andrecorugda/star-burxt"),
+        "bmx" => Some("https://github.com/andrecorugda/bmx"),
+        _ => None,
+    }
+}
+
+/// The dependency name a URL gets: its last segment, without `.git` and without `-burxt`, so
+/// `…/star-burxt` is imported as `star/...`.
+pub fn package_name_from_url(url: &str) -> String {
+    let trimmed = url.trim_end_matches('/');
+    let last = trimmed.rsplit(|c| c == '/' || c == ':').next().unwrap_or(trimmed);
+    let mut name = last.to_string();
+    if name.len() > 4 && name.ends_with(".git") { name.truncate(name.len() - 4); }
+    if name.len() > 6 && name.ends_with("-burxt") { name.truncate(name.len() - 6); }
+    name
+}
+
+/// The X.Y.Z a tag ends in (`v0.4.0`, `burxt-0.12.2`), compared as numbers so 0.10.0 follows 0.9.1.
+pub fn tag_version(tag: &str) -> Option<[u64; 3]> {
+    let bytes = tag.as_bytes();
+    let mut end = bytes.len();
+    let mut groups = [0u64; 3];
+    for g in 0..3 {
+        let mut start = end;
+        while start > 0 && bytes[start - 1].is_ascii_digit() && end - start < 9 {
+            start -= 1;
+        }
+        if start == end { return None; }
+        groups[2 - g] = tag[start..end].parse().ok()?;
+        if g < 2 {
+            if start == 0 || bytes[start - 1] != b'.' { return None; }
+            end = start - 1;
+        } else if start > 0 && bytes[start - 1].is_ascii_digit() {
+            return None;
+        }
+    }
+    Some(groups)
+}
+
+fn newest_tag(url: &str) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["ls-remote", "--tags", "--refs", url])
+        .output().ok()?;
+    if !out.status.success() { return None; }
+    let mut best: Option<(String, [u64; 3])> = None;
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.len() != 2 { continue; }
+        let Some(tag) = words[1].strip_prefix("refs/tags/") else { continue };
+        if tag.is_empty() { continue; }
+        if let Some(v) = tag_version(tag) {
+            if best.as_ref().map_or(true, |(_, b)| v > *b) {
+                best = Some((tag.to_string(), v));
+            }
+        }
+    }
+    best.map(|(t, _)| t)
+}
+
+/// Every dependency name the manifest text declares, git or path.
+fn declared_names(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| w.len() >= 3 && w[0] == "dependency")
+        .map(|w| w[1].to_string())
+        .collect()
+}
+
+/// The git dependencies, as (name, url, tag), sorted by name.
+fn git_dependencies(text: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = text.lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>())
+        .filter(|w| w.len() == 4 && w[0] == "dependency")
+        .map(|w| (w[1].to_string(), w[2].to_string(), w[3].to_string()))
+        .collect();
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
+}
+
+/// `burxt add <star|bmx|git-url> [tag]` — write the line, fetch, and add what the fetched packages
+/// themselves declare, until nothing is missing. Stage-1's `add_command` is the same procedure and
+/// prints the same lines; `both_compilers_manage_packages_the_same_way` holds them together.
+///
+/// Resolution is flat, so a package that uses BMX works only when the PROGRAM's manifest names BMX
+/// too. Leaving that line to the person was the trap: `cannot read …/bmx/burxt/bmx.bx` reads as a
+/// broken star. A dependency's own `burxt.package` says what it needs and at which tag it was
+/// tested, so that is what gets added.
+pub fn add(asked: &str, tag: Option<&str>) -> Result<(), String> {
+    let path = Path::new(MANIFEST_NAME);
+    if !path.is_file() {
+        return Err("no `burxt.package` here. Start a project with `burxt new <name>`, then run \
+                    `burxt add` inside it.".to_string());
+    }
+    let (url, name) = match package_url_for(asked) {
+        Some(u) => (u.to_string(), asked.to_string()),
+        None => {
+            if !(asked.contains("://") || asked.starts_with("git@")) {
+                return Err(format!(
+                    "`{}` is not a package this compiler knows by name (it knows `star` and `bmx`) and \
+                     not a git URL. Give the repository: burxt add https://host/owner/repo",
+                    asked
+                ));
+            }
+            (asked.to_string(), package_name_from_url(asked))
+        }
+    };
+    let original = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", MANIFEST_NAME, e))?;
+    Manifest::parse(&original, Path::new(""), MANIFEST_NAME)?;
+    if declared_names(&original).contains(&name) {
+        return Err(format!(
+            "`{}` is already a dependency in burxt.package. To move it to another version, change its \
+             tag there and run `burxt fetch`.",
+            name
+        ));
+    }
+    let tag = match tag {
+        Some(t) => t.to_string(),
+        None => newest_tag(&url).ok_or_else(|| format!(
+            "found no version tag at {} (a tag ending in X.Y.Z). Name the tag to use: burxt add {} <tag>",
+            url, url
+        ))?,
+    };
+    let write = |text: &str| std::fs::write(path, text).map_err(|e| format!("cannot write {}: {}", MANIFEST_NAME, e));
+    let mut manifest = original.clone();
+    if !manifest.is_empty() && !manifest.ends_with('\n') { manifest.push('\n'); }
+    manifest.push_str(&format!("dependency  {}  {}  {}\n", name, url, tag));
+    write(&manifest)?;
+    println!("added    {}  {}", name, tag);
+
+    let mut reported: Vec<String> = Vec::new();
+    for _ in 0..16 {
+        let parsed = match Manifest::parse(&manifest, Path::new(""), MANIFEST_NAME) {
+            Ok(m) => m,
+            Err(e) => { write(&original)?; return Err(e); }
+        };
+        let report = match fetch(&parsed) {
+            Ok(r) => r,
+            Err(e) => {
+                write(&original)?;
+                return Err(format!("{}\nburxt.package is as it was.", e));
+            }
+        };
+        for line in report.lines() {
+            let about = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            if !reported.contains(&about) {
+                println!("{}", line);
+                reported.push(about);
+            }
+        }
+        let have = declared_names(&manifest);
+        let mut added: Vec<String> = Vec::new();
+        let mut additions = String::new();
+        for (dep, dep_url, dep_tag) in git_dependencies(&manifest) {
+            let theirs = Path::new(".burxt/packages").join(cache_key(&dep_url, &dep_tag)).join(MANIFEST_NAME);
+            let Ok(text) = std::fs::read_to_string(&theirs) else { continue };
+            for (need, need_url, need_tag) in git_dependencies(&text) {
+                if !have.contains(&need) && !added.contains(&need) {
+                    additions.push_str(&format!("dependency  {}  {}  {}\n", need, need_url, need_tag));
+                    println!("added    {}  {}  ({} needs it)", need, need_tag, dep);
+                    added.push(need);
+                }
+            }
+        }
+        if additions.is_empty() {
+            println!("wrote {}", LOCK_NAME);
+            return Ok(());
+        }
+        manifest.push_str(&additions);
+        write(&manifest)?;
+    }
+    write(&original)?;
+    Err("the dependencies did not settle after 16 rounds; burxt.package is as it was.".to_string())
+}
+
+/// `burxt new <name>` — a project that runs as made and is ready for `burxt add`.
+pub fn new_project(name: &str) -> Result<(), (i32, String)> {
+    let fine = !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !fine {
+        return Err((2, "a project name is letters, digits, `-` and `_`, such as `my-app`".to_string()));
+    }
+    let dir = Path::new(name);
+    if dir.exists() {
+        return Err((1, format!("`{}` already exists; choose another name", name)));
+    }
+    std::fs::create_dir_all(dir).map_err(|_| (1, format!("cannot create the folder `{}`", name)))?;
+    let put = |file: &str, text: String| std::fs::write(dir.join(file), text)
+        .map_err(|e| (1, format!("cannot write {}/{}: {}", name, file, e)));
+    put(MANIFEST_NAME, format!("name     {}\nversion  0.1.0\n", name))?;
+    put("main.bx", format!("print(\"hello from {}\");\n", name))?;
+    put(".gitignore", ".burxt/\n".to_string())?;
+    println!("created {}/ with burxt.package, main.bx and .gitignore", name);
+    println!("  cd {}", name);
+    println!("  burxt run main.bx      prints: hello from {}", name);
+    println!("  burxt add star         adds a package, and everything it needs");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
