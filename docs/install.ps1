@@ -239,13 +239,21 @@ if ($NoPath) {
 $env:Path = ($paths -join ";") + ";" + $env:Path
 
 Step "Checking"
-& (Join-Path $bin "burxt.exe") --version
-if ($LASTEXITCODE -ne 0) { throw "burxt.exe did not start (exit $LASTEXITCODE)." }
+# burxt writes its version line to stderr. Windows PowerShell turns a native program's stderr into
+# error records when the caller redirects output (`2>&1`, as CI logs and agents do), and with
+# "Stop" in force one such record ends the script; so the checks run with "Continue", reading
+# each line as plain text.
+$ErrorActionPreference = "Continue"
+$version = (& (Join-Path $bin "burxt.exe") --version 2>&1 | ForEach-Object { "$_" }) -join " "
+$started = $LASTEXITCODE
 $test = Join-Path $env:TEMP "burxt-install-check.bx"
 Set-Content -LiteralPath $test -Value 'print("hello from Burxt");' -Encoding Ascii
-$said = & (Join-Path $bin "burxt.exe") run $test
+$said = (& (Join-Path $bin "burxt.exe") run $test 2>&1 | ForEach-Object { "$_" }) -join " "
 $code = $LASTEXITCODE
+$ErrorActionPreference = "Stop"
 Remove-Item -LiteralPath $test -Force
+if ($started -ne 0) { throw "burxt.exe did not start (exit $started): $version" }
+Write-Host "    $version"
 if ($code -ne 0 -or "$said" -ne "hello from Burxt") {
     throw "The check failed: 'burxt run' printed '$said' and exited $code. Nothing else was wrong with the install; please report this at https://github.com/andrecorugda/burxt/issues"
 }
