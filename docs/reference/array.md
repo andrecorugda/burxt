@@ -266,18 +266,19 @@ pure function array_copy<T>(xs: [T]) -> [T]
 
 A NEW array with the same elements.
 
-**Read this one before you assume you do not need it.** Assigning an array does NOT copy it:
+**Read this one before you assume you do not need it.** Assigning an array between two names that may both write does NOT copy it:
 
 ```burxt
+ let mutable a: [Int] = [1, 2];
  let mutable b: [Int] = a;
  b[0] = 99;                    // a[0] is now 99
 ```
 
-That is measured, in both compilers, not inferred from the memory model. An array value carries a pointer to its buffer, and assignment copies the value, so both names see one buffer. Every function in this file that answers a new array therefore builds it with `push` rather than starting from an assignment — and a caller who wants an independent array has to say so, which is what this is for.
+That is measured, in both compilers, not inferred from the memory model. An array value carries a pointer to its buffer, and assignment copies the value, so both names see one buffer. When `a` CANNOT write (a `let`, a parameter that is not `mutable`), the compiler takes the copy itself (spec/N12-PARALLEL.md §3), so nothing writes through a name declared immutable. Every function in this file that answers a new array builds it with `push` rather than starting from an assignment, and a caller who wants an independent array from a writable one says so with this, or with the builtin `copy_of`, which also copies the arrays inside classes.
 
 It is not a deep copy. If `T` is a class, the elements are still shared; there is no way to write a deep copy generically, because there is no interface saying how to clone a `T`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L315)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L319)
 
 ### `array_slice`
 {: #array-slice}
@@ -292,7 +293,7 @@ End-EXCLUSIVE, matching `string_slice` and the reason it chose the same: `to - f
 
 An empty slice is legal — `from == to` answers `[]` — because a loop that narrows a range down to nothing should not have to special-case its last step. `from > to` is not legal, because that is a reversed range rather than an empty one, and answering `[]` would hide the caller's arithmetic bug.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L335)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L339)
 
 ### `array_concat`
 {: #array-concat}
@@ -303,7 +304,7 @@ pure function array_concat<T>(first: [T], second: [T]) -> [T]
 
 Both arrays' elements, in order, as a NEW one. Neither argument changes — which is the difference between this and `array_extend`, and the reason both exist.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L351)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L355)
 
 ### `array_insert_at`
 {: #array-insert-at}
@@ -314,7 +315,7 @@ function array_insert_at<T>(mutable xs: [T], at: Int, value: T) -> Int
 
 Put `value` at `at`, shifting everything from there along. `at == len(xs)` appends, which is why the precondition is `<=` and not `<` — inserting at the end is the ordinary case of a loop that inserts in order, not an edge to be refused.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L369)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L373)
 
 ### `array_count_of`
 {: #array-count-of}
@@ -325,7 +326,7 @@ pure function array_count_of<T: Equatable>(xs: [T], of: T) -> Int
 
 How many times a value appears. `array_contains` asks whether it appears at all; this is the count, and having both means neither caller writes the loop.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L385)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L389)
 
 ### `array_equals`
 {: #array-equals}
@@ -338,7 +339,7 @@ Same length and equal elements in the same order.
 
 Explicit rather than `a == b`, because `==` on two arrays is not defined and this says what the comparison IS: order-sensitive, so `[1, 2]` and `[2, 1]` differ. A set comparison is `lib/set.bx`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L401)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L405)
 
 ### `array_binary_search`
 {: #array-binary-search}
@@ -355,7 +356,7 @@ On an unsorted array this answers *something* — possibly None for a value that
 
 **On duplicates it answers the FIRST match**, not an arbitrary one. A plain binary search may stop on any of them, which makes the result depend on the length of the array rather than its contents — reproducible in the sense that it is deterministic, useless in the sense that inserting an unrelated element changes it. So this is a lower-bound search followed by one equality test: same O(log n), one answer.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L432)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L436)
 
 ### `array_dedup`
 {: #array-dedup}
@@ -370,7 +371,7 @@ Drop ADJACENT duplicates, in place, answering the new length.
 
 For all-distinct regardless of order: `array_sort` then this, or `lib/set.bx`, which keeps insertion order and costs a hash per element.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L467)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L471)
 
 ### `array_map`
 {: #array-map}
@@ -381,7 +382,7 @@ pure function array_map<T, U>(xs: [T], f: dynamic Mapper<T, U>) -> [U]
 
 Every element through `f`, as a new array. `[T]` in, `[U]` out — so this is the type-changing form, and `Mapper<T, T>` covers the case where it does not change.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L519)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L523)
 
 ### `array_filter`
 {: #array-filter}
@@ -392,7 +393,7 @@ pure function array_filter<T>(xs: [T], keep: dynamic Predicate<T>) -> [T]
 
 The elements that pass, as a new array, in their original order.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L530)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L534)
 
 ### `array_fold`
 {: #array-fold}
@@ -407,7 +408,7 @@ Left fold: `start`, then one `step` per element, in order.
 
 Left rather than right, and only left. A right fold over an array is a left fold over its reverse, and `array_reverse` is right there; shipping both would mean a reader checking which one they have.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L554)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L558)
 
 ### `array_any`
 {: #array-any}
@@ -418,7 +419,7 @@ pure function array_any<T>(xs: [T], holds: dynamic Predicate<T>) -> Bool
 
 Does any element pass? False for an empty array, and it stops at the first one that does.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L565)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L569)
 
 ### `array_all`
 {: #array-all}
@@ -429,7 +430,7 @@ pure function array_all<T>(xs: [T], holds: dynamic Predicate<T>) -> Bool
 
 Do all of them pass? **True for an empty array** — vacuously, because there is no element that fails. That answer surprises people often enough to be worth a line: it is what makes `array_all(a, p) && array_all(b, p)` equal `array_all(concat(a, b), p)` for every a and b, and any other choice breaks that. Pinned in the fixture.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L580)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L584)
 
 ### `array_position`
 {: #array-position}
@@ -440,7 +441,7 @@ pure function array_position<T>(xs: [T], holds: dynamic Predicate<T>) -> Option<
 
 The index of the first element that passes, or None. The predicate counterpart of `array_index_of`, and `Option<Int>` for the same reason that one gives: -1 is a usable index and None is not.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L594)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L598)
 
 ### `array_retain`
 {: #array-retain}
@@ -455,7 +456,7 @@ Keep the elements that pass, IN PLACE, answering the new length.
 
 Compacting rather than repeated removal: one pass, each survivor moved down to the next open slot, then one truncate. Removing in place with `array_remove_at` would be O(n²) — it shifts the whole tail per removal — which for a predicate that rejects most elements is the difference between a scan and a stall.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L616)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L620)
 
 ### `array_partition`
 {: #array-partition}
@@ -470,7 +471,7 @@ A TUPLE return, which A8 landed the same day as A9 — before that this needed a
 
 One pass rather than two calls to `array_filter` with opposite predicates: a caller cannot write the negation of an arbitrary `Predicate` without declaring another class, and calling the predicate twice per element would double the vtable cost for an answer already in hand.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L647)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L651)
 
 ### `array_sort_by`
 {: #array-sort-by}
@@ -499,7 +500,7 @@ Insertion sort quadruples for every doubling, which is the O(n²) showing up exa
 
 **The cost, stated:** one scratch array of `n` elements, and `n` writes back per pass — so `n log n` copies on top of `n log n` comparisons. Ping-ponging between the two buffers would halve the copying, but the result has to END in `xs`, so it would depend on the number of passes being even and need a final conditional copy. Not worth the reasoning for a constant factor on the cheap half of the loop; the expensive half is the comparisons, and those are already minimal.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L702)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L706)
 
 ### `array_zip`
 {: #array-zip}
@@ -512,7 +513,7 @@ The two arrays walked together, stopping at the shorter. `zip([1,2,3], ["a","b"]
 
 Stopping at the shorter rather than refusing unequal lengths: the caller who wants them equal has `array_equals` on the lengths and a clearer error than this could give, and the caller who does not want them equal is the common one — walking a list against its first N labels.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L798)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L802)
 
 ### `array_enumerate`
 {: #array-enumerate}
@@ -523,7 +524,7 @@ pure function array_enumerate<T>(xs: [T]) -> [(Int, T)]
 
 Every element with its index. `enumerate(["a","b"])` is `[(0,"a"), (1,"b")]`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L810)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L814)
 
 ### `array_split_at`
 {: #array-split-at}
@@ -538,7 +539,7 @@ Clamped rather than refused, unlike indexing. `xs[i]` out of range is a mistake 
 
 **§B54 lived in this function**, and it was nothing to do with the function: `math_clamp` is generic and calls its type parameter `T`, this one is generic and calls its type parameter `T`, and stage-1's emitter let the caller's binding shadow the callee's — so a call whose arguments are two Ints was emitted as the String copy and the program segfaulted. Fixed in `emit.bx`, not here. The function was taken out for one version rather than shipped with a warning.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L832)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L836)
 
 ### `array_u8_from_ints`
 {: #array-u8-from-ints}
@@ -549,7 +550,7 @@ pure function array_u8_from_ints(xs: [Int]) -> [u8] allocates
 
 **Each value, stored a byte each.** A value outside 0 to 255 stops the program, as any store into a `[u8]` does; take `bit_and(x, 255)` first if the low byte is what you mean.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L878)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L882)
 
 ### `array_ints_from_u8`
 {: #array-ints-from-u8}
@@ -560,7 +561,7 @@ pure function array_ints_from_u8(bytes: [u8]) -> [Int] allocates
 
 **Each byte, as an Int**, 0 to 255.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L887)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/array.bx#L891)
 
 
 {% endraw %}

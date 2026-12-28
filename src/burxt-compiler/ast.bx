@@ -426,6 +426,10 @@ class Unit {
     // Every expression's type, indexed by node. See check.bx's type_at for why it is
     // indexed rather than searched.
     typed: [Type],
+    // N12 §3: 1 at a node whose value is about to be stored somewhere writable while it may still
+    // share an array with a name that cannot write. The emitter hands such a value over as a deep
+    // copy (`emit_copy`). Grown on demand, so a node past the end is a 0.
+    copy_at: [Int],
     // How many regions are open, and whether the function being checked declared
     // `allocates` — which means the caller's region is the region in effect. Together
     // these answer M1's one question: is there somewhere to allocate?

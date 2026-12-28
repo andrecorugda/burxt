@@ -148,6 +148,13 @@
  },
  {
   "kind": "builtin",
+  "name": "copy_of",
+  "text": "a value equal to `value` that shares no array with it, at any depth",
+  "url": "/reference/builtins.html#copy-of",
+  "where": "copy_of(value) -> the same type"
+ },
+ {
+  "kind": "builtin",
   "name": "push",
   "text": "the new length",
   "url": "/reference/builtins.html#push",

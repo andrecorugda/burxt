@@ -624,7 +624,323 @@ function (mutable self: Unit) emit_element(src: String, holder: Type, base: Stri
     let loaded: Int = self.write_body("  " + reg + " = load i64, ptr " + at + "\n");
     return reg;
 }
+// Every expression goes through here. N12 §3: a node the checker marked is handed over as a deep
+// copy, so a value stored somewhere writable never shares an array with a name that cannot write.
 function (mutable self: Unit) emit_expr(src: String, node: Int) -> String {
+    let value: String = self.emit_expr_raw(src, node);
+    if node >= 0 && node < len(self.copy_at) && self.copy_at[node] == 1 {
+        return self.emit_copy(src, self.type_at(node), value);
+    }
+    return value;
+}
+
+// ---- N12 §3 / §5: the deep copy, `copy_of` --------------------------------------------------
+//
+// A growable array is a header `[len, cap, data, element width]`; a class, tuple, fixed array or
+// enum is cells laid end to end, passed as the address of the first. So a copy is two helpers per
+// type: `burxt.copy.K` answers a fresh array for an array, and `burxt.deepen.K` replaces, in place,
+// every array pointer inside an aggregate's cells with a fresh copy. An aggregate value is first
+// copied into scratch cells (the by-value copy every `let` already makes) and then deepened there.
+// Strings are shared: nothing writes into a String in place. Stage-0's `copy_fn` is the other half
+// of the pair, on its own layout.
+
+// Does a value of this type hold an array, at any depth?
+function (mutable self: Unit) copy_needed(src: String, written: Type) -> Bool {
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 47 {
+        return true;
+    }
+    if t.kind == 48 {
+        return self.copy_needed(src, self.declared_type(src, t.scale));
+    }
+    if t.kind == 53 {
+        let mutable e: Int = 0;
+        while e < t.contract {
+            if self.copy_needed(src, self.declared_type(src, self.nested_children[t.scale + e])) {
+                return true;
+            }
+            e += 1;
+        }
+        return false;
+    }
+    if t.kind != 46 {
+        return false;
+    }
+    let found: Int = self.find_type(src, t.name_start, t.name_length);
+    if found < 0 {
+        return false;
+    }
+    let decl: TypeDeclaration = self.types[found];
+    let item: Node = self.nodes[decl.node];
+    let restore: Int = self.bind_from_application(src, t);
+    let mutable answer: Bool = false;
+    if decl.kind == 82 {
+        let mutable f: Int = 0;
+        while f < item.b && !answer {
+            let field: Node = self.nodes[self.children[item.a + f]];
+            answer = self.copy_needed(src, self.declared_type(src, field.a));
+            f += 1;
+        }
+    }
+    if decl.kind == 83 {
+        let mutable v: Int = 0;
+        while v < item.b && !answer {
+            let variant: Node = self.nodes[self.children[item.a + v]];
+            let mutable p: Int = 0;
+            while p < variant.c && !answer {
+                answer = self.copy_needed(src,
+                        self.declared_type(src, self.nested_children[variant.b + p]));
+                p += 1;
+            }
+            v += 1;
+        }
+    }
+    let dropped: Int = truncate(self.type_bindings, restore);
+    return answer;
+}
+
+// A name for a type with every parameter resolved, so `Box<Int>` and `Box<String>` get helpers of
+// their own and one type gets exactly one.
+function (mutable self: Unit) copy_key(src: String, written: Type) -> String {
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 47 {
+        return "[" + self.copy_key(src, self.declared_type(src, t.scale)) + "]";
+    }
+    if t.kind == 48 {
+        return "[" + self.copy_key(src, self.declared_type(src, t.scale)) + ";"
+                + to_string(t.contract) + "]";
+    }
+    if t.kind == 53 {
+        let mutable key: String = "(";
+        let mutable e: Int = 0;
+        while e < t.contract {
+            if e > 0 { key = key + ","; }
+            key = key + self.copy_key(src, self.declared_type(src, self.nested_children[t.scale + e]));
+            e += 1;
+        }
+        return key + ")";
+    }
+    if t.kind == 46 || t.kind == 50 {
+        let mutable key: String = substring(src, t.name_start, t.name_length);
+        if t.kind == 46 && t.contract > 0 {
+            key = key + "<";
+            let mutable a: Int = 0;
+            while a < t.contract {
+                if a > 0 { key = key + ","; }
+                key = key + self.copy_key(src, self.declared_type(src, self.nested_children[t.scale + a]));
+                a += 1;
+            }
+            key = key + ">";
+        }
+        return key;
+    }
+    return "k" + to_string(t.kind) + "s" + to_string(t.scale);
+}
+
+// Whether a helper of this name was already written, noting it if not. Shares `declared` with the
+// externs: a helper's name begins `burxt.`, which no Burxt function can be called.
+function (mutable self: Unit) copy_helper_new(name: String) -> Bool {
+    let mutable d: Int = 0;
+    while d < len(self.declared) {
+        if self.declared[d] == name {
+            return false;
+        }
+        d += 1;
+    }
+    let noted: Int = push(self.declared, name);
+    return true;
+}
+
+// The value `value` of type `written`, as a copy that shares no array with it.
+function (mutable self: Unit) emit_copy(src: String, written: Type, value: String) -> String {
+    if !self.copy_needed(src, written) {
+        return value;
+    }
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 47 {
+        let helper: String = self.copy_array_helper(src, t);
+        let answer: String = self.fresh();
+        let called: Int = self.write_body("  " + answer + " = call i64 @\"" + helper + "\"(i64 "
+                + value + ")\n");
+        return answer;
+    }
+    let cells: Int = self.cells_of(src, t);
+    let room: String = self.scratch(cells);
+    let copied: Int = self.copy_cells(src, room, value, cells);
+    let helper: String = self.deepen_helper(src, t);
+    let deepened: Int = self.write_body("  call void @\"" + helper + "\"(ptr " + room + ")\n");
+    let answer: String = self.fresh();
+    let cast: Int = self.write_body("  " + answer + " = ptrtoint ptr " + room + " to i64\n");
+    return answer;
+}
+
+// One cell at `at` (a ptr register in a helper) holding a value of type `written`: replaced by its
+// copy if it is an array, deepened in place if it is an aggregate. Answers the IR to do it.
+function (mutable self: Unit) copy_cell_text(src: String, written: Type, at: String,
+        stem: String) -> String {
+    let t: Type = self.resolve_shallow(src, written);
+    if t.kind == 47 {
+        let helper: String = self.copy_array_helper(src, t);
+        return "  %" + stem + "o = load i64, ptr " + at + "\n"
+                + "  %" + stem + "n = call i64 @\"" + helper + "\"(i64 %" + stem + "o)\n"
+                + "  store i64 %" + stem + "n, ptr " + at + "\n";
+    }
+    let helper: String = self.deepen_helper(src, t);
+    return "  call void @\"" + helper + "\"(ptr " + at + ")\n";
+}
+
+// `burxt.copy.[E]`: a new header and a new buffer holding the same elements, each deepened when the
+// element holds an array. Capacity equals length, so the first `push` grows a buffer of its own.
+function (mutable self: Unit) copy_array_helper(src: String, t: Type) -> String {
+    let name: String = "burxt.copy." + self.copy_key(src, t);
+    if !self.copy_helper_new(name) {
+        return name;
+    }
+    let element: Type = self.declared_type(src, t.scale);
+    let mutable each: String = "";
+    if self.copy_needed(src, element) {
+        each = "  %i0 = add i64 0, 0\n"
+                + "  br label %head\n"
+                + "head:\n"
+                + "  %i = phi i64 [ 0, %fill ], [ %next, %item ]\n"
+                + "  %more = icmp slt i64 %i, %len\n"
+                + "  br i1 %more, label %item, label %done\n"
+                + "item:\n"
+                + "  %off = mul i64 %i, %elem\n"
+                + "  %at = getelementptr i8, ptr %freshp, i64 %off\n"
+                + self.copy_cell_text(src, element, "%at", "e")
+                + "  %next = add i64 %i, 1\n"
+                + "  br label %head\n";
+    } else {
+        each = "  br label %done\n";
+    }
+    let written: Int = self.write_globals("define internal i64 @\"" + name + "\"(i64 %xs) \{\n"
+            + "entry:\n"
+            + "  %p = inttoptr i64 %xs to ptr\n"
+            + "  %len = load i64, ptr %p\n"
+            + "  %elemp = getelementptr i64, ptr %p, i64 3\n"
+            + "  %elem = load i64, ptr %elemp\n"
+            + "  %h = call i64 @burxt.new_array(i64 %elem)\n"
+            + "  %empty = icmp eq i64 %len, 0\n"
+            + "  br i1 %empty, label %done, label %fill\n"
+            + "fill:\n"
+            + "  %hp = inttoptr i64 %h to ptr\n"
+            + "  %bytes = mul i64 %len, %elem\n"
+            + "  %fresh = call i64 @burxt.alloc(i64 %bytes)\n"
+            + "  %freshp = inttoptr i64 %fresh to ptr\n"
+            + "  %datap = getelementptr i64, ptr %p, i64 2\n"
+            + "  %old = load i64, ptr %datap\n"
+            + "  %oldp = inttoptr i64 %old to ptr\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %freshp, ptr %oldp, i64 %bytes, i1 false)\n"
+            + "  store i64 %len, ptr %hp\n"
+            + "  %capp = getelementptr i64, ptr %hp, i64 1\n"
+            + "  store i64 %len, ptr %capp\n"
+            + "  %ndatap = getelementptr i64, ptr %hp, i64 2\n"
+            + "  store i64 %fresh, ptr %ndatap\n"
+            + each
+            + "done:\n"
+            + "  ret i64 %h\n\}\n\n");
+    return name;
+}
+
+// `burxt.deepen.K`: every array inside an aggregate's cells, replaced in place by a copy.
+function (mutable self: Unit) deepen_helper(src: String, t: Type) -> String {
+    let name: String = "burxt.deepen." + self.copy_key(src, t);
+    if !self.copy_helper_new(name) {
+        return name;
+    }
+    let mutable body: String = "";
+    let mutable count: Int = 0;
+    if t.kind == 48 {
+        let element: Type = self.declared_type(src, t.scale);
+        let width: Int = self.cells_of(src, element);
+        if self.copy_needed(src, element) {
+            let mutable k: Int = 0;
+            while k < t.contract {
+                count += 1;
+                let stem: String = "c" + to_string(count);
+                body = body + "  %" + stem + " = getelementptr i64, ptr %c, i64 " + to_string(k * width) + "\n"
+                        + self.copy_cell_text(src, element, "%" + stem, stem);
+                k += 1;
+            }
+        }
+    }
+    if t.kind == 53 {
+        let mutable at: Int = 0;
+        let mutable e: Int = 0;
+        while e < t.contract {
+            let element: Type = self.declared_type(src, self.nested_children[t.scale + e]);
+            if self.copy_needed(src, element) {
+                count += 1;
+                let stem: String = "c" + to_string(count);
+                body = body + "  %" + stem + " = getelementptr i64, ptr %c, i64 " + to_string(at) + "\n"
+                        + self.copy_cell_text(src, element, "%" + stem, stem);
+            }
+            at += self.cells_of(src, element);
+            e += 1;
+        }
+    }
+    if t.kind == 46 {
+        let found: Int = self.find_type(src, t.name_start, t.name_length);
+        let decl: TypeDeclaration = self.types[found];
+        let item: Node = self.nodes[decl.node];
+        let restore: Int = self.bind_from_application(src, t);
+        if decl.kind == 82 {
+            let mutable at: Int = 0;
+            let mutable f: Int = 0;
+            while f < item.b {
+                let field: Node = self.nodes[self.children[item.a + f]];
+                let ftype: Type = self.declared_type(src, field.a);
+                if self.copy_needed(src, ftype) {
+                    count += 1;
+                    let stem: String = "c" + to_string(count);
+                    body = body + "  %" + stem + " = getelementptr i64, ptr %c, i64 " + to_string(at) + "\n"
+                            + self.copy_cell_text(src, ftype, "%" + stem, stem);
+                }
+                at += self.cells_of(src, ftype);
+                f += 1;
+            }
+        }
+        if decl.kind == 83 {
+            // A tag in cell 0, the payload from cell 1, each variant's values end to end.
+            let mutable cases: String = "";
+            let mutable arms: String = "";
+            let mutable v: Int = 0;
+            while v < item.b {
+                let variant: Node = self.nodes[self.children[item.a + v]];
+                let mutable arm: String = "";
+                let mutable at: Int = 1;
+                let mutable p: Int = 0;
+                while p < variant.c {
+                    let ptype: Type = self.declared_type(src, self.nested_children[variant.b + p]);
+                    if self.copy_needed(src, ptype) {
+                        count += 1;
+                        let stem: String = "c" + to_string(count);
+                        arm = arm + "  %" + stem + " = getelementptr i64, ptr %c, i64 " + to_string(at) + "\n"
+                                + self.copy_cell_text(src, ptype, "%" + stem, stem);
+                    }
+                    at += self.cells_of(src, ptype);
+                    p += 1;
+                }
+                if arm != "" {
+                    cases = cases + " i64 " + to_string(v) + ", label %v" + to_string(v);
+                    arms = arms + "v" + to_string(v) + ":\n" + arm + "  br label %done\n";
+                }
+                v += 1;
+            }
+            body = "  %tag = load i64, ptr %c\n"
+                    + "  switch i64 %tag, label %done [" + cases + " ]\n"
+                    + arms
+                    + "done:\n";
+        }
+        let dropped: Int = truncate(self.type_bindings, restore);
+    }
+    let written: Int = self.write_globals("define internal void @\"" + name + "\"(ptr %c) \{\n"
+            + "entry:\n" + body + "  ret void\n\}\n\n");
+    return name;
+}
+
+function (mutable self: Unit) emit_expr_raw(src: String, node: Int) -> String {
     let n: Node = self.nodes[node];
     if n.kind == 1 {                                 // an Int literal
         return to_string(n.value);
@@ -2117,6 +2433,9 @@ function (mutable self: Unit) emit_builtin(src: String, n: Node, called: String)
     if list.b > 2 { third = self.emit_expr(src, self.children[list.a + 2]); }
     let reg: String = self.fresh();
 
+    if called == "copy_of" {
+        return self.emit_copy(src, self.type_at(self.children[list.a]), first);
+    }
     if called == "to_string" {
         let held: Type = self.type_at(self.children[list.a]);
         if held.kind == 45 {                         // a Decimal renders with its scale

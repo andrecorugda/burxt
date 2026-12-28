@@ -1,0 +1,115 @@
+// N12 §3: a value stored somewhere writable never shares an array with a name that cannot write.
+class Row { cells: [Int], label: String }
+class Grid { rows: [Row], size: Int }
+class Box<T> { held: [T] }
+class Pair { left: [Int], right: [Int] }
+class Fixed { pair: [Pair; 2], tag: Int }
+enum Maybe { Nothing, Some([Int]) }
+
+pure function poke(xs: [Int]) -> Int {
+    let mutable ys: [Int] = xs;
+    ys[0] = 99;
+    return ys[0];
+}
+
+pure function same(xs: [Int]) -> [Int] {
+    return xs;
+}
+
+pure function through_call(xs: [Int]) -> Int {
+    let mutable ys: [Int] = same(xs);
+    ys[0] = 98;
+    return ys[0];
+}
+
+pure function deep(g: Grid) -> Int {
+    let mutable h: Grid = g;
+    let mutable first: Row = h.rows[0];
+    first.cells[0] = 97;
+    let mutable r: Row = g.rows[0];
+    r.cells[1] = 96;
+    return h.rows[0].cells[0] + r.cells[1];
+}
+
+function keep(mutable into: [Row], r: Row) -> Int {
+    push(into, r);
+    let mutable first: Row = into[0];
+    first.cells[0] = 95;
+    return len(into);
+}
+
+function swap_in(mutable g: Grid, r: Row) -> Int {
+    g.rows[0] = r;
+    let mutable first: Row = g.rows[0];
+    first.cells[0] = 94;
+    return 0;
+}
+
+function generic_box(b: Box<Int>) -> Int {
+    let mutable c: Box<Int> = b;
+    c.held[0] = 93;
+    return c.held[0];
+}
+
+function payload(m: Maybe) -> Int {
+    let mutable n: Maybe = m;
+    match n {
+        Nothing => { return 0; }
+        Some(xs) => { return len(xs); }
+    }
+}
+
+let a: [Int] = [1, 2, 3];
+print(poke(a));
+print(through_call(a));
+print(a[0]);
+
+let g: Grid = Grid { rows: [Row { cells: [1, 2], label: "r" }], size: 1 };
+print(deep(g));
+print(g.rows[0].cells[0]);
+print(g.rows[0].cells[1]);
+
+let r: Row = Row { cells: [5, 6], label: "k" };
+let mutable kept: [Row] = [];
+print(keep(kept, r));
+print(r.cells[0]);
+
+let mutable g2: Grid = Grid { rows: [Row { cells: [0, 0], label: "x" }], size: 1 };
+print(swap_in(g2, r));
+print(r.cells[0]);
+print(g2.rows[0].cells[0]);
+
+let b: Box<Int> = Box { held: [7] };
+print(generic_box(b));
+print(b.held[0]);
+
+print(payload(Maybe.Some([1, 2, 3, 4])));
+
+// copy_of, written out: an independent array from a mutable one too.
+let mutable source: [Int] = [10, 20];
+let mutable mine: [Int] = copy_of(source);
+mine[0] = 11;
+print(source[0]);
+print(mine[0]);
+
+// Sharing between two names that may both write is the language's semantics, and stays.
+let mutable shared: [Int] = source;
+shared[1] = 21;
+print(source[1]);
+
+// A copy grows into a buffer of its own.
+let mutable grown: [Int] = copy_of(a);
+push(grown, 4);
+print(len(grown));
+print(len(a));
+
+// A fixed array of classes holding arrays, inside a class.
+function fixed_deep(f: Fixed) -> Int {
+    let mutable h: Fixed = f;
+    let mutable second: Pair = h.pair[1];
+    second.right[0] = 92;
+    return h.pair[1].right[0];
+}
+let f: Fixed = Fixed { pair: [Pair { left: [1], right: [2] }, Pair { left: [3], right: [4] }], tag: 0 };
+print(fixed_deep(f));
+print(f.pair[1].right[0]);

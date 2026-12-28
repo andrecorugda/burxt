@@ -85,6 +85,11 @@ pub enum TypedExprKind {
     CBytesTo { pointer: Box<TypedExpr>, bytes: Box<TypedExpr> },
     /// `to_string(v)`: the value's exact display form, region-allocated.
     ToString(Box<TypedExpr>),
+    /// A deep copy: a value equal to the one inside that shares no array with it, at any depth.
+    /// `copy_of(x)` writes one, and the checker inserts one wherever a value that came from a
+    /// name that cannot write is stored where it can be written (N12 §3). Strings are shared,
+    /// because nothing writes into a String in place.
+    CopyOf(Box<TypedExpr>),
     /// `byte_at(s, i)`: the i-th byte as an Int, bounds-checked at runtime.
     ByteAt { s: Box<TypedExpr>, index: Box<TypedExpr> },
     /// `byte_as_string(n)`: the one-byte String whose only byte is `n`, region-allocated.
@@ -871,6 +876,8 @@ fn is_reserved_name(name: &str) -> bool {
             | "write_file" | "argument" | "argument_count" | "divide_floor"
             | "divide_toward_zero" | "remainder" | "write_bytes" | "hash"
             | "main" | "exit" | "result"
+            // N12 §5: a deep copy, which the checker also inserts wherever an alias would write.
+            | "copy_of"
             // Ten that were implemented and never reserved, so a program could declare a function
             // with the same name and collide unpredictably — found by the 1.0 scan (roadmap B6).
             // `docs/reference/builtins.md` claims to be generated from THIS list, so it was missing
@@ -4086,6 +4093,91 @@ impl TypeChecker {
     ///
     /// Reaching THROUGH a value is a relay, because a field, an element and a payload are all
     /// pointers into the same storage: `return b.name` hands back `b`'s bytes.
+    /// N12 §3: the value about to be stored into a writable place, made safe to write through.
+    ///
+    /// Assigning an array copies its pointer, not its buffer, and `lib/` relies on that. What it
+    /// must never allow is writing through a name that could not write: `let mutable ys = xs` with
+    /// `xs` an immutable parameter used to hand `ys` the caller's buffer, so a `pure` function
+    /// changed data its caller had declared immutable. So when the value may hold an array and
+    /// anything it may point into belongs to a name that is not writable here, the store takes
+    /// its own deep copy. A correct program cannot tell: it never wrote through such a name.
+    ///
+    /// The check over-approximates on purpose (a class holding only Strings is "copied", which
+    /// codegen reduces to nothing), because a wrong NO here is a silent write into someone
+    /// else's data and a wrong YES costs one copy.
+    fn own_copy(&self, typed: TypedExpr) -> TypedExpr {
+        if !self.may_be_region_storage(&typed.ty)
+            || matches!(typed.ty, Type::String | Type::Handle(_))
+        {
+            return typed;
+        }
+        let mut roots = Vec::new();
+        self.collect_alias_roots(&typed, &mut roots);
+        let writable = |name: &String| self.env.get(name).map(|(_, m)| *m).unwrap_or(false);
+        if roots.iter().all(writable) {
+            return typed;
+        }
+        // A copy allocates, and the allocation inference only learns that from this question.
+        let _ = self.has_region();
+        TypedExpr { ty: typed.ty.clone(), kind: TypedExprKind::CopyOf(Box::new(typed)) }
+    }
+
+    /// The names whose storage this value may share: `relayed_sources`' walk, answering with
+    /// the root name of every place instead of a parameter position, so a local counts too.
+    fn collect_alias_roots(&self, e: &TypedExpr, found: &mut Vec<String>) {
+        match &e.kind {
+            TypedExprKind::Var(name) => found.push(name.clone()),
+            TypedExprKind::DynCoerce { var, .. } => found.push(var.clone()),
+            TypedExprKind::Field { base, .. }
+            | TypedExprKind::Index { base, .. }
+            | TypedExprKind::SliceIndex { base, .. } => self.collect_alias_roots(base, found),
+            TypedExprKind::Try { value, .. } => self.collect_alias_roots(value, found),
+            TypedExprKind::StructLit { fields, .. } => {
+                for f in fields {
+                    self.collect_alias_roots(f, found);
+                }
+            }
+            TypedExprKind::VariantLit { arguments, .. } => {
+                for a in arguments {
+                    self.collect_alias_roots(a, found);
+                }
+            }
+            TypedExprKind::ArrayLit(items) | TypedExprKind::SliceLit(items) => {
+                for i in items {
+                    self.collect_alias_roots(i, found);
+                }
+            }
+            TypedExprKind::Call { name, arguments } => {
+                for (i, a) in arguments.iter().enumerate() {
+                    if self.relay_params.contains(&(name.clone(), i)) {
+                        self.collect_alias_roots(a, found);
+                    }
+                }
+            }
+            TypedExprKind::MethodCall { receiver, method, base, arguments, .. } => {
+                if self.relay_methods.contains(&(receiver.clone(), method.clone(), 0)) {
+                    self.collect_alias_roots(base, found);
+                }
+                for (i, a) in arguments.iter().enumerate() {
+                    if self.relay_methods.contains(&(receiver.clone(), method.clone(), i + 1)) {
+                        self.collect_alias_roots(a, found);
+                    }
+                }
+            }
+            TypedExprKind::DynCall { interface_name, method, base, arguments, .. } => {
+                if self.dyn_call_relays(interface_name, method, 0) {
+                    self.collect_alias_roots(base, found);
+                }
+                for (i, a) in arguments.iter().enumerate() {
+                    if self.dyn_call_relays(interface_name, method, i + 1) {
+                        self.collect_alias_roots(a, found);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn relayed_sources(&self, e: &TypedExpr) -> Vec<RelaySource> {
         let mut found = Vec::new();
         self.collect_relayed_sources(e, &mut found);
@@ -4509,6 +4601,7 @@ impl TypeChecker {
                 Some("`byte_as_string(...)` builds a one-byte String".to_string())
             }
             TypedExprKind::ToString(_) => Some("`to_string(...)` builds a String".to_string()),
+            TypedExprKind::CopyOf(_) => Some("`copy_of(...)` builds a copy".to_string()),
             TypedExprKind::ReadFile(_) => Some("`read_file(...)` builds a String".to_string()),
             TypedExprKind::Arg(_) => {
                 Some("`argument(...)` copies the command line into a String".to_string())
@@ -4613,6 +4706,7 @@ impl TypeChecker {
             TypedExprKind::Arg(_) => true,
             // Bool renders to a literal; the others allocate.
             TypedExprKind::ToString(v) => v.ty != Type::Bool,
+            TypedExprKind::CopyOf(_) => true,
             TypedExprKind::Binary { op: BinOp::Add, lhs, rhs }
                 if lhs.ty == Type::String && rhs.ty == Type::String =>
             {
@@ -5122,7 +5216,7 @@ impl TypeChecker {
     /// function returns.
     fn check_extern(&self, e: &ExternFn) -> Result<(), String> {
         const RESERVED: [&str; 6] = ["printf", "fprintf", "fputs", "exit", "stderr", "main"];
-        if e.name == "len" || e.name == "byte_at" || e.name == "push" || e.name == "read_file" || e.name == "to_string" || e.name == "old" || e.name == "substring" || e.name == "truncate" || e.name == "write_file" || e.name == "argument" || e.name == "argument_count" || e.name == "divide_floor" || e.name == "divide_toward_zero" || e.name == "remainder" || e.name == "write_bytes" || e.name == "hash" || e.name == "byte_as_string" {
+        if e.name == "len" || e.name == "byte_at" || e.name == "push" || e.name == "read_file" || e.name == "to_string" || e.name == "old" || e.name == "substring" || e.name == "truncate" || e.name == "write_file" || e.name == "argument" || e.name == "argument_count" || e.name == "divide_floor" || e.name == "divide_toward_zero" || e.name == "remainder" || e.name == "write_bytes" || e.name == "hash" || e.name == "byte_as_string" || e.name == "copy_of" {
             return Err(format!("the name `{}` is reserved for a built-in", e.name));
         }
         if RESERVED.contains(&e.name.as_str()) {
@@ -6261,6 +6355,7 @@ impl TypeChecker {
                 //
                 // `remove` on the empty case rather than leaving it, for the reason `dyn_source`
                 // gives directly above: a name must never inherit a previous block's answer.
+                let typed = if *mutable { self.own_copy(typed) } else { typed };
                 if self.may_be_region_storage(&bound) {
                     let sources = self.relayed_sources(&typed);
                     if sources.is_empty() {
@@ -6412,6 +6507,7 @@ impl TypeChecker {
                         }
                     }
                 }
+                let typed = self.own_copy(typed);
                 Ok(TypedStmtKind::Assign { name: name.clone(), value: typed })
             }
             StmtKind::AssignField { name, path, value } => {
@@ -6465,6 +6561,7 @@ impl TypeChecker {
                         self.region_locals.insert(name.clone());
                     }
                 }
+                let typed = self.own_copy(typed);
                 Ok(TypedStmtKind::AssignField { name: name.clone(), indices, value: typed })
             }
             StmtKind::AssignFieldIndex { name, path, index, value } => {
@@ -6523,6 +6620,7 @@ impl TypeChecker {
                         self.region_locals.insert(name.clone());
                     }
                 }
+                let typed = self.own_copy(typed);
                 Ok(TypedStmtKind::AssignFieldIndex {
                     name: name.clone(),
                     indices,
@@ -6579,6 +6677,7 @@ impl TypeChecker {
                         self.region_locals.insert(name.clone());
                     }
                 }
+                let typed = self.own_copy(typed);
                 Ok(TypedStmtKind::AssignIndex { name: name.clone(), len, index, value: typed })
             }
             StmtKind::ExprStmt(e) => {
@@ -7634,6 +7733,7 @@ impl TypeChecker {
                         ));
                     }
                     self.byte_constant_fits(&value, &elem)?;
+                    let value = self.own_copy(value);
                     return Ok(TypedExpr {
                         ty: Type::Int,
                         kind: TypedExprKind::Push {
@@ -8295,6 +8395,20 @@ impl TypeChecker {
                     return Ok(TypedExpr {
                         ty: Type::String,
                         kind: TypedExprKind::ReadFile(Box::new(path)),
+                    });
+                }
+                // `copy_of(x)` — a value equal to `x` that shares no array with it, at any depth
+                // (N12 §5). The same copy the checker inserts when a read-only value is stored
+                // somewhere writable; written out, it is how a program asks for its own copy.
+                if name == "copy_of" {
+                    if arguments.len() != 1 {
+                        return Err("copy_of(...) takes one value: copy_of(x)".to_string());
+                    }
+                    let v = self.check_expr(&arguments[0], expected)?;
+                    let _ = self.has_region();
+                    return Ok(TypedExpr {
+                        ty: v.ty.clone(),
+                        kind: TypedExprKind::CopyOf(Box::new(v)),
                     });
                 }
                 // `to_string(v)` — a value's exact display form, as a String.
@@ -10903,6 +11017,7 @@ impl<'a> ReleasePass<'a> {
             | K::CStringAt(i)
             | K::ByteAsString(i)
             | K::ToString(i)
+            | K::CopyOf(i)
             | K::Hash(i)
             | K::StrLen(i)
             | K::SliceLen(i)
@@ -11008,6 +11123,7 @@ impl<'a> ReleasePass<'a> {
             | K::Substring { .. }
             | K::Arg(_) => true,
             K::ToString(v) => v.ty != Type::Bool,
+            K::CopyOf(_) => true,
             K::Binary { op: BinOp::Add, lhs, rhs }
                 if lhs.ty == Type::String && rhs.ty == Type::String =>
             {
@@ -11249,6 +11365,7 @@ impl<'a> ReleasePass<'a> {
             | K::CStringAt(i)
             | K::ByteAsString(i)
             | K::ToString(i)
+            | K::CopyOf(i)
             | K::Hash(i)
             | K::StrLen(i)
             | K::SliceLen(i)

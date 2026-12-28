@@ -34,6 +34,7 @@ The names a program may not declare, because the language already means somethin
 | [`byte_as_string`](#byte-as-string) | a one-byte `String` holding `n` | **yes** | — |
 | [`substring`](#substring) | `count` bytes of `s`, starting at `from` | **yes** | — |
 | [`to_string`](#to-string) | the value, written out | **yes** | — |
+| [`copy_of`](#copy-of) | a value equal to `value` that shares no array with it, at any depth | **yes** | — |
 | [`push`](#push) | the new length | **yes** | — |
 | [`truncate`](#truncate) | the new length | no | — |
 | [`read_file`](#read-file) | the whole file | **yes** | `touches files` |
@@ -335,6 +336,19 @@ error: to_string(...) on a String would just copy it — use the value directly.
 2 | print(to_string(s));
   |       ^^^^^^^^^^^^
 ```
+
+## `copy_of`
+{: #copy-of}
+
+```burxt
+copy_of(value) -> the same type
+```
+
+Assigning an array copies its pointer, not its elements, so two names can share one buffer. `copy_of` takes your own: every array inside the value, and inside its classes, enums and fixed arrays, is copied. Strings are shared, because nothing writes into a String in place.
+
+You rarely have to write it. When a value that came from a name that cannot write (a `let`, a parameter that is not `mutable`) is stored somewhere writable, the compiler takes the copy for you, so changing it can never change data its owner declared immutable. Two names that may both write still share, which is what `lib/set.bx` relies on.
+
+**Answers** a value equal to `value` that shares no array with it, at any depth. **Allocates:** yes.
 
 ## `push`
 {: #push}

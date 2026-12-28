@@ -299,16 +299,20 @@ function array_remove_at<T>(mutable xs: [T], at: Int) -> Int
 
 // A NEW array with the same elements.
 //
-// **Read this one before you assume you do not need it.** Assigning an array does NOT copy it:
+// **Read this one before you assume you do not need it.** Assigning an array between two names that
+// may both write does NOT copy it:
 //
+//     let mutable a: [Int] = [1, 2];
 //     let mutable b: [Int] = a;
 //     b[0] = 99;                    // a[0] is now 99
 //
 // That is measured, in both compilers, not inferred from the memory model. An array value carries a
-// pointer to its buffer, and assignment copies the value, so both names see one buffer. Every
-// function in this file that answers a new array therefore builds it with `push` rather than starting
-// from an assignment — and a caller who wants an independent array has to say so, which is what this
-// is for.
+// pointer to its buffer, and assignment copies the value, so both names see one buffer. When `a`
+// CANNOT write (a `let`, a parameter that is not `mutable`), the compiler takes the copy itself
+// (spec/N12-PARALLEL.md §3), so nothing writes through a name declared immutable. Every function in
+// this file that answers a new array builds it with `push` rather than starting from an assignment,
+// and a caller who wants an independent array from a writable one says so with this, or with the
+// builtin `copy_of`, which also copies the arrays inside classes.
 //
 // It is not a deep copy. If `T` is a class, the elements are still shared; there is no way to write a
 // deep copy generically, because there is no interface saying how to clone a `T`.

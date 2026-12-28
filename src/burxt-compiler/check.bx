@@ -2090,6 +2090,7 @@ function is_reserved_name(src: String, start: Int, length: Int) -> Bool {
             || span_equal(src, start, length, "truncate")
             || span_equal(src, start, length, "substring")
             || span_equal(src, start, length, "to_string")
+            || span_equal(src, start, length, "copy_of")
             || span_equal(src, start, length, "read_file")
             || span_equal(src, start, length, "c_is_null")
             || span_equal(src, start, length, "c_string_at")
@@ -4338,7 +4339,14 @@ function (mutable self: Unit) check_stmt_node(src: String, stmt: Int, return_typ
         // `json_at` needs both hops in one function, `Object(fields)` and then
         // `let f: Field = fields[i]`, and teaching only the pattern moves the failure one statement
         // later rather than fixing it.
-        let bound_from: Int = self.record_relay_aliases(len(self.bindings) - 1, n.b);
+        let mutable copied: Int = 0;
+        if n.value == 1 {
+            copied = self.own_copy(src, n.b, declared);
+        }
+        // A copy is fresh, so the binding relays nothing (stage-0 records the copy, not the source).
+        if copied == 0 {
+            let bound_from: Int = self.record_relay_aliases(len(self.bindings) - 1, n.b);
+        }
         return 1;
     }
 
@@ -4489,6 +4497,7 @@ function (mutable self: Unit) check_stmt_node(src: String, stmt: Int, return_typ
         let target: Node = self.nodes[n.a];
         let want: Type = self.type_of(src, n.a, unknown_type());
         let got: Type = self.type_of(src, n.b, want);
+        let copied: Int = self.own_copy(src, n.b, want);
         if !is_unknown(got) && !is_unknown(want) && !self.fits(src, got, want) {
             let complained: Int = self.complain_at(src, n.token,
                     "cannot assign " + self.show_type(src, got) + " to " + self.show_type(src, want));
@@ -5444,6 +5453,155 @@ function (mutable self: Unit) record_return_relay(src: String, node: Int) -> Int
     return self.note_relay_root(src, node);
 }
 
+// N12 §3: a value stored into a writable place, made safe to write through.
+//
+// Assigning an array copies its header pointer, not its buffer, and `lib/` relies on that. What it
+// must never allow is writing through a name that could not write: `let mutable ys = xs` with `xs` an
+// immutable parameter used to hand `ys` the caller's buffer, so a `pure` function changed data its
+// caller had declared immutable. When the value may hold an array and anything it may point into
+// belongs to a name that is not writable here, the node is marked and the emitter copies it. Answers 1
+// when it would copy, during the probe rounds too, so the caller can stop treating the binding as a
+// relay of the source and the allocation inference hears about the copy; the MARK is only made once
+// probing is over, so a probe's half-known world never decides what the program does.
+//
+// Stage-0's `own_copy` is the other half of the pair, and over-approximates the same way: a class
+// holding only Strings is "copied", which the emitter reduces to nothing.
+function (mutable self: Unit) own_copy(src: String, node: Int, stored: Type) -> Int {
+    if node < 0 || is_unknown(stored) || stored.kind == 42 {
+        return 0;
+    }
+    if !self.may_be_region_storage(src, stored) {
+        return 0;
+    }
+    if !self.aliases_unwritable(src, node) {
+        return 0;
+    }
+    let asked: Bool = self.has_region();
+    if self.probing == 0 {
+        while len(self.copy_at) <= node {
+            push(self.copy_at, 0);
+        }
+        self.copy_at[node] = 1;
+    }
+    return 1;
+}
+
+// Whether this value may share storage with a name that is not writable here: `note_relay_root`'s
+// walk, asking about every root name instead of recording parameter positions.
+function (mutable self: Unit) aliases_unwritable(src: String, node: Int) -> Bool {
+    if node < 0 {
+        return false;
+    }
+    let n: Node = self.nodes[node];
+    if n.kind == 5 {                                 // a name: writable only if bound writable
+        let named: Token = self.tokens[n.token];
+        let found: Int = self.find_binding(src, named.start, named.length);
+        // `== 1`: the only code that means writable (a `for` range counter is 2). See `Binding`.
+        return found < 0 || self.bindings[found].writable != 1;
+    }
+    if n.kind == 11 || n.kind == 22 || n.kind == 12 {  // a field, a `?` payload, an element
+        return self.aliases_unwritable(src, n.a);
+    }
+    if n.kind == 17 {                                // an array literal: children ARE the values
+        let mutable i: Int = 0;
+        while i < n.b {
+            if self.aliases_unwritable(src, self.children[n.a + i]) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    if n.kind == 19 {                                // a class literal: children are field PAIRS
+        let mutable i: Int = 0;
+        while i < n.b {
+            let pair: Node = self.nodes[self.children[n.a + i]];
+            if self.aliases_unwritable(src, pair.a) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    if n.kind == 13 {                                // a call: only through what it relays
+        let name: Token = self.tokens[n.token];
+        let callee: Int = self.find_function(src, name.start, name.length);
+        let list: Node = self.nodes[n.a];
+        if callee < 0 {
+            if builtin_arity(substring(src, name.start, name.length)) >= 0 {
+                return false;                        // a builtin builds fresh storage
+            }
+            let mutable p: Int = 0;
+            while p < list.b {
+                if self.aliases_unwritable(src, self.children[list.a + p]) { return true; }
+                p += 1;
+            }
+            return false;
+        }
+        let mutable i: Int = 0;
+        while i < list.b {
+            if self.relays_parameter(callee, i)
+                    && self.aliases_unwritable(src, self.children[list.a + i]) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+    if n.kind == 14 {                                // a method call or a variant
+        return self.method_aliases_unwritable(src, node);
+    }
+    return false;
+}
+
+// The method-call and variant half of `aliases_unwritable`, shaped like `note_relay_root`'s arm.
+function (mutable self: Unit) method_aliases_unwritable(src: String, node: Int) -> Bool {
+    let n: Node = self.nodes[node];
+    let base: Node = self.nodes[n.a];
+    if base.kind == 5 {
+        let base_name: Token = self.tokens[base.token];
+        let declared: Int = self.find_type(src, base_name.start, base_name.length);
+        if declared >= 0 && self.types[declared].kind == 83 {
+            let payload: Node = self.nodes[n.b];
+            let mutable p: Int = 0;
+            while p < payload.b {
+                if self.aliases_unwritable(src, self.children[payload.a + p]) { return true; }
+                p += 1;
+            }
+            return false;
+        }
+    }
+    let holder: Type = self.type_at(n.a);
+    let list: Node = self.nodes[n.b];
+    if holder.kind == 49 {
+        if self.any_implementation_relays_self(src, holder, self.tokens[n.token])
+                && self.aliases_unwritable(src, n.a) {
+            return true;
+        }
+        let mutable i: Int = 0;
+        while i < list.b {
+            if self.any_implementation_relays_parameter(src, holder, self.tokens[n.token], i)
+                    && self.aliases_unwritable(src, self.children[list.a + i]) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+    let found: Int = self.find_method(src, holder, n.token);
+    if found < 0 {
+        return false;
+    }
+    if self.relays_self(found) && self.aliases_unwritable(src, n.a) {
+        return true;
+    }
+    let mutable i: Int = 0;
+    while i < list.b {
+        if self.relays_method_parameter(found, i)
+                && self.aliases_unwritable(src, self.children[list.a + i]) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 function (mutable self: Unit) note_relay_root(src: String, node: Int) -> Int {
     if node < 0 {
         return 0;
@@ -5777,6 +5935,7 @@ function (mutable self: Unit) describe_allocation(src: String, node: Int) -> Str
         if name == "substring" { return "`substring(...)` builds a new String"; }
         if name == "byte_as_string" { return "`byte_as_string(...)` builds a one-byte String"; }
         if name == "to_string" { return "`to_string(...)` builds a String"; }
+        if name == "copy_of" { return "`copy_of(...)` builds a copy"; }
         if name == "read_file" { return "`read_file(...)` builds a String"; }
         if name == "c_string_at" { return "`c_string_at(...)` copies C's bytes into a String"; }
         if name == "c_bytes_at" { return "`c_bytes_at(...)` copies C's bytes into an array"; }

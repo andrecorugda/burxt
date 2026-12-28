@@ -2595,6 +2595,10 @@ impl<'ctx> CodeGen<'ctx> {
                 let byte = self.gen_expr(n)?.into_int_value();
                 self.build_byte_as_string(byte).map(Into::into)
             }
+            TypedExprKind::CopyOf(inner) => {
+                let v = self.gen_expr(inner)?;
+                self.gen_copy(&inner.ty, v)
+            }
             TypedExprKind::ToString(v) => {
                 let val = self.gen_expr(v)?;
                 self.build_to_string(&v.ty, val).map(Into::into)
@@ -5712,6 +5716,186 @@ impl<'ctx> CodeGen<'ctx> {
             inkwell::values::ValueKind::Basic(v) => Ok(v.into_pointer_value()),
             _ => Err("allocator returned void".to_string()),
         }
+    }
+
+    /// Whether a copy of this type has anything to do: does it hold an array, at any depth?
+    /// A String is shared rather than copied, because nothing writes into a String in place.
+    fn copy_needed(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Slice(_) => true,
+            Type::Array { elem, .. } => self.copy_needed(elem),
+            Type::Named(name) => {
+                if let Some(fields) = self.struct_fields.get(name) {
+                    return fields.iter().any(|t| self.copy_needed(t));
+                }
+                if let Some((_, variants)) = self.enum_types.get(name) {
+                    return variants.iter().flatten().any(|t| self.copy_needed(t));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// `copy_of`: a value equal to `v` that shares no array with it, at any depth (N12 §3, §5).
+    ///
+    /// One generated function per type, named for it, so a type that holds itself through an
+    /// array (`class Node { kids: [Node] }`) recurses through calls instead of through this
+    /// compiler. It follows exactly the fields that may hold an array and copies nothing else:
+    /// the shadow-clone walk home, built from the layout the compiler already knows.
+    fn gen_copy(
+        &mut self,
+        ty: &Type,
+        v: BasicValueEnum<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, String> {
+        if !self.copy_needed(ty) {
+            return Ok(v);
+        }
+        let f = self.copy_fn(ty)?;
+        let call = self
+            .builder
+            .build_call(f, &[v.into()], "copied")
+            .map_err(|e| e.to_string())?;
+        match call.try_as_basic_value() {
+            inkwell::values::ValueKind::Basic(v) => Ok(v),
+            _ => Err("codegen bug: a copy returned nothing".to_string()),
+        }
+    }
+
+    fn copy_fn(&mut self, ty: &Type) -> Result<FunctionValue<'ctx>, String> {
+        let symbol = format!("burxt.copy.{}", ty);
+        if let Some(f) = self.module.get_function(&symbol) {
+            return Ok(f);
+        }
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let ll = self.llvm_type(ty);
+        let f = self.module.add_function(&symbol, ll.fn_type(&[ll.into()], false), None);
+        let saved_block = self.builder.get_insert_block();
+        // Without `-g` there is no location to save, and asking for one answers an empty node
+        // that the verifier rejects once it is put back.
+        let saved_location = if self.debug.is_some() {
+            self.builder.get_current_debug_location()
+        } else {
+            None
+        };
+        self.builder.unset_current_debug_location();
+        let entry = self.ctx.append_basic_block(f, "entry");
+        self.builder.position_at_end(entry);
+        let v = f.get_nth_param(0).ok_or("codegen bug: a copy has no parameter")?;
+        let i64t = self.ctx.i64_type();
+        let answer: BasicValueEnum<'ctx> = match ty {
+            Type::Slice(elem) => {
+                let elem = elem.as_ref().clone();
+                let sv = v.into_struct_value();
+                let data = self.builder.build_extract_value(sv, 0, "data").map_err(err)?.into_pointer_value();
+                let len = self.builder.build_extract_value(sv, 1, "len").map_err(err)?.into_int_value();
+                let fresh = self.build_alloc_array(&elem, len)?;
+                let ll_elem = self.llvm_type(&elem);
+                if self.copy_needed(&elem) {
+                    let head = self.ctx.append_basic_block(f, "head");
+                    let body = self.ctx.append_basic_block(f, "element");
+                    let done = self.ctx.append_basic_block(f, "done");
+                    let i_slot = self.builder.build_alloca(i64t, "i").map_err(err)?;
+                    self.builder.build_store(i_slot, i64t.const_zero()).map_err(err)?;
+                    self.builder.build_unconditional_branch(head).map_err(err)?;
+                    self.builder.position_at_end(head);
+                    let i = self.builder.build_load(i64t, i_slot, "i").map_err(err)?.into_int_value();
+                    let more = self.builder.build_int_compare(inkwell::IntPredicate::SLT, i, len, "more").map_err(err)?;
+                    self.builder.build_conditional_branch(more, body, done).map_err(err)?;
+                    self.builder.position_at_end(body);
+                    let from = unsafe { self.builder.build_in_bounds_gep(ll_elem, data, &[i], "from") }.map_err(err)?;
+                    let to = unsafe { self.builder.build_in_bounds_gep(ll_elem, fresh, &[i], "to") }.map_err(err)?;
+                    let item = self.builder.build_load(ll_elem, from, "item").map_err(err)?;
+                    let item = self.gen_copy(&elem, item)?;
+                    self.builder.build_store(to, item).map_err(err)?;
+                    let next = self.builder.build_int_add(i, i64t.const_int(1, false), "next").map_err(err)?;
+                    self.builder.build_store(i_slot, next).map_err(err)?;
+                    self.builder.build_unconditional_branch(head).map_err(err)?;
+                    self.builder.position_at_end(done);
+                } else {
+                    let size = self.layout_of(&elem).size;
+                    let bytes = self.builder.build_int_mul(len, i64t.const_int(size, false), "bytes").map_err(err)?;
+                    self.builder.build_memcpy(fresh, 1, data, 1, bytes).map_err(err)?;
+                }
+                // The copy is exactly as long as it is full: its capacity is its length, so the
+                // first `push` into it grows into a fresh buffer of its own.
+                self.build_slice_value(ty, fresh, len, len)?
+            }
+            Type::Array { elem, len } => {
+                let elem = elem.as_ref().clone();
+                let mut av = v.into_array_value();
+                for k in 0..*len {
+                    let item = self.builder.build_extract_value(av, k, "item").map_err(err)?;
+                    let item = self.gen_copy(&elem, item)?;
+                    av = self.builder.build_insert_value(av, item, k, "copied").map_err(err)?.into_array_value();
+                }
+                av.into()
+            }
+            Type::Named(name) if self.struct_fields.contains_key(name) => {
+                let fields = self.struct_fields[name].clone();
+                let mut sv = v.into_struct_value();
+                for (k, field) in fields.iter().enumerate() {
+                    if !self.copy_needed(field) {
+                        continue;
+                    }
+                    let item = self.builder.build_extract_value(sv, k as u32, "field").map_err(err)?;
+                    let item = self.gen_copy(field, item)?;
+                    sv = self.builder.build_insert_value(sv, item, k as u32, "copied").map_err(err)?.into_struct_value();
+                }
+                sv.into()
+            }
+            Type::Named(name) => {
+                // An enum: `{ i64 tag, [N x i64] payload }`, each payload value stored at its cell
+                // offset in its own LLVM type. Spilled to a slot, every variant that holds an array
+                // has its payload copied in place, and the slot is the answer.
+                let (st, variants) = self.enum_types[name.as_str()].clone();
+                let slot = self.builder.build_alloca(st, "variant").map_err(err)?;
+                self.builder.build_store(slot, v).map_err(err)?;
+                let tag_p = self.builder.build_struct_gep(st, slot, 0, "tag_p").map_err(err)?;
+                let tag = self.builder.build_load(i64t, tag_p, "tag").map_err(err)?.into_int_value();
+                let payload_p = self.builder.build_struct_gep(st, slot, 1, "payload_p").map_err(err)?;
+                let arr_ty = i64t.array_type(self.payload_area(&variants));
+                let done = self.ctx.append_basic_block(f, "done");
+                let mut cases = Vec::new();
+                for (t, payload) in variants.iter().enumerate() {
+                    if !payload.iter().any(|p| self.copy_needed(p)) {
+                        continue;
+                    }
+                    let bb = self.ctx.append_basic_block(f, "variant");
+                    cases.push((i64t.const_int(t as u64, false), bb));
+                    self.builder.position_at_end(bb);
+                    let (offsets, _) = self.payload_offsets(payload);
+                    for (k, p) in payload.iter().enumerate() {
+                        if !self.copy_needed(p) {
+                            continue;
+                        }
+                        let idx = i64t.const_int(offsets[k] as u64, false);
+                        let at = unsafe {
+                            self.builder.build_in_bounds_gep(arr_ty, payload_p, &[i64t.const_zero(), idx], "cell")
+                        }
+                        .map_err(err)?;
+                        let ll_p = self.llvm_type(p);
+                        let item = self.builder.build_load(ll_p, at, "payload").map_err(err)?;
+                        let item = self.gen_copy(p, item)?;
+                        self.builder.build_store(at, item).map_err(err)?;
+                    }
+                    self.builder.build_unconditional_branch(done).map_err(err)?;
+                }
+                self.builder.position_at_end(entry);
+                self.builder.build_switch(tag, done, &cases).map_err(err)?;
+                self.builder.position_at_end(done);
+                self.builder.build_load(st, slot, "copied").map_err(err)?
+            }
+            _ => v,
+        };
+        self.builder.build_return(Some(&answer)).map_err(err)?;
+        if let Some(b) = saved_block {
+            self.builder.position_at_end(b);
+        }
+        if let Some(loc) = saved_location {
+            self.builder.set_current_debug_location(loc);
+        }
+        Ok(f)
     }
 
     /// Build a `{ data, len, cap }` triple as a value.

@@ -519,6 +519,7 @@ function builtin_arity(name: String) -> Int {
     if name == "argument_count" { return 0; }
     if name == "len" { return 1; }
     if name == "to_string" { return 1; }
+    if name == "copy_of" { return 1; }               // N12 §5
     if name == "read_file" { return 1; }
     if name == "c_is_null" { return 1; }
     if name == "c_string_at" { return 1; }
@@ -546,6 +547,14 @@ function builtin_arity(name: String) -> Int {
     if name == "remainder" { return 2; }
     if name == "substring" { return 3; }
     return -1;
+}
+
+// `copy_of(x)` answers the type it was given (N12 §5), and builds the copy in the region. A helper
+// for the stack reason `handle_builtin_type` gives: `builtin_type` sits inside the type-checking
+// recursion, and a local declared there is paid for at every depth.
+function (mutable self: Unit) copy_of_type(given: Type) -> Type {
+    let asked: Bool = self.has_region();
+    return given;
 }
 
 function builtin_result(name: String) -> Type {
@@ -940,6 +949,7 @@ function (mutable self: Unit) check_builtin_args(src: String, at: Int, called: S
                             "this array holds " + self.show_type(src, want) + ", but the value is "
                         + self.show_type(src, second));
             }
+            let copied: Int = self.own_copy(src, second_node, want);
         }
         if called == "truncate" && !is_unknown(second) && second.kind != 40 {
             let complained: Int = self.complain_at(src, at, "`truncate` takes an Int length");
@@ -1054,6 +1064,9 @@ function (mutable self: Unit) builtin_type(src: String, name: Token, at: Int, ar
     // stack. A helper is only on the stack while a handle is actually being typed.
     if called == "handle_of" || called == "handle_value" {
         return self.handle_builtin_type(src, called, at, first);
+    }
+    if called == "copy_of" {
+        return self.copy_of_type(first);
     }
     // `argument` COPIES the C string into the region (`emit.bx`, where it is lowered), so it builds
     // as surely as `substring` does — and it was missing here in both compilers, while
@@ -1622,6 +1635,10 @@ function (mutable self: Unit) expr_allocates(src: String, node: Int) -> Bool {
     if node < 0 {
         return false;
     }
+    // N12 §3: a value the emitter hands over as a copy was built here, whatever its own shape.
+    if node < len(self.copy_at) && self.copy_at[node] == 1 {
+        return true;
+    }
     let n: Node = self.nodes[node];
     if n.kind == 3 {
         return self.tokens[n.token].interpolated;
@@ -1844,7 +1861,8 @@ function (mutable self: Unit) expr_allocates(src: String, node: Int) -> Bool {
         // is how the gap survived: one of the two places was right.
         if span_equal(src, name.start, name.length, "byte_as_string")
                 || span_equal(src, name.start, name.length, "c_string_at")
-                || span_equal(src, name.start, name.length, "c_bytes_at") {
+                || span_equal(src, name.start, name.length, "c_bytes_at")
+                || span_equal(src, name.start, name.length, "copy_of") {
             return true;
         }
         if span_equal(src, name.start, name.length, "to_string") {

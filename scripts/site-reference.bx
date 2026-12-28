@@ -1511,6 +1511,21 @@ function builtins() -> [Builtin] {
     });
 
     push(out, Builtin {
+        name: "copy_of",
+        signature: "copy_of(value) -> the same type",
+        answers: "a value equal to `value` that shares no array with it, at any depth",
+        allocates: true,
+        doc: "Assigning an array copies its pointer, not its elements, so two names can share one buffer. `copy_of` takes your own: every array inside the value, and inside its classes, enums and fixed arrays, is copied. Strings are shared, because nothing writes into a String in place.\n\n"
+                + "You rarely have to write it. When a value that came from a name that cannot write (a `let`, a parameter that is not `mutable`) is stored somewhere writable, the compiler takes the copy for you, so changing it can never change data its owner declared immutable. Two names that may both write still share, which is what `lib/set.bx` relies on.",
+        probe: "let mutable a: [Int] = [1, 2];\n"
+                + "let mutable b: [Int] = copy_of(a);\n"
+                + "b[0] = 9;\n"
+                + "print(a[0]);\n"
+                + "print(b[0]);\n",
+        refuses: "",
+    });
+
+    push(out, Builtin {
         name: "push",
         signature: "push(xs, value) -> Int",
         answers: "the new length",

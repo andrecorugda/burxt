@@ -1,8 +1,7 @@
 # N12 — `parallel`: shadow clones on every core
 
-> Status: **proposed 2026-12-28; the keyword and the shape approved by Andre the same day ("use
-> parallel then, go ahead").** §3, the alias rule, was found while writing this and is a fix to a
-> defect that exists today, independent of `parallel`. Nothing here is built yet.
+> Status: **approved by Andre 2026-12-28** ("use parallel then, go ahead"; "go do what you need we
+> need to finish the engine"). **§3 and §5 DONE in both compilers the same day**; §4 and §6 next.
 
 ## 1. The program that needs it
 
@@ -68,29 +67,30 @@ under `parallel` it would be a data race. Probes, all accepted and all writing i
 | `xs[0] = 5` directly through a parameter | refused (already) |
 | `pure function f(mutable xs: [Int])` | refused (already) |
 
-**The rule.** A value whose type may hold an array (`may_be_region_storage` minus `String`, which is
-never written in place) may be bound to a `mutable` name, assigned to one, or placed in a class or
-array literal headed for one, **only if every place it may alias is itself writable here**: a fresh
-value, a `mutable` local, or a `mutable` parameter. What it may alias is computed by one recursive
-function over the expression, so the rule lives in one place rather than at every binding site:
+**The rule, as built (2026-12-28).** When a value whose type may hold an array is stored somewhere
+writable (a `let mutable`, an assignment, a field or element store, a `push`), and anything it may
+point into belongs to a name that is not writable here, **the store takes its own deep copy**
+(`copy_of`, §5). What it may point into is one recursive walk over the expression, the same walk the
+relay analysis already does:
 
-- a variable, field or element aliases its root variable;
-- a literal aliases the union of what its parts alias;
-- a call aliases the arguments `relay_params` already records as possibly returned;
-- a `for` or `match` binding aliases what it was taken from;
-- anything of a type that cannot hold an array aliases nothing.
+- a variable, field or element points into its root variable;
+- a literal, into what its parts point into;
+- a call, into the arguments `relay_params` records as possibly returned;
+- anything of a type that cannot hold an array, into nothing.
 
-Refused otherwise, with advice in the house style:
+**Why a copy and not a refusal, which this section first proposed.** The library's own containers
+store their arguments: `Map.set(key, value)` pushes `value`, an immutable parameter, into `self`. A
+refusal would have refused `lib/map.bx`. The copy is what the compiler's own refusal message already
+promised ("a parameter is a copy unless the signature says otherwise"), and a correct program cannot
+tell the difference: it never wrote through such a name. Only the defect changes behaviour. The cost
+is one copy where an array crosses from read-only to writable, and none anywhere else: `lib/set.bx`'s
+lift of a field of `mutable self` still shares, because both names may write.
 
-```
-error: `ys` is mutable, but the array it is given belongs to `xs`, which is not: writing through
-       `ys` would change `xs` behind its back. Take your own copy: `let mutable ys: [Int] = copy_of(xs);`
-```
-
-`lib/set.bx`'s pattern stays legal: it lifts a field of `mutable self`, which is writable. Measured
-2026-12-28 by a pattern search, about 20 bindings across `lib/`, the compilers, the engine and star
-have the shape `let mutable x: [..] = name;`; each will be read, and the ones the rule refuses either
-gain `copy_of` or turn out to have been writing through an alias by accident.
+Measured on landing: the full suite in both compilers, the self-hosting fixpoint included, passed
+unchanged, so no existing program depended on the defect. The fixture
+`tests/pass/a_store_never_writes_through_a_read_only_name.bx` covers the probes above plus a class of
+classes, a generic container, an enum payload, a fixed array of classes inside a class, `push`, field
+and element stores, `copy_of`, and the sharing that stays.
 
 ## 4. `parallel`
 

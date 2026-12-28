@@ -563,6 +563,8 @@
           id: substring
         - name: "to_string"
           id: to-string
+        - name: "copy_of"
+          id: copy-of
         - name: "push"
           id: push
         - name: "truncate"
