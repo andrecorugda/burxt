@@ -677,6 +677,19 @@
           id: not-yet--real-gaps
         - name: "How to read this page"
           id: how-to-read-this-page
+    - name: "Benchmarks"
+      url: /benchmarks.html
+      steps:
+        - name: "The numbers"
+          id: the-numbers
+        - name: "How it was measured"
+          id: how-it-was-measured
+        - name: "Why fib is behind"
+          id: why-fib-is-behind
+        - name: "Run it yourself"
+          id: run-it-yourself
+        - name: "The programs"
+          id: the-programs
     - name: "Compared with others"
       url: /comparison.html
       steps:

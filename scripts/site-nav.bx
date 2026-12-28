@@ -161,6 +161,8 @@ function later_groups(mutable groups: [Group]) -> Int {
     push(groups, Group { title: "About", url: "/limitations.html", pages: [
         Page { shown: "What it does not do",  relative: "limitations.md",
                link: "/limitations.html" },
+        Page { shown: "Benchmarks", relative: "benchmarks.md",
+               link: "/benchmarks.html" },
         Page { shown: "Compared with others", relative: "comparison.md",
                link: "/comparison.html" },
         Page { shown: "What it promises",     relative: "compatibility.md",

@@ -92,6 +92,17 @@ the programs both compilers build are faster.
   to minimise taken jumps. The Burxt-written compiler now runs LLVM's optimizer (its programs were
   2-5x slower) and stops releasing memory a loop never allocated.
 - **`reserve(xs, n)`**: an array's room, made once, for a loop that knows how many it will push.
+
+Measured against [Blood](https://blood-lang.org) 0.0.25, milliseconds, best of 21
+interleaved runs, every Burxt check left on ([the programs, the method and the medians](https://burxt-lang.org/benchmarks.html)):
+
+| Program | Blood 0.0.25 | Burxt 1.12.0 | |
+|---|---|---|---|
+| churn: a billion multiply, shift, xor steps | 1292 | **1109** | Burxt 14% faster |
+| sieve: primes below 50 million | 371 | 378 | level |
+| fib(38): 126 million recursive calls | **123** | 135 | Blood 8% faster: Burxt's stack check |
+| collatz: longest chain below 3 million | 567 | **530** | Burxt 7% faster |
+| collatz on 22 cores, with `parallel` | 89 | **75** | Burxt 16% faster |
 - **Fixed**: an alias could write through a name that cannot write, even inside a `pure` function.
   A store into a writable place now copies when it may share with a read-only one, and
   `copy_of(x)` gives a value that shares nothing with `x`.
