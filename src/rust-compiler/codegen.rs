@@ -9199,17 +9199,15 @@ impl<'ctx> CodeGen<'ctx> {
             )
         })?;
         let host = TargetMachine::get_default_triple();
-        let is_host = triple.as_str() == host.as_str();
-        let cpu = if is_host {
-            TargetMachine::get_host_cpu_name().to_string_lossy().into_owned()
-        } else {
-            "generic".to_string()
-        };
-        let features = if is_host {
-            TargetMachine::get_host_cpu_features().to_string_lossy().into_owned()
-        } else {
-            String::new()
-        };
+        // **Generic CPU, never this machine's.** Until 2026-12-29 a host build was tuned for, and
+        // allowed to use the instructions of, the CPU it was built on, so an executable built on a
+        // new laptop could die with SIGILL on an older server of the same triple. Stage-1 always
+        // built for the generic CPU, so the two compilers also produced different machine code.
+        // And it was not faster: measured against Blood 0.0.25, host tuning made collatz 4% slower
+        // and churn, sieve and fib no faster (15 interleaved runs).
+        let _ = host;
+        let cpu = "generic".to_string();
+        let features = String::new();
         let tm = target
             .create_target_machine(
                 &triple,
@@ -9254,10 +9252,19 @@ impl<'ctx> CodeGen<'ctx> {
         if whole_program {
             let mut f = self.module.get_first_function();
             while let Some(func) = f {
-                if func.get_name().to_bytes().starts_with(b"bx.") && func.count_basic_blocks() > 0 {
+                if func.get_name().to_bytes() != b"main" && func.count_basic_blocks() > 0 {
                     func.set_linkage(inkwell::module::Linkage::Internal);
                 }
                 f = func.get_next_function();
+            }
+            // The runtime's globals too (the bump cursor, the stack floor, the heap table): defined
+            // here, read nowhere else, so internal lets LLVM keep them in registers across a loop.
+            let mut g = self.module.get_first_global();
+            while let Some(global) = g {
+                if global.get_initializer().is_some() {
+                    global.set_linkage(inkwell::module::Linkage::Internal);
+                }
+                g = global.get_next_global();
             }
         }
         if optimise {
