@@ -5121,6 +5121,24 @@ impl<'ctx> CodeGen<'ctx> {
                 .build_int_compare(inkwell::IntPredicate::EQ, b_back, bv, "b_fits")
                 .map_err(err)?;
             let both = self.builder.build_and(a_fits, b_fits, "both_fit").map_err(err)?;
+            // **Only where a 64-bit product is not native.** `size_of(ptr)` is a constant
+            // expression whose TEXT is the same for every target, so the IR stays identical, and
+            // LLVM folds it once it knows the target: 8 on x86-64 and aarch64, where this whole
+            // test then disappears and the multiply is `imul; jo`; 4 on wasm32 and ARM32, where the
+            // test stays and saves the `__multi3` call. Before this, a 64-bit machine paid three
+            // instructions and a branch per multiply for a 32-bit target's problem (collatz's
+            // `3 * x + 1`, the sieve's `i * i`).
+            let ptr_t = self.ctx.ptr_type(AddressSpace::default());
+            let narrow = self
+                .builder
+                .build_int_compare(
+                    inkwell::IntPredicate::NE,
+                    ptr_t.size_of(),
+                    i64t.const_int(8, false),
+                    "narrow_target",
+                )
+                .map_err(err)?;
+            let both = self.builder.build_and(both, narrow, "fast_path").map_err(err)?;
             self.builder
                 .build_conditional_branch(both, fast_bb, slow_bb)
                 .map_err(err)?;

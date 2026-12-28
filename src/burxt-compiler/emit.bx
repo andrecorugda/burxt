@@ -7199,7 +7199,13 @@ function overflow_helper(name: String, intrinsic: String) -> String {
                 + "  %bback = sext i32 %blo to i64\n"
                 + "  %bfits = icmp eq i64 %bback, %b\n"
                 + "  %bothfit = and i1 %afits, %bfits\n"
-                + "  br i1 %bothfit, label %small, label %wide\n"
+                // Only where a 64-bit product is not native: the pointer size is a constant
+                // expression with the same text for every target, which LLVM folds to 8 on x86-64
+                // and aarch64 (the test vanishes, leaving `imul; jo`) and to 4 on wasm32 and ARM32
+                // (the test stays and saves `__multi3`). The reasoning is on stage-0's `checked_fn`.
+                + "  %narrow = icmp ne i64 ptrtoint (ptr getelementptr (ptr, ptr null, i32 1) to i64), 8\n"
+                + "  %fastpath = and i1 %bothfit, %narrow\n"
+                + "  br i1 %fastpath, label %small, label %wide\n"
                 + "small:\n"
                 + "  %product = mul nsw i64 %a, %b\n"
                 + "  ret i64 %product\n"
