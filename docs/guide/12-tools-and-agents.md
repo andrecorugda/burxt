@@ -286,7 +286,7 @@ Two of them succeed and two are refused, and the refusals are the interesting ha
 
 Four things to notice.
 
-**`19.99 × 3` is `59.97`**, not `59.96999999999999`. The money went out and came back with all its
+**`19.99 × 3` is `59.97`**, exactly, the integer 5997 at scale 2. The money went out and came back with all its
 digits, as a string, because [that is what a `Decimal` is](02-numbers-and-money.md).
 
 **`4.95` is a rounding that named itself.** `tax_on` returns

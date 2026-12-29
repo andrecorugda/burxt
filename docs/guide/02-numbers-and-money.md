@@ -11,12 +11,12 @@ description: Money is coins you count, not water you pour. A Decimal is an integ
 Nobody writes a money bug on purpose. It arrives like this.
 
 ```js
-> 19.99 * 3
-59.96999999999999
+> 1.10 * 3
+3.3000000000000003
 ```
 
-The screen shows `59.97`, because whatever formats it rounds to two places. The ledger stores
-`59.96999999999999`. A month later reconciliation is off by a cent and three people spend an
+The screen shows `3.30`, because whatever formats it rounds to two places. The ledger stores
+`3.3000000000000003`. A month later reconciliation is off by a cent and three people spend an
 afternoon on it.
 
 That one is famous enough that most people guard against it. Here is the version that gets through
@@ -356,7 +356,7 @@ print(total);
 64.92
 ```
 
-`59.97`, not `59.96999999999999`. And `4.95` is a rounding somebody named: the exact product is
+`59.97`, exactly: the integer 5997 at scale 2, with nothing below it. And `4.95` is a rounding somebody named: the exact product is
 `4.947525`, and `RoundHalfEven` in the type is where the decision was written down.
 
 **Exact, or narrowed — you choose, and the type says which.**

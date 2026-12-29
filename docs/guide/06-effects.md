@@ -318,10 +318,6 @@ config file carries the same stamp as one that deletes a directory.
 reviewer to read, because the file itself is what they are reading — and forbidding it would mean
 no program could do I/O at all.
 
-**Stage-1 parses `touches` and does not enforce it.** The Burxt-written compiler reads the word and
-ignores it; stage-0 does the checking. Ignoring an effect declaration cannot miscompile anything,
-because it changes no code.
-
 **`model` has nothing to attach to yet.** Burxt has no model client, so the stamp exists for a
 program that writes its own via `external function`. The rule it is there to enable —
 *a function that produces money may not reach a model* — is written up in
