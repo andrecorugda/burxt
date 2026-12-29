@@ -689,6 +689,8 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
     }
     // A10. Linux only, until another target is measured: `export_target_refusal` in `codegen.rs`.
     if library || unit.exports_any() {
+        // With no `--target` the caller has already asked the machine: `build` passes a note when
+        // `uname -s` is not Linux, so "" here means Linux or Windows.
         let mutable target: String = triple;
         if len(target) == 0 {
             target = "x86_64-unknown-linux-gnu";
@@ -806,7 +808,7 @@ function is_subcommand(word: String) -> Bool {
 // this string against `Cargo.toml`, which is the only thing that can catch a duplicated fact
 // diverging: not more care at the bump, but a test that fails when the two disagree.
 function usage() -> Int {
-    print_error("burxt 1.14.0 — the Burxt compiler, written in Burxt");
+    print_error("burxt 1.14.1 — the Burxt compiler, written in Burxt");
     print_error("usage:");
     print_error("  burxt check   <file.bx>                  parse and typecheck only");
     print_error("                <file.bx> --json         ... as JSON, for editors and CI");
@@ -1617,7 +1619,7 @@ if argument_count() > 1 {
 }
 
 if command == "--version" || command == "-V" {
-    print_error("burxt 1.14.0 — the Burxt compiler, written in Burxt");
+    print_error("burxt 1.14.1 — the Burxt compiler, written in Burxt");
     exit(0);
 }
 
@@ -1899,7 +1901,18 @@ if command == "build" || command == "run" {
     if len(wanted) > 0 {
         threads = !(contains_text(wanted, "wasm") || contains_text(wanted, "windows") || contains_text(wanted, "mingw"));
     }
-    let problems: Int = drive_for(source, ll, 0, threads, library, wanted);
+    // A10 §7: `export` is Linux-only, so a build that exports asks the machine what it is. This
+    // assumed Linux for every machine but Windows, and on macOS it went on to emit
+    // `pthread_getattr_np`, which the link could not find (1.14.1's first release build). Asked on
+    // every such build, at the cost of one short process: reading the source first to see whether it
+    // exports would answer a missing file with a runtime error instead of the refusal stage-0 gives.
+    let mutable judged: String = wanted;
+    if len(wanted) == 0 && !on_windows() {
+        if system("[ \"$(uname -s)\" = Linux ]") != 0 {
+            judged = "this machine, which is not Linux";
+        }
+    }
+    let problems: Int = drive_for(source, ll, 0, threads, library, judged);
     if problems > 0 {
         exit(1);
     }

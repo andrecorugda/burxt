@@ -18230,6 +18230,41 @@ fn a_program_built_by_stage_1_runs_as_fast_as_one_built_by_stage_0() {
 
 /// A10. The library the C tests link: a plain-name call, a Bool, bytes through a pointer and a
 /// length, a runtime error, a user `exit`, and a recursion deep enough to trip the stack guard.
+/// A10: a program holding `export` still runs as a program, `main` and all. Linux-only like the rest
+/// of `export`, which is why it lives here and not in `tests/pass/`: 1.14.0's first release build
+/// failed on macOS with this file in `tests/pass/`, where stage-0 rightly refused it and stage-1 did not.
+const EXPORT_PROGRAM: &str = r#"// A10: `export "c_name"` makes a function ALSO a C symbol. Inside the program nothing changes: it is
+// called by its Burxt name, checked and guarded like any other, and a program holding one still runs
+// as a program, `main` and all. It was a fixture in tests/pass/ until macOS refused it there: `export`
+// is Linux-only (A10 §7), and a pass fixture must pass on every platform the suite runs on.
+
+function depth(n: Int) -> Int {
+    if n == 0 { return 0; }
+    return 1 + depth(n - 1);
+}
+
+export "demo_depth" function demo_depth(n: Int) -> Int {
+    return depth(n);
+}
+
+export "demo_is_even" pure function demo_is_even(n: Int) -> Bool {
+    return remainder(n, 2) == 0;
+}
+
+public export "demo_checksum" function demo_checksum(input: CPointer, n: Int) -> Int
+    requires n >= 0
+{
+    let bytes: [u8] = c_bytes_at(input, n);
+    let mutable total: Int = 0;
+    for b in bytes { total += b; }
+    return total;
+}
+
+print(to_string(demo_depth(1000)));
+print(to_string(demo_is_even(10)));
+print(to_string(demo_is_even(7)));
+"#;
+
 const EXPORT_LIBRARY: &str = r#"// Declared, never called: the export runtime declares `write` too, and must drop its own copy
 // rather than make llc refuse a name declared twice (`with_runtime` in emit.bx).
 external function write(fd: Int, text: String, n: Int) -> Int touches files;
@@ -18382,6 +18417,7 @@ fn exported_functions_are_called_from_c_by_name_in_both_compilers() {
     assert!(built.status.success(), "stage-1 did not compile:\n{}", String::from_utf8_lossy(&built.stderr));
     fs::write(scratch.join("lib.bx"), EXPORT_LIBRARY).unwrap();
     fs::write(scratch.join("host.c"), EXPORT_HOST).unwrap();
+    fs::write(scratch.join("program.bx"), EXPORT_PROGRAM).unwrap();
 
     let exported = ["burxt_last_error", "lib_add", "lib_depth", "lib_is_even", "lib_pick", "lib_quit", "lib_reverse"];
     let compilers: [(&str, PathBuf); 2] = [
@@ -18389,6 +18425,14 @@ fn exported_functions_are_called_from_c_by_name_in_both_compilers() {
         ("stage-1", stage1.clone()),
     ];
     for (which, compiler) in compilers.iter() {
+        // A program holding `export` is still a program.
+        let program = scratch.join(format!("program-{}", which));
+        let built = Command::new(compiler).arg("build").arg("program.bx").arg("-o").arg(&program)
+            .current_dir(&scratch).output().expect("build program");
+        assert!(built.status.success(), "{}: a program holding `export` did not build:\n{}", which, String::from_utf8_lossy(&built.stderr));
+        let ran = Command::new(&program).current_dir(&scratch).output().expect("program");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), "1000\ntrue\nfalse\n", "{}: the program printed something else", which);
+
         let object = scratch.join(format!("lib-{}.o", which));
         let made = Command::new(compiler)
             .args(["build", "--library", "lib.bx", "-o"])
