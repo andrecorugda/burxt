@@ -51,6 +51,10 @@ jobs:
       # them, which is the opposite of what a matrix is for.
       fail-fast: false
       matrix:
+        # The names are a base list so `exclude` can act on them: an `include`-only matrix has no
+        # base for `exclude` to filter, and the job then never expands at all. Each `include` below
+        # names one of these and adds its runner.
+        name: [linux-x86_64, linux-arm64, darwin-arm64, darwin-x86_64]
         exclude:
           - name: ${{ inputs.without }}
         include:
@@ -281,6 +285,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        name: [linux-x86_64, darwin-arm64]
         exclude:
           - name: ${{ inputs.without }}
         include:
