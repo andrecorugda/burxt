@@ -1,1 +1,1 @@
-`parallel read` cannot hand a clone Handle<Cell>: a handle names an entry in this thread's table, and a clone has a table of its own
+`parallel read` cannot hand Handle<Cell> to a call on another core: a handle names an entry in this thread's table, and each call has a table of its own

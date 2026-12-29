@@ -7486,16 +7486,17 @@ function (mutable self: Unit) parallel_type(src: String, n: Node) -> Type {
         }
         if !is_unknown(got) && self.holds_handle(src, got) {
             let complained: Int = self.complain_at(src, n.token,
-                    "`parallel " + name + "` cannot hand a clone " + self.show_type(src, got)
-                    + ": a handle names an entry in this thread's table, and a clone has a table of "
-                    + "its own. Pass the value it names.");
+                    "`parallel " + name + "` cannot hand " + self.show_type(src, got) + " to a call on another "
+                    + "core: a handle names an entry in this thread's table, and each call has a table "
+                    + "of its own. Pass the value it names.");
             return unknown_type();
         }
         i += 1;
     }
     if flag_pure(signature.flags) == 0 {
         let complained: Int = self.complain_at(src, n.token,
-                "`parallel " + name + "` runs `" + name + "` on every core at once, so `" + name
+                "`parallel " + name + "` runs `" + name + "` on every core at once (each call works alone, in memory of its own, "
+                + "and only its answer comes home), so `" + name
                 + "` must be `pure`: a pure function cannot write anything another call can see. "
                 + "Declare `pure function " + name + "`.");
         return unknown_type();
@@ -7506,7 +7507,7 @@ function (mutable self: Unit) parallel_type(src: String, n: Node) -> Type {
         let complained: Int = self.complain_at(src, n.token,
                 "`parallel " + name + "` cannot bring " + self.show_type(src, answer) + " home: it "
                 + "holds a handle, an interface object or a String, and each of those points into "
-                + "the clone's own memory, which is freed when it finishes.");
+                + "the call's own memory, which is freed when it finishes.");
         return unknown_type();
     }
     if !self.has_region() {

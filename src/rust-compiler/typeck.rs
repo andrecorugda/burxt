@@ -4171,8 +4171,8 @@ impl TypeChecker {
         };
         if !self.pure_fns.contains(&symbol) {
             return Err(format!(
-                "`parallel {}` runs `{}` on every core at once (shadow clones: each call works \
-                 alone and only its answer comes home), so `{}` must be `pure`: a pure function \
+                "`parallel {}` runs `{}` on every core at once (each call works alone, in memory \
+                 of its own, and only its answer comes home), so `{}` must be `pure`: a pure function \
                  cannot write anything another call can see. Declare `pure function {}`.",
                 name,
                 Self::declared_name(&symbol),
@@ -4184,8 +4184,8 @@ impl TypeChecker {
         for given in targs.iter().map(|a| &a.ty) {
             if self.holds_handle(given, &mut Vec::new()) {
                 return Err(format!(
-                    "`parallel {}` cannot hand a clone {}: a handle names an entry in this \
-                     thread's table, and a clone has a table of its own. Pass the value it names.",
+                    "`parallel {}` cannot hand {} to a call on another core: a handle names an \
+                     entry in this thread's table, and each call has a table of its own. Pass the value it names.",
                     name, given
                 ));
             }
@@ -4246,11 +4246,11 @@ impl TypeChecker {
 
     fn clone_cannot_bring_home_within(&self, ty: &Type, seen: &mut Vec<String>) -> Option<String> {
         match ty {
-            Type::Handle(_) => Some("a handle names an entry in a table the clone owns".to_string()),
+            Type::Handle(_) => Some("a handle names an entry in a table that belongs to the call, freed when it finishes".to_string()),
             // A String the clone built lives in the clone's arena, which is freed once its answers
             // are copied home, and a copy shares Strings rather than copying them.
             Type::String => Some(
-                "a String the clone builds lives in the clone's memory, which is freed when it \
+                "a String the call builds lives in that call's own memory, which is freed when it \
                  finishes; return the numbers it is made from, or build the String afterwards"
                     .to_string(),
             ),

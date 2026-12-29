@@ -1,14 +1,21 @@
 // Black Hole: lossless compression, with a decoder small enough to send ahead of the data it opens.
 //
 // spec/N10-BLACKHOLE.md is the design. This file is the whole of it that exists so far: the `.bh`
-// container, the recipe and the check that runs before a single byte is decoded, and two blocks —
-// `stored`, and `copy`, whose instructions are read through `predict`'s binary range coder.
+// container, the recipe and the check that runs before a single byte is decoded, and four blocks —
+// `stored`; `copy`, whose instructions are read through `predict`'s binary range coder; `predict`
+// (block 2, the PREDICT BLOCK section), which codes every byte by context mixing and is what BH_MAX
+// writes when it is the smaller; and `join` (block 3, the SEGMENTS section), which lays independent
+// segments end to end so they can be opened at once.
 //
 //     let packed: [u8] = blackhole_pack(bytes, BH_DENSE);
 //     match blackhole_unpack(packed, 64 * 1024 * 1024) {
 //         Ok(back) => { ... }                 // every byte, exactly
 //         Error(why) => { print(why); }       // the rule the file broke, named
 //     }
+//
+// There are two decoders. `blackhole_unpack` is the small one a page ships (stored and copy only, a
+// WebAssembly module under 64 KB); `blackhole_unpack_any` opens every block, and a file's segments in
+// parallel, for native tools. Any file both can open, both open to the same bytes.
 //
 // ---- why `copy` reads through the range coder, rather than beside it -------------------------
 //
@@ -1382,6 +1389,7 @@ function bh_compress_copy(data: [u8], chain: Int, nice: Int, cfg: BhConfig) -> [
 const BH_VERSION: Int = 1;
 const BH_BLOCK_STORED: Int = 0;
 const BH_BLOCK_COPY: Int = 1;
+const BH_BLOCK_JOIN: Int = 3;   // its inputs, one after another: segments opened independently
 
 // The declared peak counts CELLS: each byte of every stream and every output, and each value of
 // every model. What a cell really costs is the decoder's business, not the file's — this one holds
@@ -1445,6 +1453,9 @@ function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [u
         memory += bh_copy_cells(BhConfig { lc: params[0], lp: params[1], pb: params[2],
                 literal_model: params[3], order2_bits: params[4] });
     }
+    if block == BH_BLOCK_PREDICT {
+        memory += bh_predict_cells(bh_cm_from(params, 0));
+    }
     let _a: Int = bh_put_varint(out, size);
     let _b: Int = bh_put_varint(out, memory);
     let _c: Int = bh_put_varint(out, 1);
@@ -1470,10 +1481,16 @@ function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [u
     return out;
 }
 
-// **Packs `data` losslessly.** `mode` is BH_FAST or BH_DENSE. The result is never larger than the
-// bytes stored as they are plus the header, and it is decoded with the real decoder before it is
-// returned: a file this function writes is a file the decoder has already reproduced.
+// **Packs `data` losslessly.** `mode` is BH_FAST, BH_DENSE, or BH_MAX — the predict block with its
+// parameters searched for this file, or dense if that is smaller; it decodes far more slowly, and a
+// predict file is opened by `blackhole_unpack_any`, not by the small decoder. The
+// result is never larger than the bytes stored as they are plus the header, and it is decoded with
+// the real decoder before it is returned: a file this function writes is a file the decoder has
+// already reproduced.
 function blackhole_pack(data: [u8], mode: Int) -> [u8] {
+    if mode == BH_MAX {
+        return bh_pack_max(data, 1);
+    }
     if mode == BH_DENSE {
         return bh_pack_tuned(data, mode, 1024, BH_MAX_MATCH,
                 BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
@@ -1530,6 +1547,10 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
         return Result.Error("this is Black Hole format version " + to_string(file[4])
                 + "; this decoder reads version " + to_string(BH_VERSION));
     }
+    if file[5] == BH_MAX {
+        return Result.Error("the mode byte is 2 (max): open this file with blackhole_unpack_any; "
+                + "blackhole_unpack is the small decoder, for fast and dense files only");
+    }
     if file[5] != BH_FAST && file[5] != BH_DENSE {
         return Result.Error("the mode byte is " + to_string(file[5]) + "; only 0 (fast) and 1 (dense) exist");
     }
@@ -1579,7 +1600,8 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
             push(params, lc); push(params, lp); push(params, pb); push(params, model); push(params, order2);
         } else {
             return Result.Error("node " + to_string(k) + " names block " + to_string(block)
-                    + ", which this decoder does not have (it has 0 stored and 1 copy)");
+                        + ", which this decoder does not have (it has 0 stored and 1 copy; "
+                    + "blackhole_unpack_any also has 2 predict and 3 join)");
         }
         if bh_get_varint(c, file) != 1 {
             return Result.Error("node " + to_string(k) + ": stored and copy blocks each read exactly one stream");
@@ -1697,6 +1719,451 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
     }
     return Result.Ok(result);
 }
+
+// The recipe check of `blackhole_unpack_any`: every rule of the small decoder's, and the predict and
+// join blocks besides. Kept apart so a page's decoder never contains them; the tests hold the two
+// to the same refusals on the files both read.
+function bh_read_recipe(file: [u8], memory_limit: Int) -> Result<BhRecipe, String> {
+    if len(file) < 4 || file[0] != 66 || file[1] != 75 || file[2] != 72 || file[3] != 76 {
+        return Result.Error("not a Black Hole file: it does not start with the bytes BKHL");
+    }
+    if len(file) < 10 {
+        return Result.Error("a Black Hole file is at least 10 bytes; this one is " + to_string(len(file)));
+    }
+    if file[4] != BH_VERSION {
+        return Result.Error("this is Black Hole format version " + to_string(file[4])
+                + "; this decoder reads version " + to_string(BH_VERSION));
+    }
+    if file[5] != BH_FAST && file[5] != BH_DENSE && file[5] != BH_MAX {
+        return Result.Error("the mode byte is " + to_string(file[5]) + "; only 0 (fast), 1 (dense) and 2 (max) exist");
+    }
+    let mutable c: BhCursor = BhCursor { at: 6, broken: false };
+    let size: Int = bh_get_varint(c, file);
+    let memory: Int = bh_get_varint(c, file);
+    let node_count: Int = bh_get_varint(c, file);
+    if c.broken {
+        return Result.Error("the header ends before its numbers do");
+    }
+    if node_count < 1 || node_count > 64 {
+        return Result.Error("a recipe has between 1 and 64 nodes; this one declares " + to_string(node_count));
+    }
+    let mutable blocks: [Int] = [];
+    let mutable params: [Int] = [];      // eight per node; unused ones are zero
+    let mutable inputs: [Int] = [];      // every node's inputs, in order
+    let mutable in_at: [Int] = [];       // where each node's inputs start in `inputs`
+    let mutable in_n: [Int] = [];        // and how many it has
+    let mutable sizes: [Int] = [];
+    let mutable k: Int = 0;
+    while k < node_count {
+        let block: Int = bh_get_byte(c, file);
+        let count: Int = bh_get_varint(c, file);
+        if c.broken {
+            return Result.Error("the recipe ends inside node " + to_string(k));
+        }
+        if block == BH_BLOCK_STORED {
+            if count != 0 {
+                return Result.Error("node " + to_string(k) + ": a stored block takes no parameters");
+            }
+            let mutable e: Int = 0;
+            while e < 8 { push(params, 0); e += 1; }
+        } else if block == BH_BLOCK_COPY {
+            if count != 5 {
+                return Result.Error("node " + to_string(k)
+                        + ": a copy block takes five parameters (lc, lp, pb, literal model, order-2 bits)");
+            }
+            let lc: Int = bh_get_varint(c, file);
+            let lp: Int = bh_get_varint(c, file);
+            let pb: Int = bh_get_varint(c, file);
+            let model: Int = bh_get_varint(c, file);
+            let order2: Int = bh_get_varint(c, file);
+            if lc > 8 || lp > 4 || lc + lp > 8 || pb > 4 {
+                return Result.Error("node " + to_string(k) + ": a copy block needs lc <= 8, lp <= 4, lc + lp <= 8 and pb <= 4");
+            }
+            if model > 1 || order2 < 8 || order2 > 24 {
+                return Result.Error("node " + to_string(k)
+                        + ": the literal model is 0 or 1, and its order-2 table between 2^8 and 2^24 values");
+            }
+            push(params, lc); push(params, lp); push(params, pb); push(params, model); push(params, order2);
+            push(params, 0); push(params, 0); push(params, 0);
+        } else if block == BH_BLOCK_PREDICT {
+            if count != BH_PREDICT_PARAMS {
+                return Result.Error("node " + to_string(k) + ": a predict block takes " + to_string(BH_PREDICT_PARAMS)
+                        + " parameters (table bits, contexts, learning rate, counter limit, repeat length, repeat bits, refinement rate, flags)");
+            }
+            let mutable got: [Int] = [];
+            let mutable e: Int = 0;
+            while e < BH_PREDICT_PARAMS { push(got, bh_get_varint(c, file)); e += 1; }
+            if bh_cm_params_ok(bh_cm_from(got, 0)) == false {
+                return Result.Error("node " + to_string(k) + ": a predict block needs table bits 12..24, contexts below 2^16, "
+                        + "learning rate 1..255, counter limit 1..1023, repeat length 2..32, repeat bits 8..24, refinement rate 2..10 and flags 0 or 1");
+            }
+            for v in got { push(params, v); }
+        } else if block == BH_BLOCK_JOIN {
+            if count != 0 {
+                return Result.Error("node " + to_string(k) + ": a join block takes no parameters");
+            }
+            let mutable e: Int = 0;
+            while e < 8 { push(params, 0); e += 1; }
+        } else {
+            return Result.Error("node " + to_string(k) + " names block " + to_string(block)
+                    + ", which this decoder does not have (it has 0 stored, 1 copy, 2 predict and 3 join)");
+        }
+        let reads: Int = bh_get_varint(c, file);
+        if block == BH_BLOCK_JOIN {
+            if reads < 1 || reads > 64 {
+                return Result.Error("node " + to_string(k) + ": a join block reads between 1 and 64 streams");
+            }
+        } else if reads != 1 {
+            return Result.Error("node " + to_string(k) + ": stored, copy and predict blocks each read exactly one stream");
+        }
+        push(in_at, len(inputs));
+        push(in_n, reads);
+        let mutable e2: Int = 0;
+        while e2 < reads && c.broken == false {
+            push(inputs, bh_get_varint(c, file));
+            e2 += 1;
+        }
+        push(sizes, bh_get_varint(c, file));
+        push(blocks, block);
+        if c.broken {
+            return Result.Error("the recipe ends inside node " + to_string(k));
+        }
+        k += 1;
+    }
+    let stored_count: Int = bh_get_varint(c, file);
+    if c.broken || stored_count > 64 {
+        return Result.Error("the stream table is missing or declares more than 64 streams");
+    }
+    let mutable stream_sizes: [Int] = [];
+    let mutable total: Int = 0;
+    let mutable s: Int = 0;
+    while s < stored_count {
+        let length: Int = bh_get_varint(c, file);
+        push(stream_sizes, length);
+        total += length;
+        s += 1;
+    }
+    if c.broken || c.at + total + 4 != len(file) {
+        return Result.Error("the streams the table declares do not add up to the file's length");
+    }
+    // Every input refers backwards, and the arithmetic of the recipe holds.
+    let mutable needed: Int = total;
+    let mutable q: Int = 0;
+    while q < node_count {
+        let mutable input_size: Int = 0;
+        let mutable e: Int = 0;
+        while e < in_n[q] {
+            let input: Int = inputs[in_at[q] + e];
+            if input >= stored_count + q {
+                return Result.Error("node " + to_string(q) + " reads stream " + to_string(input)
+                        + ", which does not exist yet: a node may read only stored streams and earlier nodes");
+            }
+            if input < stored_count {
+                input_size += stream_sizes[input];
+            } else {
+                input_size += sizes[input - stored_count];
+            }
+            e += 1;
+        }
+        if blocks[q] == BH_BLOCK_STORED && sizes[q] != input_size {
+            return Result.Error("node " + to_string(q) + ": a stored block's output is its input, but they differ in size");
+        }
+        if blocks[q] == BH_BLOCK_JOIN {
+            if sizes[q] != input_size {
+                return Result.Error("node " + to_string(q) + ": a join block writes its inputs one after another, which is "
+                        + to_string(input_size) + " bytes, but it declares " + to_string(sizes[q]));
+            }
+            // Its inputs may have been opened in parallel, each in its own clone, and brought home:
+            // for a moment every one of them exists twice.
+            needed += input_size;
+        }
+        needed += sizes[q];
+        if blocks[q] == BH_BLOCK_COPY {
+            needed += bh_copy_cells(BhConfig { lc: params[8 * q], lp: params[8 * q + 1], pb: params[8 * q + 2],
+                    literal_model: params[8 * q + 3], order2_bits: params[8 * q + 4] });
+        }
+        if blocks[q] == BH_BLOCK_PREDICT {
+            needed += bh_predict_cells(bh_cm_from(params, 8 * q));
+        }
+        q += 1;
+    }
+    if sizes[node_count - 1] != size {
+        return Result.Error("the last node writes " + to_string(sizes[node_count - 1])
+                + " bytes but the header declares " + to_string(size));
+    }
+    if needed > memory {
+        return Result.Error("the recipe needs " + to_string(needed) + " bytes of memory but declares only "
+                + to_string(memory));
+    }
+    if memory > divide_floor(memory_limit, BH_COST_PER_BYTE) {
+        return Result.Error("the file declares " + to_string(memory) + " bytes of memory, which costs "
+                + to_string(memory * BH_COST_PER_BYTE) + " here; the limit given is " + to_string(memory_limit));
+    }
+    let mutable starts: [Int] = [];
+    let mutable from: Int = c.at;
+    let mutable t: Int = 0;
+    while t < stored_count {
+        push(starts, from);
+        from += stream_sizes[t];
+        t += 1;
+    }
+    return Result.Ok(BhRecipe { size: size, nodes: node_count, stored: stored_count, blocks: blocks, params: params,
+            inputs: inputs, in_at: in_at, in_n: in_n, sizes: sizes, stream_sizes: stream_sizes, starts: starts });
+}
+
+// What `bh_read_recipe` has checked, for a decoder to follow. Every node's eight parameters (unused
+// ones zero), its inputs (`inputs[in_at[v] ..]`, `in_n[v]` of them), and where each stored stream lies.
+class BhRecipe {
+    size: Int,
+    nodes: Int,
+    stored: Int,
+    blocks: [Int],
+    params: [Int],
+    inputs: [Int],
+    in_at: [Int],
+    in_n: [Int],
+    sizes: [Int],
+    stream_sizes: [Int],
+    starts: [Int],
+}
+
+// **Opens any Black Hole file: every mode and every block**, for native tools. The same checks as
+// `blackhole_unpack`, before a byte is made, and the same answer for every file both can open. This
+// one also opens max files (the predict block) and segmented files (the join block), and opens a
+// file's independent segments at once with `parallel` — the answer is the same on any number of
+// cores. It is large: a page should ship `blackhole_unpack`, which these blocks never reach.
+function blackhole_unpack_any(file: [u8], memory_limit: Int) -> Result<[u8], String> {
+    match bh_read_recipe(file, memory_limit) {
+        Error(why) => { return Result.Error(why); }
+        Ok(recipe) => { return bh_open_recipe(file, recipe); }
+    }
+}
+
+pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], String> {
+    let node_count: Int = recipe.nodes;
+    let stored_count: Int = recipe.stored;
+    let blocks: [Int] = recipe.blocks;
+    let params: [Int] = recipe.params;
+    let inputs: [Int] = recipe.inputs;
+    let in_at: [Int] = recipe.in_at;
+    let in_n: [Int] = recipe.in_n;
+    let sizes: [Int] = recipe.sizes;
+    let stream_sizes: [Int] = recipe.stream_sizes;
+    let starts: [Int] = recipe.starts;
+    let mutable streams: [BhStream] = [];
+    let mutable t: Int = 0;
+    while t < stored_count {
+        push(streams, BhStream { bytes: [] });
+        t += 1;
+    }
+    // **Segments open in parallel.** Every copy or predict node that reads a stored stream depends
+    // on nothing another node writes, so all of them are opened at once, one clone each — and each
+    // takes the CRC of what it made, so the whole output's CRC is combined rather than recomputed.
+    // `parallel` answers exactly what the loop would, on any number of cores; WebAssembly runs it
+    // on one.
+    let mutable jobs: [BhJob] = [];
+    let mutable leaf_of: [Int] = [];
+    let mutable v0: Int = 0;
+    while v0 < node_count {
+        let source: Int = inputs[in_at[v0]];
+        if (blocks[v0] == BH_BLOCK_COPY || blocks[v0] == BH_BLOCK_PREDICT) && source < stored_count {
+            push(leaf_of, len(jobs));
+            push(jobs, BhJob { block: blocks[v0], p0: params[8 * v0], p1: params[8 * v0 + 1], p2: params[8 * v0 + 2],
+                            p3: params[8 * v0 + 3], p4: params[8 * v0 + 4], p5: params[8 * v0 + 5], p6: params[8 * v0 + 6],
+                    p7: params[8 * v0 + 7], lo: starts[source], hi: starts[source] + stream_sizes[source], size: sizes[v0] });
+        } else {
+            push(leaf_of, -1);
+        }
+        v0 += 1;
+    }
+    // Bound once, read-only: assigning the answers to a writable name would copy every byte again.
+    let outs: [BhLeaf] = parallel bh_open_leaf(file, jobs);
+    let together: Bool = len(jobs) >= 1;
+    // A node reads either a stored stream, where it lies in `file`, or an earlier node's output. The
+    // two are never put in one variable: making the read-only `file` writable copies it, once per node.
+    let mutable v: Int = 0;
+    while v < node_count {
+        let source: Int = inputs[in_at[v]];
+        let mutable lo: Int = 0;
+        let mutable hi: Int = 0;
+        if source < stored_count {
+            lo = starts[source];
+            hi = lo + stream_sizes[source];
+        }
+        if together && leaf_of[v] >= 0 {
+            if outs[leaf_of[v]].ok == false {
+                // Opened again here, alone, for the message: a pure decode refuses the same way twice.
+                match bh_open_node(file, lo, hi, sizes[v], blocks[v], params, v) {
+                    Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                    Ok(_made) => { return Result.Error("node " + to_string(v) + ": opened alone but not in parallel"); }
+                }
+            }
+            push(streams, BhStream { bytes: [] });
+        } else if blocks[v] == BH_BLOCK_STORED {
+            let mutable piece: [u8] = [];
+            if source < stored_count {
+                let mutable b: Int = lo;
+                while b < hi {
+                    push(piece, file[b]);
+                    b += 1;
+                }
+            } else {
+                let earlier: [u8] = streams[source].bytes;
+                for x in earlier { push(piece, x); }
+            }
+            push(streams, BhStream { bytes: piece });
+        } else if blocks[v] == BH_BLOCK_JOIN {
+            let mutable joined: [u8] = [];
+            let _room: Int = reserve(joined, sizes[v]);
+            let mutable e: Int = 0;
+            while e < in_n[v] {
+                let id: Int = inputs[in_at[v] + e];
+                if id < stored_count {
+                    let mutable b: Int = starts[id];
+                    let stop: Int = b + stream_sizes[id];
+                    while b < stop { push(joined, file[b]); b += 1; }
+                } else if together && leaf_of[id - stored_count] >= 0 {
+                    let part: [u8] = outs[leaf_of[id - stored_count]].bytes;
+                    for x in part { push(joined, x); }
+                } else {
+                    let part: [u8] = streams[id].bytes;
+                    for x in part { push(joined, x); }
+                }
+                e += 1;
+            }
+            push(streams, BhStream { bytes: joined });
+        } else if source < stored_count {
+            match bh_open_node(file, lo, hi, sizes[v], blocks[v], params, v) {
+                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                Ok(made) => { push(streams, BhStream { bytes: made }); }
+            }
+        } else {
+            let earlier: [u8] = streams[source].bytes;
+            match bh_open_node(earlier, 0, len(earlier), sizes[v], blocks[v], params, v) {
+                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                Ok(made) => { push(streams, BhStream { bytes: made }); }
+            }
+        }
+        v += 1;
+    }
+    let last: Int = node_count - 1;
+    let at: Int = len(file) - 4;
+    let expected: Int = file[at] + 256 * file[at + 1] + 65536 * file[at + 2] + 16777216 * file[at + 3];
+    let damaged: String = "the output's CRC-32 does not match the one the file carries: the file is damaged";
+    // The answer is returned from where it lies, never through a writable name, which would copy it.
+    if together && leaf_of[last] >= 0 {
+        let leaf: BhLeaf = outs[leaf_of[last]];
+        if leaf.crc != expected {
+            return Result.Error(damaged);
+        }
+        return Result.Ok(leaf.bytes);
+    }
+    let mutable crc: Int = -1;
+    if together && blocks[last] == BH_BLOCK_JOIN {
+        // The CRC of the joined output, combined from its parts' (zlib's crc32_combine).
+        crc = 0;
+        let mutable e: Int = 0;
+        while e < in_n[last] && crc >= 0 {
+            let id: Int = inputs[in_at[last] + e];
+            if id >= stored_count && leaf_of[id - stored_count] >= 0 {
+                let part: BhLeaf = outs[leaf_of[id - stored_count]];
+                crc = bh_crc32_combine(crc, part.crc, len(part.bytes));
+            } else {
+                crc = -1;
+            }
+            e += 1;
+        }
+    }
+    let result: [u8] = streams[len(streams) - 1].bytes;
+    if crc < 0 {
+        crc = crc32_u8(result);
+    }
+    if crc != expected {
+        return Result.Error(damaged);
+    }
+    return Result.Ok(result);
+}
+
+// One copy or predict node, opened from `input[lo .. hi]`.
+pure function bh_open_node(input: [u8], lo: Int, hi: Int, size: Int, block: Int, params: [Int], v: Int) -> Result<[u8], String> {
+    if block == BH_BLOCK_PREDICT {
+        return bh_cm_code(false, input, lo, hi, size, bh_cm_from(params, 8 * v));
+    }
+    let cfg: BhConfig = BhConfig { lc: params[8 * v], lp: params[8 * v + 1], pb: params[8 * v + 2],
+            literal_model: params[8 * v + 3], order2_bits: params[8 * v + 4] };
+    return bh_copy_decode(input, lo, hi, size, cfg);
+}
+
+// What one clone is given, and what it brings home. A String cannot come home from a clone, so a
+// refusal comes home as `ok: false` and the node is opened again on the caller's thread for its words.
+class BhJob {
+    block: Int,
+    p0: Int, p1: Int, p2: Int, p3: Int, p4: Int, p5: Int, p6: Int, p7: Int,
+    lo: Int,
+    hi: Int,
+    size: Int,
+}
+
+class BhLeaf {
+    bytes: [u8],
+    ok: Bool,
+    crc: Int,
+}
+
+pure function bh_open_leaf(file: [u8], job: BhJob) -> BhLeaf allocates {
+    let params: [Int] = [job.p0, job.p1, job.p2, job.p3, job.p4, job.p5, job.p6, job.p7];
+    match bh_open_node(file, job.lo, job.hi, job.size, job.block, params, 0) {
+        Ok(made) => { return BhLeaf { bytes: made, ok: true, crc: crc32_u8(made) }; }
+        Error(_why) => { return BhLeaf { bytes: [], ok: false, crc: 0 }; }
+    }
+}
+
+// **zlib's crc32_combine** (Mark Adler): the CRC-32 of A followed by B, from CRC(A), CRC(B) and the
+// length of B, by applying len(B) zero bytes to CRC(A) as a GF(2) matrix raised by squaring.
+pure function bh_gf2_times(mat: [Int], vec: Int) -> Int {
+    let mutable sum: Int = 0;
+    let mutable v: Int = vec;
+    let mutable i: Int = 0;
+    while v != 0 {
+        if bit_and(v, 1) == 1 { sum = bit_xor(sum, mat[i]); }
+        v = shift_right_zeros(v, 1);
+        i += 1;
+    }
+    return sum;
+}
+
+pure function bh_gf2_square(mat: [Int]) -> [Int] allocates {
+    let mutable sq: [Int] = [];
+    let mutable n: Int = 0;
+    while n < 32 { push(sq, bh_gf2_times(mat, mat[n])); n += 1; }
+    return sq;
+}
+
+pure function bh_crc32_combine(crc1: Int, crc2: Int, len2: Int) -> Int {
+    if len2 <= 0 {
+        return crc1;
+    }
+    let mutable odd: [Int] = [3988292384];
+    let mutable row: Int = 1;
+    let mutable n: Int = 1;
+    while n < 32 { push(odd, row); row = row * 2; n += 1; }
+    let mutable even: [Int] = bh_gf2_square(odd);
+    odd = bh_gf2_square(even);
+    let mutable c: Int = crc1;
+    let mutable l: Int = len2;
+    while l != 0 {
+        even = bh_gf2_square(odd);
+        if bit_and(l, 1) == 1 { c = bh_gf2_times(even, c); }
+        l = shift_right_zeros(l, 1);
+        if l != 0 {
+            odd = bh_gf2_square(even);
+            if bit_and(l, 1) == 1 { c = bh_gf2_times(odd, c); }
+            l = shift_right_zeros(l, 1);
+        }
+    }
+    return bit_xor(c, crc2);
+}
+
 
 // ============================================================================
 // PREDICT: literals from several contexts at once, blended by a small learning mixer
@@ -2030,4 +2497,1391 @@ pure function bh_mixed_literal_price(prices: [Int], q: [Int], stretch: [Int], po
         i -= 1;
     }
     return total;
+}
+
+// ============================================================================
+// THE PREDICT BLOCK (block 2): every byte from many contexts, no copies at all
+// ============================================================================
+//
+// The copy block finds repeats and predicts what is left. On text that order is backwards: almost
+// every byte of prose or code is predictable from the few bytes, the word and the line before it,
+// and a repeat is only the strongest of those predictions. This block codes every byte, bit by bit,
+// from up to sixteen hashed contexts chosen BY THE ENCODER for this file, the byte the longest
+// earlier repeat would produce next, and three mixers whose blend is refined twice more.
+//
+// The encoder runs the same function as the decoder — `encode` only says where the bits go — so the
+// two cannot disagree about a single probability.
+
+const BH_BLOCK_PREDICT: Int = 2;
+const BH_MAX: Int = 2;              // the mode that may choose the predict block
+const BH_PREDICT_PARAMS: Int = 8;
+const BH_CM_CONTEXTS: Int = 16;
+const BH_CM_HASHED: Int = 66048;    // where the hashed counters start in the counter array
+const BH_CM_O1: Int = 256;
+const BH_CM_MATCH: Int = 65792;     // 64 counters: 32 length buckets x the expected bit
+const BH_CM_INIT: Int = 33554432;   // a counter at even odds, seen never
+const BH_CM_SCAN: Int = 64;         // how far back a candidate repeat is checked
+
+// The block's parameters, as the recipe states them. The encoder chooses them for each file.
+class BhCmParams {
+    table_bits: Int,    // hashed counters: 2^table_bits cells (12..24)
+    mask: Int,          // which of the sixteen hashed contexts are on
+    lr: Int,            // the mixers' learning rate (1..255)
+    limit: Int,         // how slowly a well-seen counter moves (1..1023)
+    match_min: Int,     // bytes hashed to find an earlier repeat (2..32)
+    match_bits: Int,    // the repeat index: 2^match_bits cells (8..24)
+    apm_rate: Int,      // how fast the final refinements move (2..10)
+    flags: Int,         // bit 0: digits and _ are word letters (source code)
+}
+
+pure function bh_cm_count(mask: Int) -> Int {
+    let mutable n: Int = 0;
+    let mutable k: Int = 0;
+    while k < BH_CM_CONTEXTS {
+        if bit_and(shift_right_zeros(mask, k), 1) == 1 { n += 1; }
+        k += 1;
+    }
+    return n;
+}
+
+pure function bh_cm_inputs(mask: Int) -> Int {
+    return bh_cm_count(mask) + 5;
+}
+
+// Every cell the block holds besides its input and output, so the recipe check can charge for it.
+pure function bh_predict_cells(prm: BhCmParams) -> Int {
+    let na: Int = bh_cm_count(prm.mask);
+    let ni: Int = na + 5;
+    return BH_CM_HASHED + shift_left(1, prm.table_bits)    // t: the counters
+            + shift_left(1, prm.match_bits)                // mt: the repeat index
+            + 768 * ni + 32                                // wt: three heads and the final mixer
+            + 65792 * 33 + 33                              // ap: the two refinements, and row
+            + 4096 + 33 + 1024                             // stretch, squash points, reciprocals
+            + 2 * ni + 3 * na;                             // sv, ix; active, hs, base
+}
+
+pure function bh_cm_params_ok(prm: BhCmParams) -> Bool {
+    return prm.table_bits >= 12 && prm.table_bits <= 24 && prm.mask >= 0 && prm.mask < 65536
+            && prm.lr >= 1 && prm.lr <= 255 && prm.limit >= 1 && prm.limit <= 1023
+            && prm.match_min >= 2 && prm.match_min <= 32 && prm.match_bits >= 8 && prm.match_bits <= 24
+            && prm.apm_rate >= 2 && prm.apm_rate <= 10 && prm.flags >= 0 && prm.flags < 2;
+}
+
+pure function bh_mix32(x: Int) -> Int {
+    let a: Int = bit_and(x * 1597334677, 4294967295);
+    return bit_xor(a, shift_right_zeros(a, 15));
+}
+
+// A context hash with one more value folded in. Every product stays below 2^63.
+pure function bh_hc(h: Int, v: Int) -> Int {
+    return bh_mix32(bit_xor(h, bit_and(v * 668265263 + 374761393, 4294967295)));
+}
+
+pure function bh_is_word(c: Int, code: Bool) -> Bool {
+    if (c >= 97 && c <= 122) || (c >= 65 && c <= 90) { return true; }
+    if code && ((c >= 48 && c <= 57) || c == 95) { return true; }
+    return c >= 128;
+}
+
+pure function bh_char_class(c: Int) -> Int {
+    if c >= 97 && c <= 122 { return 1; }
+    if c >= 65 && c <= 90 { return 2; }
+    if c >= 48 && c <= 57 { return 3; }
+    if c == 32 { return 4; }
+    if c == 10 || c == 13 { return 5; }
+    if c == 9 { return 6; }
+    if c >= 128 { return 7; }
+    return 0;
+}
+
+pure function bh_recip_long() -> [Int] allocates {
+    let mutable t: [Int] = [];
+    let mutable n: Int = 0;
+    while n < 1024 {
+        push(t, divide_toward_zero(131072, 2 * n + 3));
+        n += 1;
+    }
+    return t;
+}
+
+// **The predict block**, both directions. Encoding, `src` is the data and the answer is the coded
+// stream; decoding, `src[from .. end]` is the coded stream and the answer is `size` bytes.
+pure function bh_cm_code(encode: Bool, src: [u8], from: Int, end: Int, size: Int, prm: BhCmParams) -> Result<[u8], String> {
+    let mutable coded: [u8] = [];
+    let mutable hist: [u8] = [];
+    if size == 0 {
+        return Result.Ok(hist);
+    }
+    let mutable r: BhReader = BhReader { range: 4294967295, code: 0, at: from, end: end, overrun: false };
+    let mutable w: BhEnc = bh_new_enc();
+    if encode == false {
+        if end - from < 5 {
+            return Result.Error("a predict stream is shorter than the five bytes its coder starts with");
+        }
+        if src[from] != 0 {
+            return Result.Error("a predict stream must start with a zero byte; this one does not, so it was not written by Black Hole");
+        }
+        r.code = shift_left(src[from + 1], 24) + shift_left(src[from + 2], 16) + shift_left(src[from + 3], 8) + src[from + 4];
+        r.at = from + 5;
+        if r.code >= r.range {
+            return Result.Error("a predict stream starts with a code outside its range");
+        }
+    }
+    let _room: Int = reserve(hist, size);
+    let mutable z: Int = 0;
+
+    let points: [Int] = bh_squash_points();
+    let stretch: [Int] = bh_stretch_table(points);
+    let recip: [Int] = bh_recip_long();
+    let mut_mask: Int = prm.mask;
+    let mutable active: [Int] = [];
+    let mutable k: Int = 0;
+    while k < BH_CM_CONTEXTS {
+        if bit_and(shift_right_zeros(mut_mask, k), 1) == 1 { push(active, k); }
+        k += 1;
+    }
+    let na: Int = len(active);
+    let ni: Int = na + 5;
+    let code_words: Bool = bit_and(prm.flags, 1) == 1;
+
+    // Counters: order 0, order 1, the repeat's, then the hashed table.
+    let tsize: Int = shift_left(1, prm.table_bits);
+    let line_mask: Int = shift_right_zeros(tsize, 5) - 1;
+    let mutable t: [Int] = [];
+    z = 0;
+    let _tr: Int = reserve(t, BH_CM_HASHED + tsize);
+    while z < BH_CM_HASHED + tsize { push(t, BH_CM_INIT); z += 1; }
+    let msize: Int = shift_left(1, prm.match_bits);
+    let mutable mt: [Int] = [];
+    z = 0;
+    let _mr: Int = reserve(mt, msize);
+    while z < msize { push(mt, 0); z += 1; }
+    // Mixer weights: three heads of 256 sets each, then the final mixer's eight sets of four.
+    let mutable wt: [Int] = [];
+    z = 0;
+    while z < 768 * ni { push(wt, 16384); z += 1; }
+    z = 0;
+    while z < 32 {
+        if bit_and(z, 3) == 3 { push(wt, 0); } else { push(wt, 21845); }
+        z += 1;
+    }
+    let fw: Int = 768 * ni;
+    // The two refinements (Mahoney's APM): by the bits of this byte, and by those after the last byte.
+    let mutable row: [Int] = [];
+    z = 0;
+    while z < 33 { push(row, bh_squash(points, (z - 16) * 128) * 16); z += 1; }
+    let mutable ap: [Int] = [];
+    let _ar: Int = reserve(ap, 65792 * 33);
+    z = 0;
+    while z < 65792 {
+        for v in row { push(ap, v); }
+        z += 1;
+    }
+    let mutable hs: [Int] = [];        // each active context's hash for this byte
+    let mutable base: [Int] = [];      // each active context's 16-cell bucket for this nibble
+    z = 0;
+    while z < na { push(hs, 0); push(base, 0); z += 1; }
+    let mutable sv: [Int] = [];        // the inputs of this bit
+    let mutable ix: [Int] = [];        // the counter each input came from, or -1
+    z = 0;
+    while z < ni { push(sv, 0); push(ix, -1); z += 1; }
+
+    let mutable c4: Int = 0;
+    let mutable c8: Int = 0;
+    let mutable w0: Int = 0;
+    let mutable w1: Int = 0;
+    let mutable w2: Int = 0;
+    let mutable line_start: Int = 0;
+    let mutable prev_line: Int = 0;
+    let mutable indent: Int = 0;
+    let mutable leading: Bool = true;
+    let mutable prev_indent: Int = 0;
+    let mutable depth: Int = 0;
+    let mutable quoted: Int = 0;
+    let mutable classes: Int = 0;
+    let mutable mlen: Int = 0;
+    let mutable mptr: Int = 0;
+    let lr: Int = prm.lr;
+    let limit: Int = prm.limit;
+    let rate: Int = prm.apm_rate;
+    let mm: Int = prm.match_min;
+
+    let mutable pos: Int = 0;
+    while pos < size {
+        let prev1: Int = bit_and(c4, 255);
+        // The mixers learn fast at first and settle: four times the rate at the start, twice at 8 KB.
+        let lre: Int = lr + divide_floor(lr * 4 * 8192, pos + 8192);
+        // ---- the contexts of this byte
+        let mutable a: Int = 0;
+        while a < na {
+            let id: Int = active[a];
+            let mutable h: Int = bh_mix32(id + 1);
+            if id == 0 { h = bh_hc(h, bit_and(c4, 65535)); }
+            else if id == 1 { h = bh_hc(h, bit_and(c4, 16777215)); }
+            else if id == 2 { h = bh_hc(h, c4); }
+            else if id == 3 { h = bh_hc(bh_hc(h, c4), bit_and(c8, 255)); }
+            else if id == 4 { h = bh_hc(bh_hc(h, c4), bit_and(c8, 65535)); }
+            else if id == 5 { h = bh_hc(bh_hc(h, c4), c8); }
+            else if id == 6 {
+                if w0 == 0 { h = bh_hc(h, prev1 + 256); } else { h = bh_hc(h, w0); }
+            }
+            else if id == 7 { h = bh_hc(bh_hc(h, w0), w1); }
+            else if id == 8 { h = bh_hc(bh_hc(h, w0), w2); }
+            else if id == 9 || id == 10 {
+                let col: Int = pos - line_start;
+                let mutable above: Int = 0;
+                if prev_line + col < line_start { above = hist[prev_line + col]; }
+                if id == 9 { h = bh_hc(h, above * 256 + prev1); } else {
+                    let mutable cc: Int = col;
+                    if cc > 255 { cc = 255; }
+                    h = bh_hc(h, above * 256 + cc);
+                }
+            }
+            else if id == 11 {
+                let mutable ind: Int = indent;
+                if ind > 63 { ind = 63; }
+                let mutable pind: Int = prev_indent;
+                if pind > 63 { pind = 63; }
+                let mutable lead: Int = 0;
+                if leading { lead = 1; }
+                h = bh_hc(h, ((ind * 64 + pind) * 2 + lead) * 256 + prev1);
+            }
+            else if id == 12 { h = bh_hc(h, bit_and(shift_right_zeros(c4, 8), 65535)); }
+            else if id == 13 { h = bh_hc(h, shift_right_zeros(c4, 16)); }
+            else if id == 14 { h = bh_hc(h, classes * 256 + prev1); }
+            else { h = bh_hc(h, ((depth * 4 + quoted) * 256 + prev1) * 4 + bit_and(w0, 3)); }
+            hs[a] = h;
+            a += 1;
+        }
+        // ---- the repeat: continue it, or look for one
+        if mlen > 0 {
+            if hist[mptr] == prev1 && mptr + 1 < pos {
+                mlen += 1;
+                if mlen > 65535 { mlen = 65535; }
+                mptr += 1;
+            } else {
+                mlen = 0;
+            }
+        }
+        if pos >= mm {
+            let mutable hm: Int = 0;
+            let mutable b: Int = 1;
+            while b <= mm {
+                hm = bh_hc(hm, hist[pos - b]);
+                b += 1;
+            }
+            hm = bit_and(hm, msize - 1);
+            if mlen == 0 {
+                let cand: Int = mt[hm];
+                if cand > 0 {
+                    let mutable l: Int = 0;
+                    while l < BH_CM_SCAN && cand - 1 - l >= 0 && hist[cand - 1 - l] == hist[pos - 1 - l] {
+                        l += 1;
+                    }
+                    if l > 0 {
+                        mlen = l;
+                        mptr = cand;
+                    }
+                }
+            }
+            mt[hm] = pos;
+        }
+        let mutable expected: Int = -1;
+        let mutable lenb: Int = 0;
+        if mlen > 0 {
+            expected = hist[mptr];
+            if mlen < 16 { lenb = mlen; } else {
+                lenb = 16 + shift_right_zeros(mlen - 16, 2);
+                if lenb > 31 { lenb = 31; }
+            }
+        }
+        // ---- the eight bits
+        let mutable byte: Int = 0;
+        if encode { byte = src[pos]; }
+        let mutable c0: Int = 1;
+        let mutable nib: Int = 1;
+        let mutable bpos: Int = 0;
+        while bpos < 8 {
+            if bpos == 0 || bpos == 4 {
+                let mutable a2: Int = 0;
+                while a2 < na {
+                    let mutable hb: Int = 0;
+                    if bpos == 0 { hb = bh_hc(hs[a2], 0); } else { hb = bh_hc(hs[a2], c0); }
+                    let line: Int = BH_CM_HASHED + bit_and(hb, line_mask) * 32;
+                    let check: Int = shift_right_zeros(hb, 20) + 1;
+                    if t[line] == check {
+                        base[a2] = line;
+                    } else if t[line + 16] == check {
+                        base[a2] = line + 16;
+                    } else {
+                        let mutable victim: Int = line;
+                        if bit_and(t[line + 1], 1023) > bit_and(t[line + 17], 1023) { victim = line + 16; }
+                        t[victim] = check;
+                        let mutable e: Int = 1;
+                        while e < 16 { t[victim + e] = BH_CM_INIT; e += 1; }
+                        base[a2] = victim;
+                    }
+                    a2 += 1;
+                }
+                nib = 1;
+            }
+            // inputs
+            ix[0] = c0;
+            ix[1] = BH_CM_O1 + prev1 * 256 + c0;
+            let mutable a3: Int = 0;
+            while a3 < na {
+                ix[a3 + 2] = base[a3] + nib;
+                a3 += 1;
+            }
+            let mutable g: Int = 0;
+            while g < na + 2 {
+                sv[g] = stretch[shift_right_zeros(t[ix[g]], 14)];
+                g += 1;
+            }
+            let mutable ebit: Int = 0;
+            let mutable agree_len: Int = 0;
+            if expected >= 0 {
+                ebit = bit_and(shift_right_zeros(expected, 7 - bpos), 1);
+                agree_len = lenb;
+                ix[na + 2] = BH_CM_MATCH + lenb * 2 + ebit;
+                sv[na + 2] = stretch[shift_right_zeros(t[ix[na + 2]], 14)];
+                let mutable strength: Int = mlen;
+                if strength > 32 { strength = 32; }
+                if ebit == 1 { sv[na + 3] = strength * 32; } else { sv[na + 3] = 0 - strength * 32; }
+            } else {
+                ix[na + 2] = -1;
+                sv[na + 2] = 0;
+                sv[na + 3] = 0;
+            }
+            sv[na + 4] = 256;
+            // three heads
+            let wa: Int = c0 * ni;
+            let wb: Int = 256 * ni + (agree_len * 8 + bpos) * ni;
+            let wc: Int = 512 * ni + prev1 * ni;
+            let mutable da: Int = 0;
+            let mutable db: Int = 0;
+            let mutable dc: Int = 0;
+            g = 0;
+            while g < ni {
+                let s: Int = sv[g];
+                da += wt[wa + g] * s;
+                db += wt[wb + g] * s;
+                dc += wt[wc + g] * s;
+                g += 1;
+            }
+            da = shift_right_sign(da, 16);
+            db = shift_right_sign(db, 16);
+            dc = shift_right_sign(dc, 16);
+            if da > 2047 { da = 2047; } if da < -2047 { da = -2047; }
+            if db > 2047 { db = 2047; } if db < -2047 { db = -2047; }
+            if dc > 2047 { dc = 2047; } if dc < -2047 { dc = -2047; }
+            let pa: Int = bh_squash(points, da);
+            let pb: Int = bh_squash(points, db);
+            let pc: Int = bh_squash(points, dc);
+            let wf: Int = fw + bpos * 4;
+            let mutable df: Int = shift_right_sign(wt[wf] * da + wt[wf + 1] * db + wt[wf + 2] * dc + wt[wf + 3] * 256, 16);
+            if df > 2047 { df = 2047; } if df < -2047 { df = -2047; }
+            let pf: Int = bh_squash(points, df);
+            // refinements
+            let xi: Int = df + 2048;
+            let lo: Int = shift_right_zeros(xi, 7);
+            let wgt: Int = bit_and(xi, 127);
+            let a1: Int = c0 * 33 + lo;
+            let a2i: Int = (256 + prev1 * 256 + c0) * 33 + lo;
+            let p1: Int = shift_right_zeros(ap[a1] * (128 - wgt) + ap[a1 + 1] * wgt, 7);
+            let p2: Int = shift_right_zeros(ap[a2i] * (128 - wgt) + ap[a2i + 1] * wgt, 7);
+            let mutable p: Int = shift_right_zeros(pf * 32 + p1 + p2, 2);
+            if p < 32 { p = 32; }
+            if p > 65504 { p = 65504; }
+            // code the bit
+            let mutable y: Int = 0;
+            if encode {
+                y = bit_and(shift_right_zeros(byte, 7 - bpos), 1);
+                let bound: Int = shift_right_zeros(w.range, 16) * (65536 - p);
+                if y == 0 {
+                    w.range = bound;
+                } else {
+                    w.low = w.low + bound;
+                    w.range = w.range - bound;
+                }
+                while w.range < 16777216 {
+                    w.range = shift_left(w.range, 8);
+                    if w.low < 4278190080 || w.low >= 4294967296 {
+                        let carry: Int = shift_right_zeros(w.low, 32);
+                        let mutable temp: Int = w.cache;
+                        while w.pending > 0 {
+                            push(coded, bit_and(temp + carry, 255));
+                            temp = 255;
+                            w.pending -= 1;
+                        }
+                        w.cache = bit_and(shift_right_zeros(w.low, 24), 255);
+                    }
+                    w.pending += 1;
+                    w.low = shift_left(bit_and(w.low, 16777215), 8);
+                }
+            } else {
+                let bound: Int = shift_right_zeros(r.range, 16) * (65536 - p);
+                if r.code < bound {
+                    r.range = bound;
+                } else {
+                    r.code = r.code - bound;
+                    r.range = r.range - bound;
+                    y = 1;
+                }
+                while r.range < 16777216 {
+                    r.range = shift_left(r.range, 8);
+                    r.code = shift_left(r.code, 8);
+                    if r.at < r.end { r.code = r.code + src[r.at]; r.at += 1; } else { r.overrun = true; }
+                }
+            }
+            // learn
+            let target: Int = shift_left(y, 12);
+            let ea: Int = (target - pa) * lre;
+            let eb: Int = (target - pb) * lre;
+            let ec: Int = (target - pc) * lre;
+            g = 0;
+            while g < ni {
+                let s: Int = sv[g];
+                wt[wa + g] += shift_right_sign(s * ea, 16);
+                wt[wb + g] += shift_right_sign(s * eb, 16);
+                wt[wc + g] += shift_right_sign(s * ec, 16);
+                g += 1;
+            }
+            let ef: Int = (target - pf) * lre;
+            wt[wf] += shift_right_sign(da * ef, 16);
+            wt[wf + 1] += shift_right_sign(db * ef, 16);
+            wt[wf + 2] += shift_right_sign(dc * ef, 16);
+            wt[wf + 3] += shift_right_sign(256 * ef, 16);
+            let goal: Int = y * 65535;
+            let n1: Int = a1 + shift_right_zeros(wgt, 6);
+            ap[n1] += shift_right_sign(goal - ap[n1], rate);
+            let n2: Int = a2i + shift_right_zeros(wgt, 6);
+            ap[n2] += shift_right_sign(goal - ap[n2], rate);
+            t[c0] = bh_counter_next(t[c0], y, 127, recip);
+            g = 1;
+            while g < na + 2 {
+                let at: Int = ix[g];
+                t[at] = bh_counter_next(t[at], y, limit, recip);
+                g += 1;
+            }
+            if expected >= 0 {
+                let at: Int = ix[na + 2];
+                t[at] = bh_counter_next(t[at], y, 255, recip);
+                if y != ebit {
+                    expected = -1;
+                }
+            }
+            c0 = 2 * c0 + y;
+            nib = 2 * nib + y;
+            bpos += 1;
+        }
+        if r.overrun {
+            return Result.Error("a predict stream ended before its block's declared output was complete");
+        }
+        let c: Int = c0 - 256;
+        push(hist, c);
+        // ---- what this byte changes about the contexts of the next
+        c8 = bit_or(bit_and(shift_left(c8, 8), 4294967295), shift_right_zeros(c4, 24));
+        c4 = bit_or(bit_and(shift_left(c4, 8), 4294967295), c);
+        if bh_is_word(c, code_words) {
+            let mutable lower: Int = c;
+            if c >= 65 && c <= 90 { lower = c + 32; }
+            w0 = bh_hc(w0, lower);
+        } else if w0 != 0 {
+            w2 = w1;
+            w1 = w0;
+            w0 = 0;
+        }
+        classes = bit_and(classes * 8 + bh_char_class(c), 16777215);
+        if c == 10 {
+            prev_line = line_start;
+            line_start = pos + 1;
+            prev_indent = indent;
+            indent = 0;
+            leading = true;
+        } else if leading {
+            if c == 32 { indent += 1; } else if c == 9 { indent += 4; } else { leading = false; }
+        }
+        if c == 40 || c == 91 || c == 123 { if depth < 15 { depth += 1; } }
+        if c == 41 || c == 93 || c == 125 { if depth > 0 { depth -= 1; } }
+        if c == 34 { quoted = bit_xor(quoted, 1); }
+        if c == 39 && (prev1 == 32 || prev1 == 10 || quoted >= 2) { quoted = bit_xor(quoted, 2); }
+        pos += 1;
+    }
+    if encode {
+        let mutable fin: Int = 0;
+        while fin < 5 {
+            if w.low < 4278190080 || w.low >= 4294967296 {
+                let carry: Int = shift_right_zeros(w.low, 32);
+                let mutable temp: Int = w.cache;
+                while w.pending > 0 {
+                    push(coded, bit_and(temp + carry, 255));
+                    temp = 255;
+                    w.pending -= 1;
+                }
+                w.cache = bit_and(shift_right_zeros(w.low, 24), 255);
+            }
+            w.pending += 1;
+            w.low = shift_left(bit_and(w.low, 16777215), 8);
+            fin += 1;
+        }
+        return Result.Ok(coded);
+    }
+    return Result.Ok(hist);
+}
+
+pure function bh_cm_from(v: [Int], at: Int) -> BhCmParams {
+    return BhCmParams { table_bits: v[at], mask: v[at + 1], lr: v[at + 2], limit: v[at + 3], match_min: v[at + 4],
+            match_bits: v[at + 5], apm_rate: v[at + 6], flags: v[at + 7] };
+}
+
+pure function bh_cm_list(prm: BhCmParams) -> [Int] allocates {
+    return [prm.table_bits, prm.mask, prm.lr, prm.limit, prm.match_min, prm.match_bits, prm.apm_rate, prm.flags];
+}
+
+// The predict block alone, with the caller's parameters, decoded and compared before it is returned;
+// the stored bytes if anything disagrees or it is not smaller.
+function bh_pack_predict(data: [u8], prm: BhCmParams) -> [u8] {
+    let stored: [u8] = bh_assemble(BH_FAST, len(data), BH_BLOCK_STORED, [], data, data);   // the small decoder opens it
+    if len(data) == 0 {
+        return stored;
+    }
+    let mutable stream: [u8] = [];
+    match bh_cm_code(true, data, 0, 0, len(data), prm) {
+        Ok(s) => { stream = s; }
+        Error(_why) => { return stored; }
+    }
+    let packed: [u8] = bh_assemble(BH_MAX, len(data), BH_BLOCK_PREDICT, bh_cm_list(prm), stream, data);
+    if len(packed) >= len(stored) {
+        return stored;
+    }
+    match blackhole_unpack_any(packed, len(packed) * 64 + len(data) * 64 + 1024 * 1024 * 1024) {
+        Error(_why) => { return stored; }
+        Ok(back) => {
+            if len(back) != len(data) {
+                return stored;
+            }
+            let mutable i: Int = 0;
+            while i < len(data) {
+                if back[i] != data[i] {
+                    return stored;
+                }
+                i += 1;
+            }
+        }
+    }
+    return packed;
+}
+
+// The table size for `n` bytes: room for every context of every byte, up to 2^24 cells.
+pure function bh_cm_table_bits(n: Int) -> Int {
+    let mutable bits: Int = 0;
+    while shift_left(1, bits) < n { bits += 1; }
+    bits += 5;
+    if bits < 16 { bits = 16; }
+    if bits > 24 { bits = 24; }
+    return bits;
+}
+
+// The parameters measured best across the tuning corpus (Blood's text and Burxt's own library).
+pure function bh_cm_default(n: Int) -> BhCmParams {
+    return BhCmParams { table_bits: bh_cm_table_bits(n), mask: 65519, lr: 16, limit: 60, match_min: 4,
+            match_bits: 20, apm_rate: 5, flags: 0 };
+}
+
+pure function bh_cm_size(sample: [u8], prm: BhCmParams) -> Int {
+    match bh_cm_code(true, sample, 0, 0, len(sample), prm) {
+        Ok(s) => { return len(s); }
+        Error(_why) => { return BH_NEVER; }
+    }
+}
+
+// **The future tunes the past.** The decoder learns as it goes and cannot know what is coming; the
+// encoder has the whole file. So the encoder tries the parameters on (a sample of) this file — one
+// sweep of coordinate descent from the default, keeping each change that makes it smaller — and
+// writes the winner into the recipe. The decoder obeys; nothing it does depends on the search.
+// `effort` 0 takes the default; each further step is one more sweep.
+pure function bh_cm_choose(data: [u8], effort: Int) -> BhCmParams {
+    let n: Int = len(data);
+    let mutable best: BhCmParams = bh_cm_default(n);
+    if effort <= 0 || n < 4096 {
+        return best;
+    }
+    let mutable sample: [u8] = [];
+    let mutable take: Int = n;
+    if take > 262144 { take = 262144; }
+    let mutable i: Int = 0;
+    while i < take { push(sample, data[i]); i += 1; }
+    let tb: Int = bh_cm_table_bits(take);
+    let mutable cur: [Int] = bh_cm_list(best);
+    cur[0] = tb;
+    let mutable best_size: Int = bh_cm_size(sample, bh_cm_from(cur, 0));
+    // Each move: which parameter, and the value to try. Context toggles are -1 - bit.
+    let moves: [Int] = [7, 1, 3, 30, 3, 127, 4, 3, 4, 6, 2, 12, 2, 24,
+                -1, 0, -2, 0, -3, 0, -4, 0, -5, 0, -6, 0, -7, 0, -8, 0, -9, 0, -10, 0, -11, 0, -12, 0,
+            -13, 0, -14, 0, -15, 0, -16, 0];
+    let mutable sweep: Int = 0;
+    while sweep < effort {
+        let mutable changed: Bool = false;
+        let mutable m: Int = 0;
+        while m < len(moves) {
+            let mutable trial: [Int] = [];
+            for v in cur { push(trial, v); }
+            let which: Int = moves[m];
+            if which >= 0 {
+                if which == 7 { trial[7] = bit_xor(trial[7], 1); } else { trial[which] = moves[m + 1]; }
+            } else {
+                trial[1] = bit_xor(trial[1], shift_left(1, -1 - which));
+            }
+            let mutable same: Bool = true;
+            let mutable k: Int = 0;
+            while k < 8 { if trial[k] != cur[k] { same = false; } k += 1; }
+            if same == false && trial[1] != 0 {
+                let size: Int = bh_cm_size(sample, bh_cm_from(trial, 0));
+                if size < best_size {
+                    best_size = size;
+                    cur = trial;
+                    changed = true;
+                }
+            }
+            m += 2;
+        }
+        if changed == false { sweep = effort; }
+        sweep += 1;
+    }
+    cur[0] = bh_cm_table_bits(n);
+    return bh_cm_from(cur, 0);
+}
+
+// **The densest mode.** The predict block with parameters searched for this file, against the copy
+// block's dense coding; whichever is smaller, each already decoded and compared.
+function bh_pack_max(data: [u8], effort: Int) -> [u8] {
+    let predicted: [u8] = bh_pack_predict(data, bh_cm_choose(data, effort));
+    // When the dense copy wins it is written as a dense file, which the small decoder opens too.
+    let dense: [u8] = bh_pack_tuned(data, BH_DENSE, 1024, BH_MAX_MATCH,
+            BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
+    if len(dense) < len(predicted) {
+        return dense;
+    }
+    return predicted;
+}
+
+// **The copy block's decoder for native tools, as one pure function.** `bh_copy_block` and
+// `bh_copy_run` decode the same streams for a page; this one is what `blackhole_unpack_any` runs,
+// because `parallel` accepts only a `pure` function, and a pure function cannot take the coder as a
+// `mutable` object. So the coder lives in locals and every binary decision is written out where it is
+// made — natively that is also 15-22% faster (measured 2026-12-29). It is NOT used for a page: a
+// browser optimises one long function late, and the small decoder's short helpers early, so in V8
+// this one is slower on a first load. Every site is the same decision (`bh_put_bit` is the writer):
+//
+//     bound = (range >> 11) * p[slot]
+//     if code < bound { range = bound; p[slot] += (2048 - p[slot]) >> 5; bit = 0 }
+//     else { code -= bound; range -= bound; p[slot] -= p[slot] >> 5; bit = 1 }
+//     if range < 2^24 { range <<= 8; code = (code << 8) + next byte }
+//
+// The two decoders are held to one answer by `lib/blackhole.bx`'s two entry points agreeing on every
+// fast and dense file (the round-trip tests open each file with both).
+pure function bh_copy_decode(data: [u8], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[u8], String> {
+    let mutable out: [u8] = [];
+    if size == 0 {
+        return Result.Ok(out);
+    }
+    if end - from < 5 {
+        return Result.Error("a copy stream is shorter than the five bytes its coder starts with");
+    }
+    if data[from] != 0 {
+        return Result.Error("a copy stream must start with a zero byte; this one does not, so it was not written by Black Hole");
+    }
+    let mutable range: Int = 4294967295;
+    let mutable code: Int = shift_left(data[from + 1], 24) + shift_left(data[from + 2], 16) + shift_left(data[from + 3], 8) + data[from + 4];
+    let mutable at: Int = from + 5;
+    let mutable overrun: Bool = false;
+    if code >= range {
+        return Result.Error("a copy stream starts with a code outside its range");
+    }
+    let _room: Int = reserve(out, size);
+    let lc: Int = cfg.lc;
+    let pb_mask: Int = shift_left(1, cfg.pb) - 1;
+    let lp_mask: Int = shift_left(1, cfg.lp) - 1;
+    let mutable p: [Int] = bh_new_model(lc, cfg.lp);
+    let dense: Bool = cfg.literal_model == 1;
+    let mutable q: [Int] = [];
+    let mutable stretch: [Int] = [];
+    let mutable points: [Int] = [];
+    let mutable recip: [Int] = [];
+    let mask2: Int = shift_left(1, cfg.order2_bits) - 1;
+    let o3: Int = BH_Q_O2 + shift_left(1, cfg.order2_bits);
+    if dense {
+        q = bh_new_literal_model(cfg.order2_bits);
+        points = bh_squash_points();
+        stretch = bh_stretch_table(points);
+        recip = bh_reciprocals();
+    }
+    let mutable state: Int = 0;
+    let mutable rep0: Int = 0;
+    let mutable rep1: Int = 0;
+    let mutable rep2: Int = 0;
+    let mutable rep3: Int = 0;
+    let mutable pos: Int = 0;
+    while pos < size {
+        let ps: Int = bit_and(pos, pb_mask);
+        let mutable kind: Int = 0;
+        let sz1: Int = BH_IS_MATCH + state * 16 + ps;
+        let pz1: Int = p[sz1];
+        let bz1: Int = shift_right_zeros(range, 11) * pz1;
+        if code < bz1 {
+            range = bz1;
+            p[sz1] = pz1 + shift_right_zeros(2048 - pz1, 5);
+            kind = 0;
+        } else {
+            code = code - bz1;
+            range = range - bz1;
+            p[sz1] = pz1 - shift_right_zeros(pz1, 5);
+            kind = 1;
+        }
+        if range < 16777216 {
+            range = shift_left(range, 8);
+            code = shift_left(code, 8);
+            if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+        }
+        if kind == 0 {
+            let mutable prev: Int = 0;
+            if pos > 0 { prev = out[pos - 1]; }
+            let mutable symbol: Int = 1;
+            if dense {
+                let x: BhLitContext = bh_lit_context(out, pos, rep0, state, cfg.order2_bits);
+                let o1: Int = BH_Q_O1 + x.prev1 * 256;
+                let mutable agree: Bool = x.expected >= 0;
+                let mutable i: Int = 7;
+                while i >= 0 {
+                    let c0: Int = BH_Q_O0 + symbol;
+                    let c1: Int = o1 + symbol;
+                    let c2: Int = BH_Q_O2 + bit_and(x.order2 + symbol, mask2);
+                    let c4: Int = o3 + bit_and(x.order3 + symbol, mask2);
+                    let mutable c3: Int = BH_Q_MATCH;
+                    let mutable set: Int = i;
+                    if x.state >= 7 { set += 8; }
+                    let mutable expected_bit: Int = 0;
+                    if agree {
+                        expected_bit = bit_and(shift_right_zeros(x.expected, i), 1);
+                        c3 = BH_Q_MATCH + 1 + (x.state * 2 + expected_bit) * 8 + i;
+                        set += 16;
+                    }
+                    let wt: Int = BH_Q_WEIGHTS + set * 8;
+                    let s0: Int = stretch[bh_counter_p(q[c0])];
+                    let s1: Int = stretch[bh_counter_p(q[c1])];
+                    let s2: Int = stretch[bh_counter_p(q[c2])];
+                    let s3: Int = stretch[bh_counter_p(q[c3])];
+                    let s4: Int = stretch[bh_counter_p(q[c4])];
+                    let dot: Int = q[wt] * s0 + q[wt + 1] * s1 + q[wt + 2] * s2 + q[wt + 3] * s3 + q[wt + 4] * s4 + q[wt + 5] * 256;
+                    let mutable pr: Int = bh_squash(points, shift_right_sign(dot, 16));
+                    if pr < 1 { pr = 1; }
+                    if pr > 4095 { pr = 4095; }
+                    let bound: Int = shift_right_zeros(range, 12) * (4096 - pr);
+                    let mutable y: Int = 0;
+                    if code < bound {
+                        range = bound;
+                    } else {
+                        code = code - bound;
+                        range = range - bound;
+                        y = 1;
+                    }
+                    while range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                    }
+                    let err: Int = (shift_left(y, 12) - pr) * BH_LEARN;
+                    q[wt] += shift_right_sign(s0 * err, 12);
+                    q[wt + 1] += shift_right_sign(s1 * err, 12);
+                    q[wt + 2] += shift_right_sign(s2 * err, 12);
+                    q[wt + 3] += shift_right_sign(s3 * err, 12);
+                    q[wt + 4] += shift_right_sign(s4 * err, 12);
+                    q[wt + 5] += shift_right_sign(256 * err, 12);
+                    q[c0] = bh_counter_next(q[c0], y, BH_LIMIT_O0, recip);
+                    q[c1] = bh_counter_next(q[c1], y, BH_LIMIT_O1, recip);
+                    q[c2] = bh_counter_next(q[c2], y, BH_LIMIT_O2, recip);
+                    q[c3] = bh_counter_next(q[c3], y, BH_LIMIT_MATCH, recip);
+                    q[c4] = bh_counter_next(q[c4], y, BH_LIMIT_O2, recip);
+                    if agree && y != expected_bit {
+                        agree = false;
+                    }
+                    symbol = 2 * symbol + y;
+                    i -= 1;
+                }
+            } else {
+                let base: Int = BH_LITERAL + 768 * (shift_left(bit_and(pos, lp_mask), lc) + shift_right_zeros(prev, 8 - lc));
+                if state < 7 {
+                    let mutable v: Int = 0;
+                    let tbz2: Int = base;
+                    let mutable mz2: Int = 1;
+                    let mutable itz2: Int = 0;
+                    while itz2 < 8 {
+                        let mutable yz2: Int = 0;
+                        let sz3: Int = tbz2 + mz2;
+                        let pz3: Int = p[sz3];
+                        let bz3: Int = shift_right_zeros(range, 11) * pz3;
+                        if code < bz3 {
+                            range = bz3;
+                            p[sz3] = pz3 + shift_right_zeros(2048 - pz3, 5);
+                            yz2 = 0;
+                        } else {
+                            code = code - bz3;
+                            range = range - bz3;
+                            p[sz3] = pz3 - shift_right_zeros(pz3, 5);
+                            yz2 = 1;
+                        }
+                        if range < 16777216 {
+                            range = shift_left(range, 8);
+                            code = shift_left(code, 8);
+                            if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                        }
+                        mz2 = 2 * mz2 + yz2;
+                        itz2 += 1;
+                    }
+                    v = mz2 - shift_left(1, 8);
+                    symbol = 256 + v;
+                } else {
+                    let mutable match_byte: Int = out[pos - rep0 - 1];
+                    let mutable offs: Int = 256;
+                    while symbol < 256 {
+                        match_byte = match_byte * 2;
+                        let mb: Int = offs;
+                        offs = bit_and(offs, match_byte);
+                        let mutable y: Int = 0;
+                        let sz4: Int = base + offs + mb + symbol;
+                        let pz4: Int = p[sz4];
+                        let bz4: Int = shift_right_zeros(range, 11) * pz4;
+                        if code < bz4 {
+                            range = bz4;
+                            p[sz4] = pz4 + shift_right_zeros(2048 - pz4, 5);
+                            y = 0;
+                        } else {
+                            code = code - bz4;
+                            range = range - bz4;
+                            p[sz4] = pz4 - shift_right_zeros(pz4, 5);
+                            y = 1;
+                        }
+                        if range < 16777216 {
+                            range = shift_left(range, 8);
+                            code = shift_left(code, 8);
+                            if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                        }
+                        if y == 0 {
+                            symbol = 2 * symbol;
+                            offs = bit_xor(offs, mb);
+                        } else {
+                            symbol = 2 * symbol + 1;
+                        }
+                    }
+                }
+            }
+            push(out, symbol - 256);
+            pos += 1;
+            state = bh_after_literal(state);
+        } else {
+            let mutable length: Int = 0;
+            let mutable is_rep: Int = 0;
+            let mutable short: Bool = false;
+            let sz5: Int = BH_IS_REP + state;
+            let pz5: Int = p[sz5];
+            let bz5: Int = shift_right_zeros(range, 11) * pz5;
+            if code < bz5 {
+                range = bz5;
+                p[sz5] = pz5 + shift_right_zeros(2048 - pz5, 5);
+                is_rep = 0;
+            } else {
+                code = code - bz5;
+                range = range - bz5;
+                p[sz5] = pz5 - shift_right_zeros(pz5, 5);
+                is_rep = 1;
+            }
+            if range < 16777216 {
+                range = shift_left(range, 8);
+                code = shift_left(code, 8);
+                if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+            }
+            if is_rep != 0 {
+                let mutable g0: Int = 0;
+                let sz6: Int = BH_IS_REP_G0 + state;
+                let pz6: Int = p[sz6];
+                let bz6: Int = shift_right_zeros(range, 11) * pz6;
+                if code < bz6 {
+                    range = bz6;
+                    p[sz6] = pz6 + shift_right_zeros(2048 - pz6, 5);
+                    g0 = 0;
+                } else {
+                    code = code - bz6;
+                    range = range - bz6;
+                    p[sz6] = pz6 - shift_right_zeros(pz6, 5);
+                    g0 = 1;
+                }
+                if range < 16777216 {
+                    range = shift_left(range, 8);
+                    code = shift_left(code, 8);
+                    if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                }
+                if g0 == 0 {
+                    let mutable long: Int = 0;
+                    let sz7: Int = BH_IS_REP0_LONG + state * 16 + ps;
+                    let pz7: Int = p[sz7];
+                    let bz7: Int = shift_right_zeros(range, 11) * pz7;
+                    if code < bz7 {
+                        range = bz7;
+                        p[sz7] = pz7 + shift_right_zeros(2048 - pz7, 5);
+                        long = 0;
+                    } else {
+                        code = code - bz7;
+                        range = range - bz7;
+                        p[sz7] = pz7 - shift_right_zeros(pz7, 5);
+                        long = 1;
+                    }
+                    if range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                    }
+                    if long == 0 {
+                        short = true;
+                    }
+                } else {
+                    let mutable d: Int = 0;
+                    let mutable g1: Int = 0;
+                    let sz8: Int = BH_IS_REP_G1 + state;
+                    let pz8: Int = p[sz8];
+                    let bz8: Int = shift_right_zeros(range, 11) * pz8;
+                    if code < bz8 {
+                        range = bz8;
+                        p[sz8] = pz8 + shift_right_zeros(2048 - pz8, 5);
+                        g1 = 0;
+                    } else {
+                        code = code - bz8;
+                        range = range - bz8;
+                        p[sz8] = pz8 - shift_right_zeros(pz8, 5);
+                        g1 = 1;
+                    }
+                    if range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                    }
+                    if g1 == 0 {
+                        d = rep1;
+                    } else {
+                        let mutable g2: Int = 0;
+                        let sz9: Int = BH_IS_REP_G2 + state;
+                        let pz9: Int = p[sz9];
+                        let bz9: Int = shift_right_zeros(range, 11) * pz9;
+                        if code < bz9 {
+                            range = bz9;
+                            p[sz9] = pz9 + shift_right_zeros(2048 - pz9, 5);
+                            g2 = 0;
+                        } else {
+                            code = code - bz9;
+                            range = range - bz9;
+                            p[sz9] = pz9 - shift_right_zeros(pz9, 5);
+                            g2 = 1;
+                        }
+                        if range < 16777216 {
+                            range = shift_left(range, 8);
+                            code = shift_left(code, 8);
+                            if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                        }
+                        if g2 == 0 {
+                            d = rep2;
+                        } else {
+                            d = rep3;
+                            rep3 = rep2;
+                        }
+                        rep2 = rep1;
+                    }
+                    rep1 = rep0;
+                    rep0 = d;
+                }
+            }
+            if short {
+                length = 1;
+                state = bh_after_short_rep(state);
+            } else {
+                let mutable lbase: Int = BH_LENGTH;
+                if is_rep != 0 { lbase = BH_REP_LENGTH; }
+                let mutable lv: Int = 0;
+                let lbz10: Int = lbase;
+                let mutable cz10: Int = 0;
+                let sz11: Int = lbz10;
+                let pz11: Int = p[sz11];
+                let bz11: Int = shift_right_zeros(range, 11) * pz11;
+                if code < bz11 {
+                    range = bz11;
+                    p[sz11] = pz11 + shift_right_zeros(2048 - pz11, 5);
+                    cz10 = 0;
+                } else {
+                    code = code - bz11;
+                    range = range - bz11;
+                    p[sz11] = pz11 - shift_right_zeros(pz11, 5);
+                    cz10 = 1;
+                }
+                if range < 16777216 {
+                    range = shift_left(range, 8);
+                    code = shift_left(code, 8);
+                    if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                }
+                let mutable tbz10: Int = lbz10 + 2 + ps * 8;
+                let mutable nbz10: Int = 3;
+                let mutable addz10: Int = 0;
+                if cz10 != 0 {
+                    let mutable dz10: Int = 0;
+                    let sz12: Int = lbz10 + 1;
+                    let pz12: Int = p[sz12];
+                    let bz12: Int = shift_right_zeros(range, 11) * pz12;
+                    if code < bz12 {
+                        range = bz12;
+                        p[sz12] = pz12 + shift_right_zeros(2048 - pz12, 5);
+                        dz10 = 0;
+                    } else {
+                        code = code - bz12;
+                        range = range - bz12;
+                        p[sz12] = pz12 - shift_right_zeros(pz12, 5);
+                        dz10 = 1;
+                    }
+                    if range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                    }
+                    if dz10 == 0 { tbz10 = lbz10 + 130 + ps * 8; addz10 = 8; } else { tbz10 = lbz10 + 258; nbz10 = 8; addz10 = 16; }
+                }
+                let tbz13: Int = tbz10;
+                let mutable mz13: Int = 1;
+                let mutable itz13: Int = 0;
+                while itz13 < nbz10 {
+                    let mutable yz13: Int = 0;
+                    let sz14: Int = tbz13 + mz13;
+                    let pz14: Int = p[sz14];
+                    let bz14: Int = shift_right_zeros(range, 11) * pz14;
+                    if code < bz14 {
+                        range = bz14;
+                        p[sz14] = pz14 + shift_right_zeros(2048 - pz14, 5);
+                        yz13 = 0;
+                    } else {
+                        code = code - bz14;
+                        range = range - bz14;
+                        p[sz14] = pz14 - shift_right_zeros(pz14, 5);
+                        yz13 = 1;
+                    }
+                    if range < 16777216 {
+                        range = shift_left(range, 8);
+                        code = shift_left(code, 8);
+                        if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                    }
+                    mz13 = 2 * mz13 + yz13;
+                    itz13 += 1;
+                }
+                lv = mz13 - shift_left(1, nbz10);
+                lv = lv + addz10;
+                length = BH_MIN_MATCH + lv;
+                if is_rep != 0 {
+                    state = bh_after_rep(state);
+                } else {
+                    let mutable d: Int = 0;
+                    let mutable slz15: Int = 0;
+                    let tbz16: Int = BH_SLOT + bh_length_state(length) * 64;
+                    let mutable mz16: Int = 1;
+                    let mutable itz16: Int = 0;
+                    while itz16 < 6 {
+                        let mutable yz16: Int = 0;
+                        let sz17: Int = tbz16 + mz16;
+                        let pz17: Int = p[sz17];
+                        let bz17: Int = shift_right_zeros(range, 11) * pz17;
+                        if code < bz17 {
+                            range = bz17;
+                            p[sz17] = pz17 + shift_right_zeros(2048 - pz17, 5);
+                            yz16 = 0;
+                        } else {
+                            code = code - bz17;
+                            range = range - bz17;
+                            p[sz17] = pz17 - shift_right_zeros(pz17, 5);
+                            yz16 = 1;
+                        }
+                        if range < 16777216 {
+                            range = shift_left(range, 8);
+                            code = shift_left(code, 8);
+                            if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                        }
+                        mz16 = 2 * mz16 + yz16;
+                        itz16 += 1;
+                    }
+                    slz15 = mz16 - shift_left(1, 6);
+                    if slz15 < 4 {
+                        d = slz15;
+                    } else {
+                        let cnz15: Int = shift_right_zeros(slz15, 1) - 1;
+                        let mutable ddz15: Int = shift_left(2 + bit_and(slz15, 1), cnz15);
+                        let mutable loz15: Int = 0;
+                        if slz15 < 14 {
+                            let rbz18: Int = BH_SPECIAL + ddz15 - slz15 - 1;
+                            let mutable mz18: Int = 1;
+                            let mutable vz18: Int = 0;
+                            let mutable itz18: Int = 0;
+                            while itz18 < cnz15 {
+                                let mutable yz18: Int = 0;
+                                let sz19: Int = rbz18 + mz18;
+                                let pz19: Int = p[sz19];
+                                let bz19: Int = shift_right_zeros(range, 11) * pz19;
+                                if code < bz19 {
+                                    range = bz19;
+                                    p[sz19] = pz19 + shift_right_zeros(2048 - pz19, 5);
+                                    yz18 = 0;
+                                } else {
+                                    code = code - bz19;
+                                    range = range - bz19;
+                                    p[sz19] = pz19 - shift_right_zeros(pz19, 5);
+                                    yz18 = 1;
+                                }
+                                if range < 16777216 {
+                                    range = shift_left(range, 8);
+                                    code = shift_left(code, 8);
+                                    if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                                }
+                                mz18 = 2 * mz18 + yz18;
+                                vz18 = vz18 + shift_left(yz18, itz18);
+                                itz18 += 1;
+                            }
+                            loz15 = vz18;
+                        } else {
+                            let mutable midz15: Int = 0;
+                            let mutable vz20: Int = 0;
+                            let mutable itz20: Int = 0;
+                            while itz20 < cnz15 - 4 {
+                                range = shift_right_zeros(range, 1);
+                                let mutable yz20: Int = 0;
+                                if code >= range { code = code - range; yz20 = 1; }
+                                vz20 = vz20 * 2 + yz20;
+                                if range < 16777216 {
+                                    range = shift_left(range, 8);
+                                    code = shift_left(code, 8);
+                                    if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                                }
+                                itz20 += 1;
+                            }
+                            midz15 = vz20;
+                            ddz15 = ddz15 + shift_left(midz15, 4);
+                            let rbz21: Int = BH_ALIGN;
+                            let mutable mz21: Int = 1;
+                            let mutable vz21: Int = 0;
+                            let mutable itz21: Int = 0;
+                            while itz21 < 4 {
+                                let mutable yz21: Int = 0;
+                                let sz22: Int = rbz21 + mz21;
+                                let pz22: Int = p[sz22];
+                                let bz22: Int = shift_right_zeros(range, 11) * pz22;
+                                if code < bz22 {
+                                    range = bz22;
+                                    p[sz22] = pz22 + shift_right_zeros(2048 - pz22, 5);
+                                    yz21 = 0;
+                                } else {
+                                    code = code - bz22;
+                                    range = range - bz22;
+                                    p[sz22] = pz22 - shift_right_zeros(pz22, 5);
+                                    yz21 = 1;
+                                }
+                                if range < 16777216 {
+                                    range = shift_left(range, 8);
+                                    code = shift_left(code, 8);
+                                    if at < end { code = code + data[at]; at += 1; } else { overrun = true; }
+                                }
+                                mz21 = 2 * mz21 + yz21;
+                                vz21 = vz21 + shift_left(yz21, itz21);
+                                itz21 += 1;
+                            }
+                            loz15 = vz21;
+                        }
+                        d = ddz15 + loz15;
+                    }
+                    rep3 = rep2;
+                    rep2 = rep1;
+                    rep1 = rep0;
+                    rep0 = d;
+                    state = bh_after_match(state);
+                }
+            }
+            if rep0 >= pos {
+                return Result.Error("a copy reaches back " + to_string(rep0 + 1) + " bytes from byte "
+                        + to_string(pos) + ", before the start of the output");
+            }
+            if length > size - pos {
+                return Result.Error("a copy of " + to_string(length) + " bytes at byte " + to_string(pos)
+                        + " runs past the declared size of " + to_string(size));
+            }
+            let from_at: Int = pos - rep0 - 1;
+            let mutable j: Int = 0;
+            while j < length {
+                push(out, out[from_at + j]);
+                j += 1;
+            }
+            pos += length;
+        }
+        if overrun {
+            return Result.Error("a copy stream ended before its block's declared output was complete");
+        }
+    }
+    return Result.Ok(out);
+}
+
+// ============================================================================
+// SEGMENTS: independent pieces, each in the block that pays for it, opened in parallel
+// ============================================================================
+//
+// A file split into segments costs the context a segment cannot see across its border, and buys two
+// things: every segment can be opened at once (`parallel`, one clone each), and the encoder can
+// choose, segment by segment, the block whose size saving is worth its decode time. `lambda` is
+// that price, in bytes per millisecond of decoding: 0 takes the smallest piece everywhere, and a
+// large value keeps the dense models only where they save a great deal.
+
+const BH_PIECE_FAST: Int = 0;
+const BH_PIECE_DENSE: Int = 1;
+const BH_PIECE_PREDICT: Int = 2;
+
+// Measured decode cost of each piece kind, in nanoseconds per output byte (native, 2026-12-29).
+pure function bh_piece_rate(kind: Int) -> Int {
+    if kind == BH_PIECE_FAST { return 20; }
+    if kind == BH_PIECE_DENSE { return 70; }
+    return 3000;
+}
+
+class BhPiece {
+    block: Int,
+    params: [Int],
+    stream: [u8],
+    size: Int,
+    kind: Int,
+}
+
+function bh_pack_piece(seg: [u8], kind: Int) -> BhPiece {
+    if kind == BH_PIECE_PREDICT {
+        let prm: BhCmParams = bh_cm_default(len(seg));
+        match bh_cm_code(true, seg, 0, 0, len(seg), prm) {
+            Ok(stream) => { return BhPiece { block: BH_BLOCK_PREDICT, params: bh_cm_list(prm), stream: stream, size: len(seg), kind: kind }; }
+            Error(_why) => { }
+        }
+    }
+    let mutable model: Int = 0;
+    if kind == BH_PIECE_DENSE { model = 1; }
+    let cfg: BhConfig = BhConfig { lc: 2, lp: 0, pb: 0, literal_model: model, order2_bits: 18 };
+    let stream: [u8] = bh_compress_copy(seg, 1024, BH_MAX_MATCH, cfg);
+    return BhPiece { block: BH_BLOCK_COPY, params: [cfg.lc, cfg.lp, cfg.pb, cfg.literal_model, cfg.order2_bits],
+            stream: stream, size: len(seg), kind: kind };
+}
+
+// The cells one piece's block holds while it decodes.
+pure function bh_piece_cells(piece: BhPiece) -> Int {
+    let v: [Int] = piece.params;
+    if piece.block == BH_BLOCK_PREDICT {
+        return bh_predict_cells(bh_cm_from(v, 0));
+    }
+    return bh_copy_cells(BhConfig { lc: v[0], lp: v[1], pb: v[2], literal_model: v[3], order2_bits: v[4] });
+}
+
+// Pieces as leaves reading stored streams 0..k-1, and one join node reading their outputs k..2k-1.
+function bh_assemble_join(mode: Int, data: [u8], pieces: [BhPiece]) -> [u8] {
+    let k: Int = len(pieces);
+    let mutable out: [u8] = [66, 75, 72, 76, BH_VERSION, mode];
+    let mutable memory: Int = 2 * len(data);        // the join's output, and its inputs brought home
+    for piece in pieces {
+        memory += len(piece.stream) + piece.size + bh_piece_cells(piece);
+    }
+    let _a: Int = bh_put_varint(out, len(data));
+    let _b: Int = bh_put_varint(out, memory);
+    let _c: Int = bh_put_varint(out, k + 1);
+    let mutable i: Int = 0;
+    while i < k {
+        let piece: BhPiece = pieces[i];
+        push(out, piece.block);
+        let _d: Int = bh_put_varint(out, len(piece.params));
+        for v in piece.params { let _e: Int = bh_put_varint(out, v); }
+        let _f: Int = bh_put_varint(out, 1);
+        let _g: Int = bh_put_varint(out, i);
+        let _h: Int = bh_put_varint(out, piece.size);
+        i += 1;
+    }
+    push(out, BH_BLOCK_JOIN);
+    let _j: Int = bh_put_varint(out, 0);
+    let _l: Int = bh_put_varint(out, k);
+    i = 0;
+    while i < k { let _m: Int = bh_put_varint(out, k + i); i += 1; }
+    let _n: Int = bh_put_varint(out, len(data));
+    let _o: Int = bh_put_varint(out, k);
+    for piece in pieces { let _p: Int = bh_put_varint(out, len(piece.stream)); }
+    for piece in pieces {
+        let stream: [u8] = piece.stream;
+        for b in stream { push(out, b); }
+    }
+    let crc: Int = crc32_u8(data);
+    let mutable q: Int = 0;
+    while q < 4 {
+        push(out, bit_and(shift_right_zeros(crc, 8 * q), 255));
+        q += 1;
+    }
+    return out;
+}
+
+// **Packs `data` as segments of `segment` bytes** (at most 63 of them), each in the kind among
+// `kinds` (a bit set of BH_PIECE_*) that is cheapest at `lambda` bytes per millisecond. Decoded and
+// compared before it is returned, like every other packer here.
+function bh_pack_segments(data: [u8], segment: Int, kinds: Int, lambda: Int) -> [u8] {
+    let n: Int = len(data);
+    let stored: [u8] = bh_assemble(BH_FAST, n, BH_BLOCK_STORED, [], data, data);   // the small decoder opens it
+    if n == 0 {
+        return stored;
+    }
+    let mutable seg: Int = segment;
+    if seg < 1024 { seg = 1024; }
+    while divide_floor(n + seg - 1, seg) > 63 { seg = seg * 2; }
+    let mutable pieces: [BhPiece] = [];
+    let mutable start: Int = 0;
+    while start < n {
+        let mutable stop: Int = start + seg;
+        if stop > n { stop = n; }
+        let mutable part: [u8] = [];
+        let _r: Int = reserve(part, stop - start);
+        let mutable i: Int = start;
+        while i < stop { push(part, data[i]); i += 1; }
+        let mutable best: BhPiece = BhPiece { block: 0, params: [], stream: [], size: 0, kind: -1 };
+        let mutable best_cost: Int = 0;
+        let mutable kind: Int = 0;
+        while kind < 3 {
+            if bit_and(shift_right_zeros(kinds, kind), 1) == 1 {
+                let piece: BhPiece = bh_pack_piece(part, kind);
+                // bytes, plus the decode time priced at `lambda` bytes per millisecond, in thousandths
+                let cost: Int = len(piece.stream) * 1000 + divide_floor(lambda * len(part) * bh_piece_rate(kind), 1000);
+                if best.kind < 0 || cost < best_cost {
+                    best = piece;
+                    best_cost = cost;
+                }
+            }
+            kind += 1;
+        }
+        push(pieces, best);
+        start = stop;
+    }
+    let packed: [u8] = bh_assemble_join(BH_MAX, data, pieces);
+    if len(packed) >= len(stored) {
+        return stored;
+    }
+    match blackhole_unpack_any(packed, len(packed) * 64 + n * 64 + 4 * 1024 * 1024 * 1024) {
+        Error(_why) => { return stored; }
+        Ok(back) => {
+            if len(back) != n {
+                return stored;
+            }
+            let mutable i: Int = 0;
+            while i < n {
+                if back[i] != data[i] {
+                    return stored;
+                }
+                i += 1;
+            }
+        }
+    }
+    return packed;
 }

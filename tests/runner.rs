@@ -8033,6 +8033,15 @@ function both(name: String, data: [Int]) -> Int touches files {
                 let mutable same: Bool = len(back) == len(data);
                 let mutable i: Int = 0;
                 while same && i < len(data) { if back[i] != data[i] { same = false; } i += 1; }
+                // The native decoder is a second implementation of the copy block: it must agree.
+                match blackhole_unpack_any(packed, 1024 * 1024 * 1024) {
+                    Error(why) => { print(name + " mode " + to_string(mode) + " refused by blackhole_unpack_any: " + why); same = false; }
+                    Ok(other) => {
+                        if len(other) != len(data) { same = false; }
+                        let mutable j: Int = 0;
+                        while same && j < len(data) { if other[j] != data[j] { same = false; } j += 1; }
+                    }
+                }
                 if same { good += 1; } else { print(name + " mode " + to_string(mode) + " came back different"); }
             }
         }
@@ -8230,6 +8239,110 @@ print("mutations " + to_string(refused + exact + wrong) + " wrong " + to_string(
 /// Stage 0 is checked on its IR for a program that reaches `c_string_at`, the site that had it; stage
 /// 1's runtime is IR text, so its source is checked directly. Both directions: the IR must still copy
 /// (`llvm.memcpy` present), or the check would pass on a program that never copies at all.
+/// **`blackhole_unpack_any` opens max and segmented files; `blackhole_unpack` refuses them by name.**
+/// The small decoder is the one a page ships, so it must stay free of the predict and join blocks,
+/// and a file it cannot open must say which function can. Every corpus input is packed in max mode
+/// (predict, or dense when dense is smaller) and as segments of every kind; each must come back byte
+/// for byte from `blackhole_unpack_any`, whose segments run under `parallel`. Then mutations of a
+/// segmented file and of a predict file must each be refused by name or give back the original.
+#[test]
+fn black_hole_opens_max_and_segmented_files_with_unpack_any() {
+    let program = r#"use "{LIB}/blackhole.bx";
+use "{LIB}/array.bx";
+use "{LIB}/string.bx";
+use "./corpus.bx";
+
+function exact(back: [u8], data: [u8]) -> Bool {
+    if len(back) != len(data) { return false; }
+    let mutable i: Int = 0;
+    while i < len(data) { if back[i] != data[i] { return false; } i += 1; }
+    return true;
+}
+
+// "ok" when the file opens to `data` with the native decoder, and the small decoder either opens it
+// too (a fast or dense file) or refuses it naming the native one.
+function verdict(packed: [u8], data: [u8]) -> String {
+    match blackhole_unpack_any(packed, 1024 * 1024 * 1024) {
+        Error(why) => { return "refused by blackhole_unpack_any: " + why; }
+        Ok(back) => { if exact(back, data) == false { return "came back different"; } }
+    }
+    match blackhole_unpack(packed, 1024 * 1024 * 1024) {
+        Error(why) => {
+            if packed[5] == 2 && string_starts_with(why, "the mode byte is 2 (max): open this file with blackhole_unpack_any") {
+                return "ok";
+            }
+            return "the small decoder said: " + why;
+        }
+        Ok(back) => {
+            if packed[5] == 2 { return "the small decoder opened a max file"; }
+            if exact(back, data) == false { return "the small decoder came back different"; }
+        }
+    }
+    return "ok";
+}
+
+function mutations(file: [u8], data: [u8], cases: Int, seed0: Int) -> Int {
+    let mutable seed: Int = seed0;
+    let mutable wrong: Int = 0;
+    let mutable c: Int = 0;
+    while c < cases {
+        let mutable m: [u8] = [];
+        for b in file { push(m, b); }
+        seed = bit_and(seed * 1103515245 + 12345, 2147483647);
+        let mutable at: Int = bit_and(shift_right_zeros(seed, 4), 1048575);
+        if bit_and(seed, 1) == 0 { at = bit_and(at, 63); }
+        at = at - divide_floor(at, len(m)) * len(m);
+        seed = bit_and(seed * 1103515245 + 12345, 2147483647);
+        m[at] = bit_and(shift_right_zeros(seed, 7), 255);
+        match blackhole_unpack_any(m, 536870912) {
+            Ok(back) => { if exact(back, data) == false { wrong += 1; } }
+            Error(_why) => { }
+        }
+        c += 1;
+    }
+    return wrong;
+}
+
+let names: [String] = ["empty", "one", "run", "allbytes", "far", "words"];
+for name in names {
+    let data: [u8] = array_u8_from_ints(corpus_input(name));
+    print(name + " max " + verdict(blackhole_pack(data, 2), data));
+    print(name + " segments " + verdict(bh_pack_segments(data, 4096, 7, 0), data));
+}
+// The small decoder's crafted lies, told to the native one: the same rule must refuse each.
+function say(file: [u8]) -> String {
+    match blackhole_unpack_any(file, 1000000000) {
+        Error(why) => { return why; }
+        Ok(back) => { return "ACCEPTED " + to_string(len(back)); }
+    }
+}
+let mode7: [u8] = [66, 75, 72, 76, 1, 7, 3, 6, 1, 0, 0, 1, 0, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+print(say(mode7));
+let forward: [u8] = [66, 75, 72, 76, 1, 0, 3, 6, 1, 0, 0, 1, 1, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+print(say(forward));
+let stingy: [u8] = [66, 75, 72, 76, 1, 0, 3, 2, 1, 0, 0, 1, 0, 3, 1, 3, 97, 98, 99, 0, 0, 0, 0];
+print(say(stingy));
+let words: [u8] = array_u8_from_ints(corpus_input("words"));
+let segmented: [u8] = bh_pack_segments(words, 4096, 3, 0);
+let predicted: [u8] = bh_pack_predict(words, bh_cm_default(len(words)));
+print("mutations wrong " + to_string(mutations(segmented, words, 300, 7) + mutations(predicted, words, 60, 11)));
+"#;
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("bh-any", program);
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the program failed:\n{}{}", said, complaint);
+    let mut expect: Vec<String> = Vec::new();
+    for name in ["empty", "one", "run", "allbytes", "far", "words"] {
+        expect.push(format!("{} max ok", name));
+        expect.push(format!("{} segments ok", name));
+    }
+    expect.push("the mode byte is 7; only 0 (fast), 1 (dense) and 2 (max) exist".to_string());
+    expect.push("node 0 reads stream 1, which does not exist yet: a node may read only stored streams and earlier nodes".to_string());
+    expect.push("the recipe needs 6 bytes of memory but declares only 2".to_string());
+    expect.push("mutations wrong 0".to_string());
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines, expect, "unexpected output:\n{}{}", said, complaint);
+}
+
 #[test]
 fn no_compiler_declares_memcpy_whose_width_wasm32_disagrees_with() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));

@@ -1,1 +1,1 @@
-`parallel wrap` cannot bring Handle<Cell> home: a handle names an entry in a table the clone owns
+`parallel wrap` cannot bring Handle<Cell> home: a handle names an entry in a table that belongs to the call, freed when it finishes

@@ -3270,6 +3270,83 @@
  },
  {
   "kind": "function",
+  "name": "bh_read_recipe",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-read-recipe",
+  "where": "function bh_read_recipe(file: [u8], memory_limit: Int) -> Result<BhRecipe, String>"
+ },
+ {
+  "kind": "class",
+  "name": "BhRecipe",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhrecipe",
+  "where": "class BhRecipe"
+ },
+ {
+  "kind": "function",
+  "name": "blackhole_unpack_any",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#blackhole-unpack-any",
+  "where": "function blackhole_unpack_any(file: [u8], memory_limit: Int) -> Result<[u8], String>"
+ },
+ {
+  "kind": "function",
+  "name": "bh_open_recipe",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-open-recipe",
+  "where": "pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], String>"
+ },
+ {
+  "kind": "function",
+  "name": "bh_open_node",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-open-node",
+  "where": "pure function bh_open_node(input: [u8], lo: Int, hi: Int, size: Int, block: Int, params: [Int], v: Int) -> Result<[u8], String>"
+ },
+ {
+  "kind": "class",
+  "name": "BhJob",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhjob",
+  "where": "class BhJob"
+ },
+ {
+  "kind": "class",
+  "name": "BhLeaf",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhleaf",
+  "where": "class BhLeaf"
+ },
+ {
+  "kind": "function",
+  "name": "bh_open_leaf",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-open-leaf",
+  "where": "pure function bh_open_leaf(file: [u8], job: BhJob) -> BhLeaf allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_gf2_times",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-gf2-times",
+  "where": "pure function bh_gf2_times(mat: [Int], vec: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_gf2_square",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-gf2-square",
+  "where": "pure function bh_gf2_square(mat: [Int]) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_crc32_combine",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-crc32-combine",
+  "where": "pure function bh_crc32_combine(crc1: Int, crc2: Int, len2: Int) -> Int"
+ },
+ {
+  "kind": "function",
   "name": "bh_literal_model_size",
   "text": "lib/blackhole.bx",
   "url": "/reference/blackhole.html#bh-literal-model-size",
@@ -3393,6 +3470,188 @@
   "text": "lib/blackhole.bx",
   "url": "/reference/blackhole.html#bh-mixed-literal-price",
   "where": "pure function bh_mixed_literal_price(prices: [Int], q: [Int], stretch: [Int], points: [Int],"
+ },
+ {
+  "kind": "class",
+  "name": "BhCmParams",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhcmparams",
+  "where": "class BhCmParams"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_count",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-count",
+  "where": "pure function bh_cm_count(mask: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_inputs",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-inputs",
+  "where": "pure function bh_cm_inputs(mask: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_predict_cells",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-predict-cells",
+  "where": "pure function bh_predict_cells(prm: BhCmParams) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_params_ok",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-params-ok",
+  "where": "pure function bh_cm_params_ok(prm: BhCmParams) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "bh_mix32",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-mix32",
+  "where": "pure function bh_mix32(x: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_hc",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-hc",
+  "where": "pure function bh_hc(h: Int, v: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_is_word",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-is-word",
+  "where": "pure function bh_is_word(c: Int, code: Bool) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "bh_char_class",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-char-class",
+  "where": "pure function bh_char_class(c: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_recip_long",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-recip-long",
+  "where": "pure function bh_recip_long() -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_code",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-code",
+  "where": "pure function bh_cm_code(encode: Bool, src: [u8], from: Int, end: Int, size: Int, prm: BhCmParams) -> Result<[u8], String>"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_from",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-from",
+  "where": "pure function bh_cm_from(v: [Int], at: Int) -> BhCmParams"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_list",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-list",
+  "where": "pure function bh_cm_list(prm: BhCmParams) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "bh_pack_predict",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-pack-predict",
+  "where": "function bh_pack_predict(data: [u8], prm: BhCmParams) -> [u8]"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_table_bits",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-table-bits",
+  "where": "pure function bh_cm_table_bits(n: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_default",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-default",
+  "where": "pure function bh_cm_default(n: Int) -> BhCmParams"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_size",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-size",
+  "where": "pure function bh_cm_size(sample: [u8], prm: BhCmParams) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_cm_choose",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-cm-choose",
+  "where": "pure function bh_cm_choose(data: [u8], effort: Int) -> BhCmParams"
+ },
+ {
+  "kind": "function",
+  "name": "bh_pack_max",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-pack-max",
+  "where": "function bh_pack_max(data: [u8], effort: Int) -> [u8]"
+ },
+ {
+  "kind": "function",
+  "name": "bh_copy_decode",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-copy-decode",
+  "where": "pure function bh_copy_decode(data: [u8], from: Int, end: Int, size: Int, cfg: BhConfig) -> Result<[u8], String>"
+ },
+ {
+  "kind": "function",
+  "name": "bh_piece_rate",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-piece-rate",
+  "where": "pure function bh_piece_rate(kind: Int) -> Int"
+ },
+ {
+  "kind": "class",
+  "name": "BhPiece",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bhpiece",
+  "where": "class BhPiece"
+ },
+ {
+  "kind": "function",
+  "name": "bh_pack_piece",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-pack-piece",
+  "where": "function bh_pack_piece(seg: [u8], kind: Int) -> BhPiece"
+ },
+ {
+  "kind": "function",
+  "name": "bh_piece_cells",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-piece-cells",
+  "where": "pure function bh_piece_cells(piece: BhPiece) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "bh_assemble_join",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-assemble-join",
+  "where": "function bh_assemble_join(mode: Int, data: [u8], pieces: [BhPiece]) -> [u8]"
+ },
+ {
+  "kind": "function",
+  "name": "bh_pack_segments",
+  "text": "lib/blackhole.bx",
+  "url": "/reference/blackhole.html#bh-pack-segments",
+  "where": "function bh_pack_segments(data: [u8], segment: Int, kinds: Int, lambda: Int) -> [u8]"
  },
  {
   "kind": "class",
