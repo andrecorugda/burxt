@@ -8239,6 +8239,95 @@ print("mutations " + to_string(refused + exact + wrong) + " wrong " + to_string(
 /// Stage 0 is checked on its IR for a program that reaches `c_string_at`, the site that had it; stage
 /// 1's runtime is IR text, so its source is checked directly. Both directions: the IR must still copy
 /// (`llvm.memcpy` present), or the check would pass on a program that never copies at all.
+/// **A node that reads a segment opened in parallel reads what that segment made.**
+/// `blackhole_unpack_any` opens every copy or predict node over a stored stream at once, under
+/// `parallel`, and keeps their outputs apart from the nodes opened one by one. A later node that reads
+/// one of those outputs — a stored node passing it on, or a copy node decoding it again — once read
+/// an empty stream instead, and refused a correct file as damaged. Two hand-built recipes, each
+/// chaining on a parallel node; both decoders must give back the bytes.
+#[test]
+fn black_hole_reads_a_node_opened_in_parallel_from_a_later_node() {
+    let program = r#"use "{LIB}/blackhole.bx";
+use "{LIB}/array.bx";
+
+function exact(back: [u8], data: [u8]) -> Bool {
+    if len(back) != len(data) { return false; }
+    let mutable i: Int = 0;
+    while i < len(data) { if back[i] != data[i] { return false; } i += 1; }
+    return true;
+}
+
+// A two-node file: node 0 opens the one stored stream with the copy block, and node 1 (stored or
+// copy) reads node 0's output. Node 0 reads a stored stream, so `blackhole_unpack_any` opens it under
+// `parallel`; node 1 must then read what node 0 made.
+function chained(data: [u8], stream: [u8], middle: Int, second: Int) -> [u8] {
+    let cfg: BhConfig = BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 0, order2_bits: 18 };
+    let mutable out: [u8] = [66, 75, 72, 76, 1, 0];
+    let mutable memory: Int = len(stream) + middle + bh_copy_cells(cfg) + len(data);
+    if second == 1 { memory += bh_copy_cells(cfg); }
+    let _a: Int = bh_put_varint(out, len(data));
+    let _b: Int = bh_put_varint(out, memory);
+    let _c: Int = bh_put_varint(out, 2);
+    let params: [Int] = [2, 0, 0, 0, 18];
+    push(out, 1);
+    let _d: Int = bh_put_varint(out, 5);
+    for v in params { let _e: Int = bh_put_varint(out, v); }
+    let _f: Int = bh_put_varint(out, 1);
+    let _g: Int = bh_put_varint(out, 0);
+    let _h: Int = bh_put_varint(out, middle);
+    push(out, second);
+    if second == 1 {
+        let _i: Int = bh_put_varint(out, 5);
+        for v in params { let _j: Int = bh_put_varint(out, v); }
+    } else {
+        let _k: Int = bh_put_varint(out, 0);
+    }
+    let _l: Int = bh_put_varint(out, 1);
+    let _m: Int = bh_put_varint(out, 1);
+    let _n: Int = bh_put_varint(out, len(data));
+    let _o: Int = bh_put_varint(out, 1);
+    let _p: Int = bh_put_varint(out, len(stream));
+    for b in stream { push(out, b); }
+    let crc: Int = crc32_u8(data);
+    let mutable q: Int = 0;
+    while q < 4 { push(out, bit_and(shift_right_zeros(crc, 8 * q), 255)); q += 1; }
+    return out;
+}
+
+function say(name: String, file: [u8], data: [u8]) -> Int {
+    match blackhole_unpack_any(file, 1024 * 1024 * 1024) {
+        Error(why) => { print(name + " any refused: " + why); }
+        Ok(back) => { print(name + " any " + to_string(exact(back, data))); }
+    }
+    match blackhole_unpack(file, 1024 * 1024 * 1024) {
+        Error(why) => { print(name + " small refused: " + why); }
+        Ok(back) => { print(name + " small " + to_string(exact(back, data))); }
+    }
+    return 0;
+}
+
+let mutable data: [u8] = [];
+let mutable i: Int = 0;
+while i < 5000 { push(data, bit_and(i * 7 + shift_right_zeros(i, 5), 255)); i += 1; }
+let cfg: BhConfig = BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 0, order2_bits: 18 };
+let once: [u8] = bh_compress_copy(data, 64, 273, cfg);
+let _s: Int = say("stored-after-copy", chained(data, once, len(data), 0), data);
+let twice: [u8] = bh_compress_copy(once, 64, 273, cfg);
+let _t: Int = say("copy-after-copy", chained(data, twice, len(once), 1), data);
+"#;
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("bh-leaf", program);
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the program failed:\n{}{}", said, complaint);
+    let expect = [
+        "stored-after-copy any true",
+        "stored-after-copy small true",
+        "copy-after-copy any true",
+        "copy-after-copy small true",
+    ];
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines, expect, "a node chained on a parallel one:\n{}{}", said, complaint);
+}
+
 /// **`blackhole_unpack_any` opens max and segmented files; `blackhole_unpack` refuses them by name.**
 /// The small decoder is the one a page ships, so it must stay free of the predict and join blocks,
 /// and a file it cannot open must say which function can. Every corpus input is packed in max mode

@@ -2007,6 +2007,10 @@ pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], Strin
                     push(piece, file[b]);
                     b += 1;
                 }
+            } else if together && leaf_of[source - stored_count] >= 0 {
+                // An earlier node opened in parallel: its output is in `outs`, not in `streams`.
+                let earlier: [u8] = outs[leaf_of[source - stored_count]].bytes;
+                for x in earlier { push(piece, x); }
             } else {
                 let earlier: [u8] = streams[source].bytes;
                 for x in earlier { push(piece, x); }
@@ -2034,6 +2038,12 @@ pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], Strin
             push(streams, BhStream { bytes: joined });
         } else if source < stored_count {
             match bh_open_node(file, lo, hi, sizes[v], blocks[v], params, v) {
+                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                Ok(made) => { push(streams, BhStream { bytes: made }); }
+            }
+        } else if together && leaf_of[source - stored_count] >= 0 {
+            let earlier: [u8] = outs[leaf_of[source - stored_count]].bytes;
+            match bh_open_node(earlier, 0, len(earlier), sizes[v], blocks[v], params, v) {
                 Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
                 Ok(made) => { push(streams, BhStream { bytes: made }); }
             }
