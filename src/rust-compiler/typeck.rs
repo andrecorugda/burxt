@@ -7268,7 +7268,10 @@ impl TypeChecker {
                             n
                         ))
                     }
-                    Type::Array { .. } => {
+                    // `[T]` as well as `[T; N]`: the growable one used to fall through to
+                    // codegen, which stopped with "codegen bug: print on [Int] should have been
+                    // refused by typeck". Stage-1 refused it all along.
+                    Type::Array { .. } | Type::Slice(_) => {
                         return Err(format!(
                             "print does not know how to show a {} — print its \
                              elements.",
