@@ -51,6 +51,38 @@ crashes the process with a segmentation fault; with it, the program stops with a
 what happened. The check runs only after the base cases, so a call that returns at once pays nothing.
 It costs about 8% on a benchmark that does nothing but call itself, and it stays.
 
+## On another processor
+{: #on-another-processor}
+
+The table above is one machine. The same programs in [comet](https://play.burxt-lang.org)'s sandbox,
+on its server, a 2.0 GHz Intel Xeon of the Skylake family, give a different picture. Median of 5
+alternating runs, in milliseconds:
+
+<div class="tablewrap" markdown="1">
+
+| Program | Burxt 1.10.0 | Burxt 1.12.0 | |
+|---|---|---|---|
+| churn | 1599 | 1550 | 3% faster |
+| sieve | 891 | 912 | level |
+| fib | 500 | 456 | 10% faster |
+| collatz | 1231 | 1415 | **13% slower** |
+
+</div>
+
+Collatz got slower there, and the cause is measured. Skylake has a flaw known as the JCC erratum:
+a jump that touches a 32-byte boundary runs slowly. 1.12.0 lays out loops to take fewer jumps, a
+layout chosen on a processor without the flaw, and collatz's inner loop happens to put a jump on
+such a boundary.
+
+LLVM can pad every jump away from those boundaries. On the Skylake server that makes collatz 16%
+faster than 1.12.0, and faster than 1.10.0. On the newer processor in the table it makes collatz
+5% slower; the other three programs do not move on either machine.
+
+Burxt does not pad, and does not choose per machine. A choice made from the processor running the
+build would make the same source compile to different bytes on different computers, and a build
+here is byte-identical everywhere. So on Skylake-family processors, loops like collatz's run
+slower than they could, and this section says so.
+
 ## Run it yourself
 {: #run-it-yourself}
 

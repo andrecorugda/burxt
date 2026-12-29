@@ -93,8 +93,10 @@ the programs both compilers build are faster.
   2-5x slower) and stops releasing memory a loop never allocated.
 - **`reserve(xs, n)`**: an array's room, made once, for a loop that knows how many it will push.
 
-Measured against [Blood](https://blood-lang.org) 0.0.25, milliseconds, best of 21
-interleaved runs, every Burxt check left on ([the programs, the method and the medians](https://burxt-lang.org/benchmarks.html)):
+Measured against [Blood](https://blood-lang.org) 0.0.25 on an Intel Core Ultra 7 155H, milliseconds,
+best of 21 interleaved runs, every Burxt check left on. On a Skylake-family server, collatz is 13%
+slower in 1.12.0 than in 1.10.0; [the benchmarks page](https://burxt-lang.org/benchmarks.html) has
+why, the programs, the method and the medians.
 
 | Program | Blood 0.0.25 | Burxt 1.12.0 | |
 |---|---|---|---|

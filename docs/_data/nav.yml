@@ -686,6 +686,8 @@
           id: how-it-was-measured
         - name: "Why fib is behind"
           id: why-fib-is-behind
+        - name: "On another processor"
+          id: on-another-processor
         - name: "Run it yourself"
           id: run-it-yourself
         - name: "The programs"
