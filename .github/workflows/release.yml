@@ -39,7 +39,10 @@ on:
 jobs:
   tarball:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runs-on }}
+    # The runner for each host, by name. A map rather than `include` entries: an `include` that
+    # no longer matches a combination after `exclude` comes back as a job of its own, so `without`
+    # could not leave a host out (dispatch 52469830994 still queued darwin-arm64).
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","linux-arm64":"ubuntu-24.04-arm","darwin-arm64":"macos-15","darwin-x86_64":"macos-15-intel"}')[matrix.name] }}
     # A dead runner label queues forever rather than erroring, and `image`/`publish` are
     # `needs: tarball`, so one unschedulable host silently freezes the whole release — which is
     # exactly what a retired `macos-13` did here, four times, while looking like "still running".
@@ -57,21 +60,17 @@ jobs:
         name: [linux-x86_64, linux-arm64, darwin-arm64, darwin-x86_64]
         exclude:
           - name: ${{ inputs.without }}
-        include:
-          - name: linux-x86_64
+        # linux-x86_64 runs on ubuntu-24.04:
             # Pinned to match linux-arm64. `ubuntu-latest` became 26.04 in December 2026, which
             # would raise the published glibc floor (2.39, from 24.04) for every Linux user.
-            runs-on: ubuntu-24.04
           # arm64 Linux is FREE on public repositories (GA August 2025) and it is the architecture
           # the cloud argument actually rests on — Graviton, Ampere, Raspberry Pi.
-          - name: linux-arm64
-            runs-on: ubuntu-24.04-arm
-          - name: darwin-arm64
+        # linux-arm64 runs on ubuntu-24.04-arm:
+        # darwin-arm64 runs on macos-15:
             # `macos-15`, NOT `macos-14`. The 1.8.0 run's darwin-arm64 job was cancelled in the
             # same second it started, with zero steps and the annotation "The configuration
             # 'macos-14-arm64-us-default' is not supported": the image had been retired. Unlike
             # `macos-13` below it did not queue forever — it cancelled, which skips `publish`.
-            runs-on: macos-15
           # `macos-15-intel`, NOT `macos-13`. The Intel image was retired on 4 December 2025 and
           # the label now matches no runner at all — a job asking for it is queued forever rather
           # than failing. Across four dispatches this one sat with `runner_name: ""` and an empty
@@ -82,8 +81,7 @@ jobs:
           # Intel macOS has a deadline of its own: GitHub drops x86_64 macOS entirely once the
           # macOS 15 image retires in autumn 2027. When that lands this row goes away and the
           # Darwin story is arm64 only.
-          - name: darwin-x86_64
-            runs-on: macos-15-intel
+        # darwin-x86_64 runs on macos-15-intel:
     steps:
       - uses: actions/checkout@v4
 
@@ -280,7 +278,7 @@ jobs:
   unix-install:
     name: Install on ${{ matrix.name }}
     needs: tarball
-    runs-on: ${{ matrix.runs-on }}
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","darwin-arm64":"macos-15"}')[matrix.name] }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -288,9 +286,6 @@ jobs:
         name: [linux-x86_64, darwin-arm64]
         exclude:
           - name: ${{ inputs.without }}
-        include:
-          - { name: linux-x86_64, runs-on: ubuntu-24.04 }
-          - { name: darwin-arm64, runs-on: macos-15 }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
