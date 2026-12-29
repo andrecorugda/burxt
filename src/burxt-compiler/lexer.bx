@@ -58,6 +58,8 @@ function (mutable self: Unit) install_keywords() -> Int {
     // N12. `parallel f(shared..., items)`. 137: counted, as the note on 136 asks — 136 is the last
     // of the 130s in use and nothing reads 137 as a token.
     n = self.add_word("parallel", 137);
+    // A10. `export "c_name" function ...`. 138: counted — 137 is `parallel`, the last in use.
+    n = self.add_word("export", 138);
     n = self.add_word("external", 116);
     n = self.add_word("region", 117);
     n = self.add_word("print", 118);

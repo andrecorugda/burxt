@@ -1,0 +1,1 @@
+`export "burxt_last_error"`: names starting with `burxt` belong to the Burxt runtime (`burxt_last_error` is one), so a program cannot claim one. Prefix it with your library's own name instead.

@@ -1,0 +1,4 @@
+// A10: a C symbol is letters, digits and `_` — a name C cannot spell is a name C cannot call.
+export "bh-open" function bh_open(limit: Int) -> Int {
+    return limit;
+}

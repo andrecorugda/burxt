@@ -393,6 +393,11 @@
           "match": "\\bpublic\\b"
         },
         {
+          "comment": "`export \"c_name\" function` — callable from C under that plain name, with a runtime error returned to the caller instead of ending its program. A10.",
+          "name": "storage.modifier.export.burxt",
+          "match": "\\bexport\\b"
+        },
+        {
           "comment": "`requires` / `ensures` / `decreases` — contract clauses on a signature, checked at runtime and quoted back when they fail.",
           "name": "keyword.other.contract.burxt",
           "match": "\\b(requires|ensures|decreases)\\b"

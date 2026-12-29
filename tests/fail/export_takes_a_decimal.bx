@@ -1,0 +1,4 @@
+// A10: C has no decimal, and a double would lose digits; the scaled Int crosses exactly.
+export "lib_tax" function tax(amount: Decimal<2>) -> Int {
+    return 0;
+}

@@ -1,0 +1,1 @@
+exported function `name` returns String, which C cannot receive: an export takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). A String is a Burxt value with an owner. Take a CPointer to the caller's buffer, write the bytes with `c_bytes_to(p, bytes)` and return how many there are.

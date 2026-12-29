@@ -1,0 +1,5 @@
+// A10: C has no layout for a Burxt class.
+class Point { x: Int, y: Int }
+export "lib_norm" function norm(p: Point) -> Int {
+    return p.x + p.y;
+}

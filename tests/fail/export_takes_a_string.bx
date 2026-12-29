@@ -1,0 +1,4 @@
+// A10: a String is a Burxt value with an owner; C passes a pointer, which `c_string_at` copies.
+export "lib_greet" function greet(name: String) -> Int {
+    return len(name);
+}

@@ -1,0 +1,5 @@
+// A10: C has no way to pass a receiver.
+class Counter { n: Int }
+export "lib_bump" function (self: Counter) bump() -> Int {
+    return self.n + 1;
+}

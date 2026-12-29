@@ -523,13 +523,35 @@ function module_text(mutable unit: Unit) -> String {
 // Given a PATH: the program and everything it uses, in one buffer. The same design stage-0
 // uses, for the same reason — a Span stays a byte range, and only a renderer needs to know
 // which file an offset fell in. See spec/1.0/M6-MODULES.md §1.5.
+// A10. Whether the command line asked for `--library`, wherever it was written.
+function library_asked() -> Bool touches input {
+    let mutable a: Int = 2;
+    while a < argument_count() {
+        if argument(a) == "--library" {
+            return true;
+        }
+        a += 1;
+    }
+    return false;
+}
+
+// The source file a subcommand names: argument 2, unless that is `--library`, which may come first
+// (`burxt build --library x.bx -o x.o`, as the guide writes it).
+function source_argument() -> String touches input {
+    if argument(2) == "--library" && argument_count() > 3 {
+        return argument(3);
+    }
+    return argument(2);
+}
+
 function drive(path: String, out_ll: String, loud: Int) -> Int touches files, input {
-    return drive_for(path, out_ll, loud, true);
+    return drive_for(path, out_ll, loud, true, false, "");
 }
 
 // `threads` is false for a target without them (wasm32): a `parallel` there links the runtime whose
 // every answer is "one clone", so the program needs no thread library and no thread-local storage.
-function drive_for(path: String, out_ll: String, loud: Int, threads: Bool) -> Int touches files, input {
+function drive_for(path: String, out_ll: String, loud: Int, threads: Bool, library: Bool,
+        triple: String) -> Int touches files, input {
     // The same refusal stage-0 gives, word for word, naming the file. Without it the loader died
     // with the runtime's anonymous "cannot open file for reading", exit 70, and no file name: found
     // on Windows by running `burxt run hello.bx` before hello.bx existed. `access` asks only
@@ -538,7 +560,8 @@ function drive_for(path: String, out_ll: String, loud: Int, threads: Bool) -> In
         print_error("error: cannot read " + path + ": No such file or directory (os error 2)");
         return 1;
     }
-    return drive_reporting(load_program(path, std_roots()), path, out_ll, loud, 0, "", false, threads);
+    return drive_reporting(load_program(path, std_roots()), path, out_ll, loud, 0, "", false, threads,
+            library, triple);
 }
 
 // Given the loaded TEXT. `drive` above is the only caller with a path on disk.
@@ -557,7 +580,7 @@ function drive_for(path: String, out_ll: String, loud: Int, threads: Bool) -> In
 // directory, which `the_repository_root_holds_only_what_belongs_there` would have failed on the
 // first time anyone ran `check -` from the repository root.
 function drive_source(src: String, path: String, out_ll: String, loud: Int) -> Int touches files, input {
-    return drive_reporting(src, path, out_ll, loud, 0, "", false, true);
+    return drive_reporting(src, path, out_ll, loud, 0, "", false, true, false, "");
 }
 
 // The same pipeline, with a choice of how a problem is REPORTED.
@@ -574,7 +597,8 @@ function drive_source(src: String, path: String, out_ll: String, loud: Int) -> I
 // `root_text`/`root_given`: the root file's bytes when they are not on disk under `path` — only
 // `check -`. Every reload of the program (the package ranges, the source map) needs them too.
 function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
-        shape: Int, root_text: String, root_given: Bool, threads: Bool) -> Int touches files, input {
+        shape: Int, root_text: String, root_given: Bool, threads: Bool, library: Bool,
+        triple: String) -> Int touches files, input {
     let mutable unit: Unit = Unit { pending_public: 0, package_names: [], package_starts: [], package_ends: [], private_names: [], private_owners: [], tokens: [], keywords: [], nodes: [], children: [], nested_children: [], items: [], bindings: [], consts: [], functions: [], stack: [], methods: [], types: [], params_in_scope: [], generics: [], type_parameters: [], type_param_bounds: [], pending_bounds: [], current_generic: 0 - 1, current_method: 0 - 1, probing: 0, probe_changes: 0, grow_parameters: [], grow_self: [], relay_parameters: [], relay_self: [], relay_method_parameters: [], relay_aliases: [], relay_ceiling: 0, type_bindings: [], measure_clause: 0 - 1, measure_slot: 0, measure_parameters: 0 - 1, measure_owner: "", old_nodes: [], old_slots: [], ensures_start: 0, ensures_count: 0, ensures_owner: "", bracket_clauses: [], clause_subjects: [], it_token: 0 - 1, it_is_result: 0, used_it: 0, it_seen: 0, result_type_node: 0 - 1, result_slot: 0 - 1, returns_node: 0 - 1, walked_types: [], type_binding_floor: 0, binding_floor: 0, allowed_effects: 63, effects_owner: "", function_buckets: [], function_chain: [], instances: [], instance_arguments: [], impls: [], impl_traits: [], typed: [], copy_at: [], region_depth: 0, region_token: 0 - 1, in_caller_region: 0, in_pure: 0, loop_depth: 0, in_contract: 0, in_ensures: 0, current_function: -1, chunks: [], pending: "", globals: "", global_chunks: [], sret: "", sret_cells: 0, function_entry: "", body_chunks: [], body_pending: "", next_register: 0, next_slot: 0, next_label: 0, slots: [], strings: [], declared: [], loop_condition_labels: [], loop_end_labels: [], region_marks: [], loop_region_depths: [], block_release: [], placing: 0, rel_frames: [], rel_names: [], in_function: 0, depth: 0, param_depth: 0 - 1, problems: 0, diagnose: 0, problem_start: 0 - 1, problem_length: 0, problem_message: "", position: 0, token_end: 0, no_record_literal: 0, in_extern_signature: 0, range_bounds: 0, in_multiply: 0, print_to_stderr: 0, int_type_node: 0 - 1, errors: 0, type_of_calls: 0, find_binding_calls: 0, find_function_calls: 0, show_type_calls: 0, expr_allocates_calls: 0, type_at_calls: 0 };
     if shape > 0 {
         unit.diagnose = 1;
@@ -619,6 +643,23 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
         return unit.errors;
     }
+    // A10. A library is DECLARATIONS, for the reason a module is: there is no `main` for its
+    // statements to run in. Refused at the first statement, before the checker, as `main.rs` does.
+    if library {
+        let mutable s: Int = 0;
+        while s < len(unit.items) {
+            let stmt: Node = unit.nodes[unit.items[s]];
+            if (stmt.kind >= 60 && stmt.kind <= 72) || stmt.kind == 74 {
+                let complained: Int = unit.complain_at(src, stmt.token,
+                        "a library holds declarations, not statements: with `--library` there is no "
+                        + "`main` for this to run in. Move it into an exported function the C program "
+                        + "calls, or build without `--library` to make a program.");
+                let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
+                return 1;
+            }
+            s += 1;
+        }
+    }
 
     let problems: Int = unit.check(src);
     if loud == 1 {
@@ -637,11 +678,37 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         let told: Int = report_problem(unit, src, path, shape, root_text, root_given);
         return problems;
     }
+    if library && !unit.exports_any() {
+        print_error("error: `" + path + "` has no `export`, so a library built from it gives C nothing "
+                + "to call. Mark the functions C should reach: `export \"name\" function name(...) -> T "
+                + "\{ ... \}`.");
+        return 1;
+    }
     if len(out_ll) == 0 {
         return 0;
     }
+    // A10. Linux only, until another target is measured: `export_target_refusal` in `codegen.rs`.
+    if library || unit.exports_any() {
+        let mutable target: String = triple;
+        if len(target) == 0 {
+            target = "x86_64-unknown-linux-gnu";
+            if on_windows() {
+                target = "x86_64-w64-windows-gnu";
+            }
+        }
+        if !contains_text(target, "linux") {
+            print_error("error: `export` and `--library` are built for Linux only so far, and this is `"
+                    + target + "`. An exported call returns a runtime error to its C caller with "
+                    + "`_setjmp`/`_longjmp`, and finds the calling thread's stack with "
+                    + "`pthread_getattr_np`; neither has been measured on this target, and a library "
+                    + "whose panics kill its host is what `export` exists to prevent. Build the library "
+                    + "for a Linux target, or call the code as a Burxt program here. "
+                    + "spec/A10.0-C-EXPORT.md §7 says what lifts this.");
+            return 1;
+        }
+    }
 
-    let emitted: Int = unit.emit_module(src);
+    let emitted: Int = unit.emit_module(src, library);
     if unit.problems > 0 {
         if loud == 1 {
             print("  backend refusals: " + to_string(unit.problems));
@@ -651,7 +718,8 @@ function drive_reporting(src: String, path: String, out_ll: String, loud: Int,
         }
         return unit.problems;
     }
-    let text: String = unit.clone_runtime_applied(module_text(unit), threads);
+    let text: String = unit.export_runtime_applied(src,
+            unit.clone_runtime_applied(module_text(unit), threads), library);
     let wrote: Int = write_file(out_ll, text);
     if loud == 1 {
         print("wrote " + out_ll + ", " + to_string(len(text)) + " bytes of IR");
@@ -1634,7 +1702,7 @@ if command == "check" {
         // and a diagnostic that names the file differently in the two compilers is a diagnostic
         // a tool cannot rely on.
         let loaded: String = load_program_from("-", text, true, std_roots());
-        let piped: Int = drive_reporting(loaded, "-", "", 0, shape, text, true, true);
+        let piped: Int = drive_reporting(loaded, "-", "", 0, shape, text, true, true, false, "");
         if piped == 0 {
             if shape == 1 {
                 print_error("-: no errors");
@@ -1645,23 +1713,24 @@ if command == "check" {
     }
     // A missing file is refused before the loader sees it, in the shape asked for: stage-0's
     // message word for word, and a JSON line on stdout under `--json`.
-    if !manifest_readable(argument(2)) {
-        let missing: String = "cannot read " + argument(2) + ": No such file or directory (os error 2)";
+    let checked_path: String = source_argument();
+    if !manifest_readable(checked_path) {
+        let missing: String = "cannot read " + checked_path + ": No such file or directory (os error 2)";
         if shape == 2 {
-            print("\{\"file\":" + json_escape(argument(2)) + ",\"severity\":\"error\",\"message\":"
+            print("\{\"file\":" + json_escape(checked_path) + ",\"severity\":\"error\",\"message\":"
                     + json_escape(missing) + "\}");
         } else {
             print_error("error: " + missing);
         }
         exit(1);
     }
-    let problems: Int = drive_reporting(load_program(argument(2), std_roots()), argument(2), "", 0, shape,
-            "", false, true);
+    let problems: Int = drive_reporting(load_program(checked_path, std_roots()), checked_path, "", 0,
+            shape, "", false, true, library_asked(), "");
     if problems == 0 {
         // Silent under `--json`, as the Rust build is: a JSON reader is told "no problems" by
         // there being no lines, and a status line on the other stream is noise it has to ignore.
         if shape == 1 {
-            print_error(argument(2) + ": no errors");
+            print_error(checked_path + ": no errors");
         }
         exit(0);
     }
@@ -1750,7 +1819,7 @@ if command == "emit-ir" {
     // one string. An honest cost, and the reason it is acceptable: `build` needs the file on
     // disk anyway, so nothing is written that was not needed.
     let scratch: String = "/tmp/burxt-emit-ir.ll";
-    let problems: Int = drive(argument(2), scratch, 0);
+    let problems: Int = drive_for(source_argument(), scratch, 0, true, library_asked(), "");
     if problems > 0 {
         exit(1);
     }
@@ -1758,8 +1827,18 @@ if command == "emit-ir" {
     exit(0);
 }
 
+if is_subcommand(command) && library_asked() && command != "build" && command != "check"
+        && command != "emit-ir" {
+    let named: String = default_output_name(source_argument());
+    print_error("error: `" + command + " --library`: a library has no `main` to run. Build it with "
+            + "`burxt build --library " + source_argument() + " -o " + substring(named, 2, len(named) - 2)
+            + ".o` and link the object into a C program.");
+    exit(2);
+}
+
 if command == "build" || command == "run" {
-    let source: String = argument(2);
+    let source: String = source_argument();
+    let library: Bool = library_asked();
     // **`run`'s binary is an intermediate and goes where intermediates go.** The same reasoning
     // `emit-ir`'s scratch file and stage-0's `.o` already follow: `run` means "and then run it", so
     // the binary is a means rather than the product, and leaving one in the working directory is a
@@ -1781,9 +1860,26 @@ if command == "build" || command == "run" {
     } else if on_windows() {
         output = output + ".exe";
     }
-    if argument_count() > 4 {
-        if argument(3) == "-o" {
-            output = argument(4);
+    let mutable named_output: String = "";
+    let mutable o: Int = 3;
+    while o + 1 < argument_count() {
+        if argument(o) == "-o" {
+            named_output = argument(o + 1);
+        }
+        o += 1;
+    }
+    if len(named_output) > 0 {
+        output = named_output;
+    }
+    // A10. `--library` stops at the object, so the object is the output and is named `.o`.
+    if library {
+        if len(named_output) == 0 {
+            output = default_output_name(source) + ".o";
+        } else if !(len(named_output) > 2 && substring(named_output, len(named_output) - 2, 2) == ".o") {
+            print_error("error: `--library` writes an object file, and `" + named_output + "` does not "
+                    + "end in `.o`. Name it `.o`, then make what your toolchain wants from it: `ar rcs "
+                    + "libx.a x.o` for a static library, `cc -shared x.o -o libx.so` for a shared one.");
+            exit(2);
         }
     }
     let ll: String = output + ".ll";
@@ -1803,7 +1899,7 @@ if command == "build" || command == "run" {
     if len(wanted) > 0 {
         threads = !(contains_text(wanted, "wasm") || contains_text(wanted, "windows") || contains_text(wanted, "mingw"));
     }
-    let problems: Int = drive_for(source, ll, 0, threads);
+    let problems: Int = drive_for(source, ll, 0, threads, library, wanted);
     if problems > 0 {
         exit(1);
     }
@@ -1855,9 +1951,14 @@ if command == "build" || command == "run" {
         // The two `-x86-align-branch` options keep conditional jumps off 32-byte boundaries, which
         // Skylake's JCC erratum punishes: collatz 21% faster there, about 1.5% slower on a newer
         // Intel core, the same bytes on every machine. `codegen.rs` gives the measurement.
+        // A library's object IS the output; everything else goes through `<output>.o` to the linker.
+        let mutable written: String = object;
+        if library {
+            written = output;
+        }
         assembled = system(llc_command() + " -relocation-model=pic -filetype=obj"
                 + " -enable-ext-tsp-block-placement -x86-align-branch-boundary=32 -x86-align-branch=jcc"
-                + machine + " -o " + object + " " + assembling);
+                + machine + " -o " + written + " " + assembling);
         let cleared: Int = system("rm -f " + optimized);
     }
     if windows && assembled == 9009 {
@@ -1871,6 +1972,12 @@ if command == "build" || command == "run" {
     if assembled != 0 {
         print_error("burxt: llc could not assemble " + ll);
         exit(1);
+    }
+    if library {
+        // A10. A library stops at the object, for every target: linking it is the C program's job.
+        let dropped: Int = system("rm -f " + ll);
+        print_error("compiled " + source + " -> " + output + " (a library: link it into a C program)");
+        exit(0);
     }
     if len(triple) > 0 {
         // The `.ll` goes and the `.o` STAYS: the object is the product when cross-compiling, since

@@ -70,6 +70,12 @@ pub struct CodeGen<'ctx> {
     /// Whether any `parallel` was emitted, so the clone runtime is linked (N12 §6).
     uses_parallel: bool,
     clone_runtime_linked: std::cell::Cell<bool>,
+    /// A10. `burxt build --library`: no `main`, and nothing assumes the module is a whole program.
+    library: bool,
+    /// A10. The program's `export`s, copied out of the typed program so the target-dependent step
+    /// after `compile` (linking the export runtime) can see them.
+    exports: Vec<crate::typeck::TypedExport>,
+    export_runtime_linked: std::cell::Cell<bool>,
     /// The heads of the counted loops `gen_parallel` is inside, innermost last.
     loop_heads: Vec<inkwell::basic_block::BasicBlock<'ctx>>,
     /// lazily created overflow-checked arithmetic helpers, one per operator
@@ -245,6 +251,9 @@ impl<'ctx> CodeGen<'ctx> {
             parallel_serial: 0,
             uses_parallel: false,
             clone_runtime_linked: std::cell::Cell::new(false),
+            library: false,
+            exports: Vec::new(),
+            export_runtime_linked: std::cell::Cell::new(false),
             loop_heads: Vec::new(),
             checked_fns: HashMap::new(),
             user_fns: HashMap::new(),
@@ -455,6 +464,18 @@ impl<'ctx> CodeGen<'ctx> {
             self.gen_method(m)?;
         }
 
+        // A10. One C-ABI wrapper per `export`, after the bodies so each calls a function that exists.
+        self.exports = prog.exports.clone();
+        for e in &prog.exports {
+            self.gen_export_wrapper(e)?;
+        }
+        if self.library {
+            // No `main`: the program that links this object has its own. What `main` would have
+            // set up — the stack floor — every wrapper sets up for its thread on first entry.
+            self.finalize_debug_info();
+            return self.verify_module();
+        }
+
         // define: i32 @main(i32 %argc, ptr %argv)
         //
         // Taken even by programs that never look at them: a compiler needs to know
@@ -506,6 +527,12 @@ impl<'ctx> CodeGen<'ctx> {
         // holds one. Getting this order wrong fails loudly, which is the good case.
         self.finalize_debug_info();
 
+        self.verify_module()
+    }
+
+    /// The last step of `compile`, shared by a program and a library: report a libc conflict in
+    /// the program's own words, then let LLVM's verifier have the module.
+    fn verify_module(&mut self) -> Result<(), String> {
         // B50. Reported BEFORE the verifier, because the verifier is exactly what would report it
         // otherwise — in its own words, about a call the programmer did not write. A conflict here
         // is a fact about their `external function` declaration, and it should read like one.
@@ -530,6 +557,196 @@ impl<'ctx> CodeGen<'ctx> {
             .map_err(|e| format!("LLVM module verification failed:\n{}", e.to_string()))?;
 
         Ok(())
+    }
+
+    /// A10. `burxt build --library`: emit no `main`. Set before `compile`.
+    pub fn set_library(&mut self, library: bool) {
+        self.library = library;
+    }
+
+    /// A10. The C symbol for one `export`, wrapping `bx.<function>`:
+    ///
+    /// ```text
+    /// define i64 @c_name(i64 %a, i1 zeroext %b) {
+    ///   %frame = alloca [72 x i64]                 ; a jmp_buf, and the enclosing frame in slot 64
+    ///   %f = call i64 @burxt.lib.enter(ptr %frame, i64 <this thread's stack floor>)
+    ///   store i64 %f, ptr @burxt.stack_floor        ; set on this thread's first call, kept after
+    ///   %j = call i32 @_setjmp(ptr %frame)
+    ///   br (%j == 0), %run, %failed
+    /// run:    %v = call i64 @bx.name(i64 %a, i64 zext %b); call @burxt.lib.leave(%frame); ret %v
+    /// failed: call @burxt.lib.fail(%frame); ret 0  ; a runtime error longjmp'd here
+    /// ```
+    ///
+    /// Stage-1 writes the same lines as text (`emit_export_wrapper` in `emit.bx`).
+    fn gen_export_wrapper(&mut self, e: &crate::typeck::TypedExport) -> Result<(), String> {
+        use inkwell::attributes::{Attribute, AttributeLoc};
+        let err = |e: inkwell::builder::BuilderError| e.to_string();
+        let i64t = self.ctx.i64_type();
+        let i32t = self.ctx.i32_type();
+        let i1t = self.ctx.bool_type();
+        let ptr = self.ctx.ptr_type(AddressSpace::default());
+        let void = self.ctx.void_type();
+        let c_type = |t: &Type| -> BasicTypeEnum<'ctx> {
+            match t {
+                Type::Bool => i1t.into(),
+                Type::CPointer => ptr.into(),
+                _ => i64t.into(),
+            }
+        };
+        let params: Vec<BasicMetadataTypeEnum> = e.parameters.iter().map(|t| c_type(t).into()).collect();
+        let fn_ty = c_type(&e.ret).fn_type(&params, false);
+        if self.module.get_function(&e.c_name).is_some() {
+            return Err(format!("codegen bug: the C symbol `{}` is defined twice", e.c_name));
+        }
+        let wrapper = self.module.add_function(&e.c_name, fn_ty, None);
+        // C's `bool` arrives as a byte the caller zero-extended, and leaves the same way.
+        let zeroext = self.ctx.create_enum_attribute(Attribute::get_named_enum_kind_id("zeroext"), 0);
+        for (i, t) in e.parameters.iter().enumerate() {
+            if *t == Type::Bool {
+                wrapper.add_attribute(AttributeLoc::Param(i as u32), zeroext);
+            }
+        }
+        if e.ret == Type::Bool {
+            wrapper.add_attribute(AttributeLoc::Return, zeroext);
+        }
+        let enter = match self.module.get_function("burxt.lib.enter") {
+            Some(f) => f,
+            None => self.module.add_function("burxt.lib.enter", i64t.fn_type(&[ptr.into(), i64t.into()], false), None),
+        };
+        let leave = match self.module.get_function("burxt.lib.leave") {
+            Some(f) => f,
+            None => self.module.add_function("burxt.lib.leave", void.fn_type(&[ptr.into()], false), None),
+        };
+        let fail = match self.module.get_function("burxt.lib.fail") {
+            Some(f) => f,
+            None => self.module.add_function("burxt.lib.fail", void.fn_type(&[ptr.into()], false), None),
+        };
+        let setjmp = match self.module.get_function("_setjmp") {
+            Some(f) => f,
+            None => {
+                let f = self.module.add_function("_setjmp", i32t.fn_type(&[ptr.into()], false), None);
+                // Without it LLVM may keep a value in a register across the second return.
+                let twice = self.ctx.create_enum_attribute(Attribute::get_named_enum_kind_id("returns_twice"), 0);
+                f.add_attribute(AttributeLoc::Function, twice);
+                f
+            }
+        };
+        let target = self.user_fns[&e.function];
+
+        // A wrapper has no source line of its own; a location left over from the last body would
+        // attach it to somebody else's statement.
+        self.builder.unset_current_debug_location();
+        let entry = self.ctx.append_basic_block(wrapper, "entry");
+        let run = self.ctx.append_basic_block(wrapper, "run");
+        let failed = self.ctx.append_basic_block(wrapper, "failed");
+        self.builder.position_at_end(entry);
+        let frame_ty = i64t.array_type(72);
+        let frame = self.builder.build_alloca(frame_ty, "frame").map_err(err)?;
+        frame
+            .as_instruction()
+            .ok_or("codegen bug: the frame is not an instruction")?
+            .set_alignment(16)
+            .map_err(|e| e.to_string())?;
+        let floor_g = self.stack_floor_global();
+        let floor = self.builder.build_load(i64t, floor_g.as_pointer_value(), "floor").map_err(err)?;
+        let entered = self
+            .builder
+            .build_call(enter, &[frame.into(), floor.into()], "entered")
+            .map_err(err)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("codegen bug: burxt.lib.enter returned nothing")?;
+        self.builder.build_store(floor_g.as_pointer_value(), entered).map_err(err)?;
+        let jumped = self
+            .builder
+            .build_call(setjmp, &[frame.into()], "jumped")
+            .map_err(err)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("codegen bug: _setjmp returned nothing")?
+            .into_int_value();
+        let first = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::EQ, jumped, i32t.const_zero(), "first")
+            .map_err(err)?;
+        self.builder.build_conditional_branch(first, run, failed).map_err(err)?;
+
+        self.builder.position_at_end(run);
+        let mut arguments: Vec<BasicMetadataValueEnum> = Vec::new();
+        for (i, t) in e.parameters.iter().enumerate() {
+            let p = wrapper.get_nth_param(i as u32).unwrap();
+            if *t == Type::Bool {
+                let wide = self.builder.build_int_z_extend(p.into_int_value(), i64t, "wide").map_err(err)?;
+                arguments.push(wide.into());
+            } else {
+                arguments.push(p.into());
+            }
+        }
+        let value = self
+            .builder
+            .build_call(target, &arguments, "value")
+            .map_err(err)?
+            .try_as_basic_value()
+            .basic()
+            .ok_or("codegen bug: an exported function returned nothing")?;
+        self.builder.build_call(leave, &[frame.into()], "").map_err(err)?;
+        let returned: BasicValueEnum = if e.ret == Type::Bool {
+            self.builder
+                .build_int_compare(inkwell::IntPredicate::NE, value.into_int_value(), i64t.const_zero(), "truth")
+                .map_err(err)?
+                .into()
+        } else {
+            value
+        };
+        self.builder.build_return(Some(&returned)).map_err(err)?;
+
+        self.builder.position_at_end(failed);
+        self.builder.build_call(fail, &[frame.into()], "").map_err(err)?;
+        let zero: BasicValueEnum = match c_type(&e.ret) {
+            BasicTypeEnum::PointerType(p) => p.const_null().into(),
+            BasicTypeEnum::IntType(i) => i.const_zero().into(),
+            _ => return Err("codegen bug: an export returns a type C cannot hold".to_string()),
+        };
+        self.builder.build_return(Some(&zero)).map_err(err)?;
+        Ok(())
+    }
+
+    /// A10, once the target is known: give a module with any `export` its per-thread runtime state,
+    /// route every runtime error through `burxt.lib.exit` (which returns to the C caller instead of
+    /// ending its process) and every write to standard error through the wrappers that hold it as
+    /// the call's message, then link the runtime. A module without exports is untouched.
+    pub fn link_export_runtime(&self, triple: &str) -> Result<(), String> {
+        if (self.exports.is_empty() && !self.library) || self.export_runtime_linked.get() {
+            return Ok(());
+        }
+        if let Some(refusal) = export_target_refusal(triple) {
+            return Err(refusal);
+        }
+        self.export_runtime_linked.set(true);
+        for g in EXPORT_THREAD_STATE {
+            if let Some(global) = self.module.get_global(g) {
+                global.set_thread_local(true);
+            }
+        }
+        for (old, new) in [("exit", "burxt.lib.exit"), ("fputs", "burxt.lib.fputs"),
+            ("fprintf", "burxt.lib.fprintf"), ("dprintf", "burxt.lib.dprintf")] {
+            if let Some(f) = self.module.get_function(old) {
+                let wrapper = match self.module.get_function(new) {
+                    Some(w) => w,
+                    None => self.module.add_function(new, f.get_type(), None),
+                };
+                f.replace_all_uses_with(wrapper);
+            }
+        }
+        let terminated = format!("{}\0", EXPORT_RUNTIME);
+        let buffer = inkwell::memory_buffer::MemoryBuffer::create_from_memory_range_copy(terminated.as_bytes(), "export");
+        let runtime = self
+            .ctx
+            .create_module_from_ir(buffer)
+            .map_err(|e| format!("codegen bug: the export runtime does not parse: {}", e))?;
+        self.module
+            .link_in_module(runtime)
+            .map_err(|e| format!("codegen bug: the export runtime does not link: {}", e))
     }
 
     fn gen_fn(&mut self, f: &TypedFn) -> Result<(), String> {
@@ -9129,6 +9346,7 @@ impl<'ctx> CodeGen<'ctx> {
             .ok_or("failed to create target machine")?;
         self.stamp_target(&triple, &tm);
         self.link_clone_runtime(target_has_clone_threads(&triple.as_str().to_string_lossy()))?;
+        self.link_export_runtime(&triple.as_str().to_string_lossy())?;
         Ok(())
     }
 
@@ -9161,7 +9379,8 @@ impl<'ctx> CodeGen<'ctx> {
         use inkwell::OptimizationLevel;
         // Only `burxt build` for this machine links the object into an executable itself; a cross
         // object is linked by someone else's toolchain, possibly into a host that calls in.
-        let whole_program = triple.is_none();
+        // A library is never a whole program: the C that links it is the rest.
+        let whole_program = triple.is_none() && !self.library;
 
         // **Ext-TSP block placement**, LLVM's profile-free layout that minimises taken jumps. It is
         // a process-wide LLVM option, so it is set once; giving it twice is an error. Measured
@@ -9234,6 +9453,7 @@ impl<'ctx> CodeGen<'ctx> {
 
         self.stamp_target(&triple, &tm);
         self.link_clone_runtime(target_has_clone_threads(&triple.as_str().to_string_lossy()))?;
+        self.link_export_runtime(&triple.as_str().to_string_lossy())?;
 
         // The optimisation level on a TargetMachine governs instruction selection and
         // scheduling — it does NOT run the mid-level IR pipeline, and `write_to_file`
@@ -9262,10 +9482,15 @@ impl<'ctx> CodeGen<'ctx> {
         // (measured 2026-12-28: binaries 3.5x smaller). NOT for wasm, where the page calls
         // exports such as `bx.bh_open`, and not for `emit-ir`, whose output a C host links and
         // calls into (`bx.issue`); nor for a cross build, linked by another toolchain.
-        if whole_program {
+        // A10: a library too. Its object defines exactly its exports and `burxt_last_error`, so a C
+        // program that links it may use any other name, and LLVM may inline across the rest.
+        if whole_program || self.library {
             let mut f = self.module.get_first_function();
             while let Some(func) = f {
-                if func.get_name().to_bytes() != b"main" && func.count_basic_blocks() > 0 {
+                // An export is called by name from outside, which is its whole point (A10).
+                let name = func.get_name().to_string_lossy();
+                let exported = name == "burxt_last_error" || self.exports.iter().any(|e| e.c_name == name);
+                if name != "main" && !exported && func.count_basic_blocks() > 0 {
                     func.set_linkage(inkwell::module::Linkage::Internal);
                 }
                 f = func.get_next_function();
@@ -9700,6 +9925,296 @@ entry:
   unreachable
 }
 "#;
+
+/// A10: the C export runtime, linked into a module with any `export` (spec/A10.0-C-EXPORT.md §5).
+/// The same text is `export_runtime_text` in `src/burxt-compiler/emit.bx`; a test holds the two equal.
+///
+/// **A panic returns to the C caller through `_setjmp`/`_longjmp`.** Every runtime error in both
+/// compilers already ends in one call to `exit(70)`, so that one call is the whole hook:
+/// `burxt.lib.exit` jumps back to the innermost exported call on this thread when there is one, and
+/// is `exit` when there is not. The message is what the failing call wrote to standard error, which
+/// the `burxt.lib.fputs`/`fprintf`/`dprintf` wrappers held instead of writing.
+pub const EXPORT_RUNTIME: &str = r#"; ---- A10 C export runtime (shared by both compilers) ----
+@burxt.lib.frame = thread_local global ptr null
+@burxt.lib.used = thread_local global i64 0
+@burxt.lib.status = thread_local global i32 0
+@burxt.lib.failed = thread_local global i1 false
+@burxt.lib.text = thread_local global [4096 x i8] zeroinitializer
+@burxt.lib.error = thread_local global [4096 x i8] zeroinitializer
+@burxt.lib.exit_msg = private unnamed_addr constant [117 x i8] c"burxt: the call ended with exit(%d), and a library cannot end the program that called it, so the call failed instead\00"
+@stderr = external global ptr
+
+declare i32 @_setjmp(ptr) returns_twice
+declare void @_longjmp(ptr, i32) noreturn
+declare void @exit(i32) noreturn
+declare i64 @write(i32, ptr, i64)
+declare i64 @strlen(ptr)
+declare i32 @fputs(ptr, ptr)
+declare i32 @snprintf(ptr, i64, ptr, ...)
+declare i32 @vsnprintf(ptr, i64, ptr, ptr)
+declare i32 @vfprintf(ptr, ptr, ptr)
+declare i32 @vdprintf(i32, ptr, ptr)
+declare i64 @pthread_self()
+declare i32 @pthread_getattr_np(i64, ptr)
+declare i32 @pthread_attr_getstack(ptr, ptr, ptr)
+declare i32 @pthread_attr_destroy(ptr)
+declare void @llvm.va_start(ptr)
+declare void @llvm.va_end(ptr)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
+
+; Every exported call starts here: remember the enclosing call's frame (a C callback can call back
+; in), hand anything the enclosing call wrote to standard error on to it, and on this thread's first
+; call find where its stack ends. The answer is the stack floor every Burxt function checks.
+define i64 @burxt.lib.enter(ptr %frame, i64 %floor) {
+entry:
+  %attr = alloca [16 x i64], align 16
+  %low = alloca ptr
+  %size = alloca i64
+  %here = alloca i8
+  %prev = load ptr, ptr @burxt.lib.frame
+  %slot = getelementptr i64, ptr %frame, i64 64
+  store ptr %prev, ptr %slot
+  call void @burxt.lib.flush()
+  store ptr %frame, ptr @burxt.lib.frame
+  store i1 false, ptr @burxt.lib.failed
+  %set = icmp ne i64 %floor, 0
+  br i1 %set, label %keep, label %measure
+keep:
+  ret i64 %floor
+measure:
+  %self = call i64 @pthread_self()
+  %got = call i32 @pthread_getattr_np(i64 %self, ptr %attr)
+  %refused = icmp ne i32 %got, 0
+  br i1 %refused, label %guess, label %read
+read:
+  %asked = call i32 @pthread_attr_getstack(ptr %attr, ptr %low, ptr %size)
+  %freed = call i32 @pthread_attr_destroy(ptr %attr)
+  %unknown = icmp ne i32 %asked, 0
+  br i1 %unknown, label %guess, label %bounds
+bounds:
+  %bottom = load ptr, ptr %low
+  %base = ptrtoint ptr %bottom to i64
+  %bytes = load i64, ptr %size
+  %quarter = udiv i64 %bytes, 4
+  %small = icmp ult i64 %quarter, 131072
+  %margin = select i1 %small, i64 %quarter, i64 131072
+  %measured = add i64 %base, %margin
+  ret i64 %measured
+guess:
+  %sp = ptrtoint ptr %here to i64
+  %guessed = sub i64 %sp, 458752
+  ret i64 %guessed
+}
+
+; A call that returned: what it wrote to standard error goes there now, and no error stands.
+define void @burxt.lib.leave(ptr %frame) {
+entry:
+  call void @burxt.lib.flush()
+  %slot = getelementptr i64, ptr %frame, i64 64
+  %prev = load ptr, ptr %slot
+  store ptr %prev, ptr @burxt.lib.frame
+  store i1 false, ptr @burxt.lib.failed
+  ret void
+}
+
+; A call that failed: what it wrote to standard error, less one final newline, is the message
+; `burxt_last_error` answers. A call that asked to end the process and said nothing gets a sentence.
+define void @burxt.lib.fail(ptr %frame) {
+entry:
+  %slot = getelementptr i64, ptr %frame, i64 64
+  %prev = load ptr, ptr %slot
+  store ptr %prev, ptr @burxt.lib.frame
+  store i1 true, ptr @burxt.lib.failed
+  %n = load i64, ptr @burxt.lib.used
+  store i64 0, ptr @burxt.lib.used
+  %said = icmp ugt i64 %n, 0
+  br i1 %said, label %copy, label %status
+copy:
+  %lastat = sub i64 %n, 1
+  %lastp = getelementptr i8, ptr @burxt.lib.text, i64 %lastat
+  %last = load i8, ptr %lastp
+  %newline = icmp eq i8 %last, 10
+  %m = select i1 %newline, i64 %lastat, i64 %n
+  call void @llvm.memcpy.p0.p0.i64(ptr @burxt.lib.error, ptr @burxt.lib.text, i64 %m, i1 false)
+  %end = getelementptr i8, ptr @burxt.lib.error, i64 %m
+  store i8 0, ptr %end
+  ret void
+status:
+  %code = load i32, ptr @burxt.lib.status
+  %w = call i32 (ptr, i64, ptr, ...) @snprintf(ptr @burxt.lib.error, i64 4096, ptr @burxt.lib.exit_msg, i32 %code)
+  ret void
+}
+
+; Every runtime error, and every `exit`, ends here. Outside an exported call it is `exit`; inside one
+; it returns to that call's wrapper, which returns to the C caller.
+define void @burxt.lib.exit(i32 %code) noreturn {
+entry:
+  %frame = load ptr, ptr @burxt.lib.frame
+  %outside = icmp eq ptr %frame, null
+  br i1 %outside, label %really, label %unwind
+really:
+  call void @exit(i32 %code)
+  unreachable
+unwind:
+  store i32 %code, ptr @burxt.lib.status
+  call void @_longjmp(ptr %frame, i32 1)
+  unreachable
+}
+
+; The message of the most recent exported call on this thread, or null when it returned.
+define ptr @burxt_last_error() {
+entry:
+  %failed = load i1, ptr @burxt.lib.failed
+  %message = select i1 %failed, ptr @burxt.lib.error, ptr null
+  ret ptr %message
+}
+
+define void @burxt.lib.flush() {
+entry:
+  %n = load i64, ptr @burxt.lib.used
+  %none = icmp eq i64 %n, 0
+  br i1 %none, label %done, label %out
+out:
+  %w = call i64 @write(i32 2, ptr @burxt.lib.text, i64 %n)
+  store i64 0, ptr @burxt.lib.used
+  br label %done
+done:
+  ret void
+}
+
+define void @burxt.lib.keep(ptr %bytes, i64 %n) {
+entry:
+  %used = load i64, ptr @burxt.lib.used
+  %total = add i64 %used, %n
+  %over = icmp ugt i64 %total, 4095
+  br i1 %over, label %room, label %copy
+room:
+  call void @burxt.lib.flush()
+  br label %copy
+copy:
+  %at = load i64, ptr @burxt.lib.used
+  %space = sub i64 4095, %at
+  %fits = icmp ult i64 %n, %space
+  %m = select i1 %fits, i64 %n, i64 %space
+  %to = getelementptr i8, ptr @burxt.lib.text, i64 %at
+  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %bytes, i64 %m, i1 false)
+  %after = add i64 %at, %m
+  store i64 %after, ptr @burxt.lib.used
+  ret void
+}
+
+define i32 @burxt.lib.format(ptr %format, ptr %ap) {
+entry:
+  %used = load i64, ptr @burxt.lib.used
+  %crowded = icmp ugt i64 %used, 2047
+  br i1 %crowded, label %room, label %put
+room:
+  call void @burxt.lib.flush()
+  br label %put
+put:
+  %at = load i64, ptr @burxt.lib.used
+  %space = sub i64 4096, %at
+  %to = getelementptr i8, ptr @burxt.lib.text, i64 %at
+  %n = call i32 @vsnprintf(ptr %to, i64 %space, ptr %format, ptr %ap)
+  %wide = sext i32 %n to i64
+  %negative = icmp slt i64 %wide, 0
+  %n1 = select i1 %negative, i64 0, i64 %wide
+  %most = sub i64 %space, 1
+  %cut = icmp ugt i64 %n1, %most
+  %n2 = select i1 %cut, i64 %most, i64 %n1
+  %after = add i64 %at, %n2
+  store i64 %after, ptr @burxt.lib.used
+  ret i32 %n
+}
+
+; Writes to standard error during an exported call are held, not written: they are the message if
+; the call fails, and are written when it returns. Every other stream, and every write outside a
+; call, goes straight through.
+define i32 @burxt.lib.fputs(ptr %text, ptr %stream) {
+entry:
+  %frame = load ptr, ptr @burxt.lib.frame
+  %outside = icmp eq ptr %frame, null
+  br i1 %outside, label %pass, label %which
+which:
+  %err = load ptr, ptr @stderr
+  %other = icmp ne ptr %stream, %err
+  br i1 %other, label %pass, label %hold
+pass:
+  %r = call i32 @fputs(ptr %text, ptr %stream)
+  ret i32 %r
+hold:
+  %n = call i64 @strlen(ptr %text)
+  call void @burxt.lib.keep(ptr %text, i64 %n)
+  ret i32 1
+}
+
+define i32 @burxt.lib.fprintf(ptr %stream, ptr %format, ...) {
+entry:
+  %ap = alloca [4 x i64], align 16
+  call void @llvm.va_start(ptr %ap)
+  %frame = load ptr, ptr @burxt.lib.frame
+  %outside = icmp eq ptr %frame, null
+  br i1 %outside, label %pass, label %which
+which:
+  %err = load ptr, ptr @stderr
+  %other = icmp ne ptr %stream, %err
+  br i1 %other, label %pass, label %hold
+pass:
+  %r = call i32 @vfprintf(ptr %stream, ptr %format, ptr %ap)
+  call void @llvm.va_end(ptr %ap)
+  ret i32 %r
+hold:
+  %n = call i32 @burxt.lib.format(ptr %format, ptr %ap)
+  call void @llvm.va_end(ptr %ap)
+  ret i32 %n
+}
+
+define i32 @burxt.lib.dprintf(i32 %fd, ptr %format, ...) {
+entry:
+  %ap = alloca [4 x i64], align 16
+  call void @llvm.va_start(ptr %ap)
+  %frame = load ptr, ptr @burxt.lib.frame
+  %outside = icmp eq ptr %frame, null
+  %other = icmp ne i32 %fd, 2
+  %straight = or i1 %outside, %other
+  br i1 %straight, label %pass, label %hold
+pass:
+  %r = call i32 @vdprintf(i32 %fd, ptr %format, ptr %ap)
+  call void @llvm.va_end(ptr %ap)
+  ret i32 %r
+hold:
+  %n = call i32 @burxt.lib.format(ptr %format, ptr %ap)
+  call void @llvm.va_end(ptr %ap)
+  ret i32 %n
+}
+"#;
+
+/// A10: the runtime state that must be per thread once C can call in from any thread. The stack
+/// floor because every thread's stack is somewhere else; the heap and the handle table because two
+/// threads bumping one cursor would hand out the same bytes. The list `link_clone_runtime` makes
+/// thread-local for `parallel`, for the same two reasons.
+pub const EXPORT_THREAD_STATE: [&str; 8] = ["burxt.heap.next", "burxt.heap.table", "burxt.heap.shift",
+    "burxt.stack_floor", "burxt.handle.where", "burxt.handle.generation", "burxt.handle.tag",
+    "burxt.handle.next"];
+
+/// A10 §7: why `export` cannot be built for `triple` yet, or None when it can. Linux only, because
+/// the two mechanisms the runtime rests on are measured there and nowhere else: `_setjmp`/`_longjmp`
+/// (wasm has no way to unwind its own stack without the exception-handling proposal) and
+/// `pthread_getattr_np` (glibc and musl; macOS spells it differently, Windows has neither).
+pub fn export_target_refusal(triple: &str) -> Option<String> {
+    if triple.contains("linux") {
+        return None;
+    }
+    Some(format!(
+        "`export` and `--library` are built for Linux only so far, and this is `{}`. An exported \
+         call returns a runtime error to its C caller with `_setjmp`/`_longjmp`, and finds the \
+         calling thread's stack with `pthread_getattr_np`; neither has been measured on this \
+         target, and a library whose panics kill its host is what `export` exists to prevent. \
+         Build the library for a Linux target, or call the code as a Burxt program here. \
+         spec/A10.0-C-EXPORT.md §7 says what lifts this.",
+        triple
+    ))
+}
 
 /// N12 §6: the targets whose `parallel` runs on threads. wasm32 has none; Windows is not yet measured
 /// (llvm-mingw links winpthreads, but `sysconf` and the link line are unverified), so it gets the

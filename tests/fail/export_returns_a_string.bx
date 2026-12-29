@@ -1,0 +1,4 @@
+// A10: a String cannot be handed to C; write the bytes into the caller's buffer with `c_bytes_to`.
+export "lib_name" function name(n: Int) -> String {
+    return "burxt";
+}

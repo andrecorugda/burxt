@@ -44,6 +44,10 @@ pub struct Parser {
     /// return tuples, so a parameter would be four edits and a fifth item kind added later would
     /// silently default to private. Set once at the one place items are dispatched.
     pending_public: bool,
+    /// A10. The `export "c_name"` written before the item now being parsed, if any. Set at the one
+    /// place items are dispatched, for the reason `pending_public` gives, and TAKEN by `parse_fn`,
+    /// the only item that may carry it.
+    pending_export: Option<(String, Span)>,
     /// The whole source, for quoting contract clauses back verbatim.
     src: String,
     /// Struct literals are not allowed directly in an if/while condition —
@@ -89,6 +93,7 @@ impl Parser {
         let (tokens, spans) = tokens.into_iter().unzip();
         Parser {
             pending_public: false,
+            pending_export: None,
             tokens,
             spans,
             pos: 0,
@@ -179,7 +184,8 @@ impl Parser {
                     || self.at(&Token::Enum)
                     || self.at(&Token::Interface)
                     || self.at(&Token::Fn)
-                    || self.at(&Token::Pure))
+                    || self.at(&Token::Pure)
+                    || self.at(&Token::Export))
             {
                 return Err(format!(
                     "`public` describes a declaration a dependent package may reach — a                      `function`, `class`, `enum` or `interface`. It cannot go before {}.",
@@ -187,6 +193,45 @@ impl Parser {
                 ));
             }
             self.pending_public = public;
+            // A10. `export "c_name"` before a free function. Read here, beside `public`, so there is
+            // one place the prefix is recognised; everything about the NAME (is it a C identifier,
+            // is it taken) and the SIGNATURE (can its types cross) is the checker's, because those
+            // are judgements and this is grammar.
+            self.pending_export = None;
+            if self.at(&Token::Export) {
+                self.bump();
+                let at = self.span();
+                let c_name = match self.peek().clone() {
+                    Token::Str(s) => s,
+                    other => {
+                        return Err(format!(
+                            "`export` is followed by the C name in quotes, then the function: \
+                             `export \"name\" function name(...) -> T {{ ... }}` — found {}",
+                            other.describe()
+                        ))
+                    }
+                };
+                self.bump();
+                let pure_first = self.at(&Token::Pure);
+                let function_at = if pure_first { 1 } else { 0 };
+                if self.peek_at(function_at) != &Token::Fn {
+                    return Err(format!(
+                        "`export \"{}\"` goes before a `function` — only a function can be called \
+                         from C — but found {}",
+                        c_name,
+                        self.peek_at(function_at).describe()
+                    ));
+                }
+                if self.peek_at(function_at + 1) == &Token::LParen {
+                    return Err(format!(
+                        "`export \"{}\"` goes on a free function, not a method: C has no way to pass \
+                         a receiver. Export a free function that takes what the method needs and \
+                         calls it",
+                        c_name
+                    ));
+                }
+                self.pending_export = Some((c_name, at));
+            }
             if self.at(&Token::Const) {
                 consts.push(self.parse_const()?);
             } else if self.at(&Token::Class) {
@@ -926,7 +971,8 @@ impl Parser {
         let body = self.parse_block()?;
         // The parameters are only in scope for this signature and body.
         self.type_parameters.clear();
-        Ok(FnDef { public: self.pending_public, name, type_parameters, parameters, ret, allocates, allocates_nothing, touches, is_pure, requires, ensures, decreases, body, span: Span { start, end: self.prev_end().max(start + 1) } })
+        let export = self.pending_export.take();
+        Ok(FnDef { public: self.pending_public, name, type_parameters, parameters, ret, allocates, allocates_nothing, touches, is_pure, requires, ensures, decreases, body, span: Span { start, end: self.prev_end().max(start + 1) }, export })
     }
 
     /// `fn (self: Type) name(parameters) -> ret { body }`, or `fn (mut self: ...)`

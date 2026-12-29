@@ -361,6 +361,16 @@ pub struct TypedExtern {
     pub ret: Type,
 }
 
+/// A10. A function that is also a C symbol: `export "c_name" function name(...)`. Every type in
+/// it is one the checker allowed across (`export_crossing`), so codegen only maps them.
+#[derive(Debug, Clone)]
+pub struct TypedExport {
+    pub c_name: String,
+    pub function: String,
+    pub parameters: Vec<Type>,
+    pub ret: Type,
+}
+
 /// A struct, ready for codegen: field types in declaration order.
 #[derive(Debug, Clone)]
 pub struct TypedStruct {
@@ -399,6 +409,8 @@ pub struct TypedProgram {
     /// Carried from here because the checker is what validated them, and an impl is a copy.
     pub interface_slots: HashMap<String, Vec<(Vec<Type>, Type)>>,
     pub stmts: Vec<TypedStmt>,
+    /// A10. The functions a C caller can reach by a plain name, in declaration order.
+    pub exports: Vec<TypedExport>,
 }
 
 pub struct TypeChecker {
@@ -729,6 +741,8 @@ pub struct TypeChecker {
     /// A probe abandoned Pass 1, so `alloc_fns` is empty for reasons that have nothing to do
     /// with what allocates. Every rule that consults the inference must stand down.
     probe_truncated: bool,
+    /// A10. Every `export` accepted so far in this pass, so a second use of one C name is refused.
+    exports: Vec<TypedExport>,
     /// Who is being probed: `(receiver, name)`, receiver empty for a free function.
     probe_owner: RefCell<(String, String)>,
     /// What the probe found. `RefCell` because `has_region` is a query — it answers a
@@ -876,6 +890,107 @@ enum RelaySource {
 /// - **`exit`** — the runtime calls libc's `exit` to end a program on a failed contract or a bounds
 ///   violation. A program that shadowed it would change what a panic does.
 /// - **`result`** — reserved for `ensures` clauses, where it names the value being returned.
+/// A10. The C functions the Burxt runtime itself calls, which an `export` therefore must not
+/// define: a program exporting `malloc` would replace it for everything in the process, the runtime
+/// included. `the_runtime_calls_no_c_function_an_export_may_define` holds this list against the
+/// `declare` lines both compilers actually emit, so it cannot fall behind silently.
+/// The same list is `export_reserved_names` in `src/burxt-compiler/check.bx`.
+pub const EXPORT_RESERVED: [&str; 41] = [
+    "main", "malloc", "free", "exit", "printf", "fprintf", "dprintf", "fputs", "snprintf",
+    "vsnprintf", "vfprintf", "vdprintf", "fopen", "fclose", "fread", "fwrite", "fseek", "ftell",
+    "getenv", "getrlimit", "strcmp", "strlen", "strtol", "sysconf", "write", "memcpy", "memmove",
+    "memset", "_setjmp", "_longjmp", "pthread_create", "pthread_join", "pthread_exit",
+    "pthread_self", "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize",
+    "pthread_attr_getstack", "pthread_getattr_np", "stderr", "abort",
+];
+
+/// A10. What is wrong with `c_name` as the name of an exported C symbol, or None when it is usable.
+fn export_name_problem(c_name: &str) -> Option<String> {
+    let bytes = c_name.as_bytes();
+    let identifier = !bytes.is_empty()
+        && !bytes[0].is_ascii_digit()
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if !identifier {
+        let mut suggestion: String = c_name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect();
+        if suggestion.is_empty() || suggestion.as_bytes()[0].is_ascii_digit() {
+            suggestion = format!("f_{}", suggestion);
+        }
+        return Some(format!(
+            "`export \"{}\"` is not a name C can call: a C symbol is ASCII letters, digits and `_`, \
+             and does not start with a digit. Write it the way a C header would, e.g. \
+             `export \"{}\"`.",
+            c_name, suggestion
+        ));
+    }
+    if c_name == "main" {
+        return Some(
+            "`export \"main\"` would define `main`, where a C program starts — and a library must \
+             leave that to the program that links it. Choose another name."
+                .to_string(),
+        );
+    }
+    if c_name.starts_with("burxt") {
+        return Some(format!(
+            "`export \"{}\"`: names starting with `burxt` belong to the Burxt runtime \
+             (`burxt_last_error` is one), so a program cannot claim one. Prefix it with your \
+             library's own name instead.",
+            c_name
+        ));
+    }
+    if c_name.starts_with("__") || (bytes[0] == b'_' && bytes.len() > 1 && bytes[1].is_ascii_uppercase()) {
+        return Some(format!(
+            "`export \"{}\"`: C reserves names that start with `__`, or with `_` and a capital \
+             letter, for its own implementation. Drop the leading underscore.",
+            c_name
+        ));
+    }
+    if EXPORT_RESERVED.contains(&c_name) {
+        return Some(format!(
+            "`export \"{}\"` would define `{}`, a C function the Burxt runtime itself calls — every \
+             call to it in the process, the runtime's included, would reach this function instead. \
+             Choose a name of your own, e.g. `export \"mylib_{}\"`.",
+            c_name, c_name, c_name
+        ));
+    }
+    None
+}
+
+/// A10. Why `ty` cannot cross the C boundary in an export, as advice, or None when it can.
+/// `returned` chooses the advice: a value coming back is written into the caller's memory,
+/// a value going in is read out of it.
+fn export_crossing(ty: &Type, returned: bool) -> Option<&'static str> {
+    match ty {
+        Type::Int | Type::Bool | Type::CPointer | Type::Handle(_) => None,
+        Type::String if returned => Some(
+            "A String is a Burxt value with an owner. Take a CPointer to the caller's buffer, write \
+             the bytes with `c_bytes_to(p, bytes)` and return how many there are.",
+        ),
+        Type::String => Some(
+            "Take a CPointer and copy the text in with `c_string_at(p)`, so the function owns what \
+             it reads.",
+        ),
+        Type::Slice(_) | Type::Array { .. } if returned => Some(
+            "C has no Burxt array. Take a CPointer to the caller's buffer, write the bytes with \
+             `c_bytes_to(p, bytes)` and return how many there are.",
+        ),
+        Type::Slice(_) | Type::Array { .. } => Some(
+            "C has no Burxt array. Take a CPointer and a length, and copy the bytes in with \
+             `c_bytes_at(p, n)`.",
+        ),
+        Type::Decimal { .. } => Some(
+            "C has no decimal, and a double would lose digits. Pass the scaled Int (cents for a \
+             Decimal<2>) and build the Decimal on the Burxt side.",
+        ),
+        _ => Some(
+            "C has no layout for a Burxt value of this type. Pass its parts as Ints, or keep it on \
+             the Burxt side and pass a Handle to it.",
+        ),
+    }
+}
+
 fn is_reserved_name(name: &str) -> bool {
     matches!(
         name,
@@ -993,6 +1108,7 @@ impl TypeChecker {
             probing: false,
             declaring: false,
             probe_truncated: false,
+            exports: Vec::new(),
             probe_owner: RefCell::new((String::new(), String::new())),
             grow_params: HashSet::new(),
             grow_self: HashSet::new(),
@@ -2728,6 +2844,66 @@ impl TypeChecker {
         })
     }
 
+    /// A10. `export "c_name" function ...` — the name must be one C can call and nobody else owns,
+    /// and every type in the signature must be one C can hand over without losing its meaning.
+    /// Recorded for codegen once it passes. `spec/A10.0-C-EXPORT.md` §3 has the reasons.
+    fn check_export(&mut self, f: &FnDef) -> Result<(), String> {
+        let (c_name, at) = f.export.clone().expect("check_export is only called on an export");
+        self.current_span.set(at);
+        if let Some(problem) = export_name_problem(&c_name) {
+            return Err(problem);
+        }
+        if self.extern_names.contains(&c_name) {
+            return Err(format!(
+                "`export \"{}\"` would DEFINE `{}`, and this program already declares \
+                 `external function {}` — a C function it calls. One C symbol cannot be both. \
+                 Give the export a name of its own, e.g. `export \"mylib_{}\"`.",
+                c_name, c_name, c_name, c_name
+            ));
+        }
+        if let Some(other) = self.exports.iter().find(|e| e.c_name == c_name) {
+            return Err(format!(
+                "`export \"{}\"` is already the C name of `{}` — one C symbol names one function. \
+                 Give one of them a different name.",
+                c_name, other.function
+            ));
+        }
+        self.current_span.set(f.span);
+        if !f.type_parameters.is_empty() {
+            return Err(format!(
+                "`{}` is generic, and a C symbol names exactly one function — C cannot supply a \
+                 type argument. Export a function with concrete types that calls `{}`.",
+                f.name, f.name
+            ));
+        }
+        for p in &f.parameters {
+            self.current_span.set(p.ty_span);
+            if let Some(advice) = export_crossing(&p.ty, false) {
+                return Err(format!(
+                    "parameter `{}` of exported function `{}` is {}, which C cannot pass: an export \
+                     takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle \
+                     (int64_t). {}",
+                    p.name, f.name, p.ty, advice
+                ));
+            }
+        }
+        self.current_span.set(f.span);
+        if let Some(advice) = export_crossing(&f.ret, true) {
+            return Err(format!(
+                "exported function `{}` returns {}, which C cannot receive: an export takes and \
+                 returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). {}",
+                f.name, f.ret, advice
+            ));
+        }
+        self.exports.push(TypedExport {
+            c_name,
+            function: f.name.clone(),
+            parameters: f.parameters.iter().map(|p| p.ty.clone()).collect(),
+            ret: f.ret.clone(),
+        });
+        Ok(())
+    }
+
     fn check_program_inner(&mut self, prog: &Program) -> Result<TypedProgram, String> {
         // Pass -2: the consts, folded to literals before anything can read one.
         self.fold_consts(prog);
@@ -3126,6 +3302,7 @@ impl TypeChecker {
                 ret: e.ret.clone(),
             });
         }
+        self.exports.clear();
         for f in &prog.fns {
             self.current_span.set(f.span);
             // **A refusal here abandons the allocation probe**, which runs this whole pass
@@ -3169,6 +3346,9 @@ impl TypeChecker {
                 self.validate_type(&p.ty)?;
             }
             self.validate_type(&f.ret)?;
+            if f.export.is_some() {
+                self.check_export(f)?;
+            }
             // Returning an array would need array-valued expressions to be
             // bindable (`let a: [Int; 3] = f();`), which is the whole-array
             // copy question deferred with collections. Parameters are fine.
@@ -3663,7 +3843,8 @@ impl TypeChecker {
                     .collect(),
             );
         }
-        Ok(TypedProgram { structs, enums, externs, fns, methods, vtables, stmts, interface_slots })
+        let exports = std::mem::take(&mut self.exports);
+        Ok(TypedProgram { structs, enums, externs, fns, methods, vtables, stmts, interface_slots, exports })
     }
 
     /// An impl must satisfy its trait EXACTLY: every declared method present,

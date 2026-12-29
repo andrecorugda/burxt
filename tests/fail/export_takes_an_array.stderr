@@ -1,0 +1,1 @@
+parameter `xs` of exported function `sum` is [Int], which C cannot pass: an export takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). C has no Burxt array. Take a CPointer and a length, and copy the bytes in with `c_bytes_at(p, n)`.

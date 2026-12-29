@@ -1,0 +1,1 @@
+`export` is followed by the C name in quotes, then the function: `export "name" function name(...) -> T { ... }` — found `function`

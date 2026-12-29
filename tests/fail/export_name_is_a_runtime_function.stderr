@@ -1,0 +1,1 @@
+`export "malloc"` would define `malloc`, a C function the Burxt runtime itself calls — every call to it in the process, the runtime's included, would reach this function instead. Choose a name of your own, e.g. `export "mylib_malloc"`.

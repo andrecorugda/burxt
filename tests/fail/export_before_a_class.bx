@@ -1,0 +1,2 @@
+// A10: only a function can be called from C.
+export "lib_point" class Point { x: Int, y: Int }

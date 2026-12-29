@@ -385,6 +385,93 @@ error: external function `strdup` returns String, but only Int or CInt may cross
 Note that it says **for now**, and says why. A refusal that explains what the compiler cannot yet do is
 a different thing from one that pretends the design forbids it.
 
+## The other direction: C calls Burxt
+{: #c-calls-burxt}
+
+Everything above is Burxt calling C. `export` is the reverse: a function C calls by a plain name,
+from a library with no `main`, linked into a program Burxt did not build.
+
+```burxt
+// How many times `needle` occurs in the caller's bytes.
+export "tally_count" function count(text: CPointer, n: Int, needle: Int) -> Int
+        requires n >= 0 {
+    let bytes: [u8] = c_bytes_at(text, n);
+    let mutable seen: Int = 0;
+    for b in bytes {
+        if b == needle { seen += 1; }
+    }
+    return seen;
+}
+
+// The byte at `at`, or a runtime error the caller gets back.
+export "tally_at" function at(text: CPointer, n: Int, at: Int) -> Int {
+    let bytes: [u8] = c_bytes_at(text, n);
+    return bytes[at];
+}
+```
+
+```c
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+int64_t tally_count(const void *text, int64_t n, int64_t needle);
+int64_t tally_at(const void *text, int64_t n, int64_t at);
+const char *burxt_last_error(void);
+
+int main(void) {
+    const char *s = "banana";
+    printf("%lld\n", (long long)tally_count(s, (int64_t)strlen(s), 'a'));
+    int64_t b = tally_at(s, 6, 9);
+    const char *e = burxt_last_error();
+    if (e) printf("failed: %s\n", e); else printf("%lld\n", (long long)b);
+    printf("still running\n");
+    return 0;
+}
+```
+
+```sh
+$ burxt build --library tally.bx -o tally.o
+$ cc main.c tally.o -lpthread -o main
+$ ./main
+3
+failed: burxt runtime error: index 9 is out of bounds — this array holds 6 values (valid indexes 0 to 5)
+still running
+```
+
+What the compiler holds you to, each with a refusal that says what to write instead:
+
+- **The quoted name is a C name.** ASCII letters, digits and `_`, not starting with a digit. It may
+  not be `main`, start with `burxt`, or take a name C reserves (`__x`, `_X`) or one the Burxt runtime
+  itself calls (`malloc`, `write`, `exit` and the rest; the list is `EXPORT_RESERVED` in
+  `src/rust-compiler/typeck.rs`). Each name is used once.
+- **Only what C can hold crosses.** `Int` and a `Handle` are `int64_t`, `Bool` is `bool`, `CPointer`
+  is `void *`. A `String`, an array, a `Decimal` or a class is refused, and the message names the
+  shape that does cross. Bytes are the example above: a pointer and a length in, `c_bytes_at` to copy
+  them, `c_bytes_to` to write an answer into the caller's buffer.
+- **A free function, with concrete types.** C cannot pass a receiver or a type argument, so `export`
+  on a method or a generic function is refused.
+
+What happens at run time:
+
+- **A runtime error returns.** An index out of bounds, a broken `requires`, a division by zero or an
+  `exit` inside the call ends that call, not the program. The call returns zero (`0`, `false` or
+  `NULL`), and `burxt_last_error()` returns the message the error would have printed. After a call
+  that succeeded it returns `NULL`, so a zero that is a real answer can be told from a failure.
+- **The stack guard is on in every thread.** The runtime measures the calling thread's stack the
+  first time that thread calls in, so a recursion with no end is a returned error even on a small
+  pthread stack. Each thread has its own heap, handles and stack floor.
+- **What a failed call allocated is not freed.** Handles from earlier calls must stay valid, so the
+  heap is not rewound.
+
+`--library` writes one object file. Name it `.o`, then make what your toolchain wants from it:
+`ar rcs libtally.a tally.o` for a static library, `cc -shared tally.o -o libtally.so` for a shared
+one. The file may hold declarations only, because there is no `main` for a statement to run in, and
+it must export something. Link one Burxt library into a program, not two: both would define
+`burxt_last_error`, and the linker refuses that. `export` builds for Linux only so far, and other
+targets are refused with a message that says why; `spec/A10.0-C-EXPORT.md` records the decisions
+and what would lift each limit.
+
 ## Next
 {: #next}
 

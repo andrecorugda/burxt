@@ -1,0 +1,1 @@
+`export "__open"`: C reserves names that start with `__`, or with `_` and a capital letter, for its own implementation. Drop the leading underscore.

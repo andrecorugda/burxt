@@ -8473,6 +8473,9 @@ function (mutable self: Unit) check(src: String) -> Int {
     // Every type a DECLARATION names must exist, and it can only be asked once every declaration
     // is in: a type may name any type the program declares, including itself. See the pass.
     let names: Int = self.check_declared_type_names(src);
+    // A10. After both, because an export may name an `external function` declared below it, and its
+    // parameter types must already be known to exist.
+    let exported: Int = self.check_exports(src);
     let applications: Int = self.check_applications(src);
     // Before anything is refused: a body may call a function declared 200 lines below it, so
     // the answer has to exist before the first body is read. That ordering is the only reason
@@ -8488,6 +8491,208 @@ function (mutable self: Unit) check(src: String) -> Int {
     // an error has nothing for it to decide — the emitter never runs.
     if self.problems == 0 {
         let placed: Int = self.place_releases(src);
+    }
+    return self.problems;
+}
+
+// ---- A10: functions C can call --------------------------------------------------------------
+//
+// `export "c_name" function name(...)`. Word for word `check_export` in `typeck.rs`: the name must be
+// one C can call and nobody else owns, the function must name exactly one body, and every type in
+// the signature must cross without losing its meaning. spec/A10.0-C-EXPORT.md §3.
+
+// The C functions the Burxt runtime itself calls. `EXPORT_RESERVED` in `typeck.rs`, in the same order.
+function export_reserved_names() -> [String] {
+    return ["main", "malloc", "free", "exit", "printf", "fprintf", "dprintf", "fputs", "snprintf",
+            "vsnprintf", "vfprintf", "vdprintf", "fopen", "fclose", "fread", "fwrite", "fseek", "ftell",
+            "getenv", "getrlimit", "strcmp", "strlen", "strtol", "sysconf", "write", "memcpy", "memmove",
+            "memset", "_setjmp", "_longjmp", "pthread_create", "pthread_join", "pthread_exit",
+            "pthread_self", "pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize",
+            "pthread_attr_getstack", "pthread_getattr_np", "stderr", "abort"];
+}
+
+function is_c_letter(b: Int) -> Bool {
+    return (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95;
+}
+
+function is_c_digit(b: Int) -> Bool {
+    return b >= 48 && b <= 57;
+}
+
+// What is wrong with `c_name` as an exported C symbol, or "" when nothing is.
+function export_name_problem(c_name: String) -> String {
+    let mutable identifier: Bool = len(c_name) > 0 && !is_c_digit(byte_at(c_name, 0));
+    let mutable suggestion: String = "";
+    let mutable i: Int = 0;
+    while i < len(c_name) {
+        let b: Int = byte_at(c_name, i);
+        if is_c_letter(b) || is_c_digit(b) {
+            suggestion = suggestion + substring(c_name, i, 1);
+        } else {
+            identifier = false;
+            // One `_` per character, as stage-0 maps them: a multi-byte character is ONE character
+            // there, so only its first byte is replaced and its continuation bytes are skipped.
+            if b < 128 || b >= 192 {
+                suggestion = suggestion + "_";
+            }
+        }
+        i += 1;
+    }
+    if !identifier {
+        if len(suggestion) == 0 || is_c_digit(byte_at(suggestion, 0)) {
+            suggestion = "f_" + suggestion;
+        }
+        return "`export \"" + c_name + "\"` is not a name C can call: a C symbol is ASCII letters, "
+                + "digits and `_`, and does not start with a digit. Write it the way a C header would, "
+                + "e.g. `export \"" + suggestion + "\"`.";
+    }
+    if c_name == "main" {
+        return "`export \"main\"` would define `main`, where a C program starts — and a library must "
+                + "leave that to the program that links it. Choose another name.";
+    }
+    if len(c_name) >= 5 && substring(c_name, 0, 5) == "burxt" {
+        return "`export \"" + c_name + "\"`: names starting with `burxt` belong to the Burxt runtime "
+                + "(`burxt_last_error` is one), so a program cannot claim one. Prefix it with your "
+                + "library's own name instead.";
+    }
+    let underscore: Bool = byte_at(c_name, 0) == 95;
+    if underscore && len(c_name) > 1 && (byte_at(c_name, 1) == 95
+            || (byte_at(c_name, 1) >= 65 && byte_at(c_name, 1) <= 90)) {
+        return "`export \"" + c_name + "\"`: C reserves names that start with `__`, or with `_` and a "
+                + "capital letter, for its own implementation. Drop the leading underscore.";
+    }
+    let reserved_names: [String] = export_reserved_names();
+    for reserved in reserved_names {
+        if reserved == c_name {
+            return "`export \"" + c_name + "\"` would define `" + c_name + "`, a C function the Burxt "
+                    + "runtime itself calls — every call to it in the process, the runtime's included, "
+                    + "would reach this function instead. Choose a name of your own, e.g. `export \""
+                    + "mylib_" + c_name + "\"`.";
+        }
+    }
+    return "";
+}
+
+// Why a type of kind `kind` cannot cross in an export, as advice, or "" when it can. `returned`
+// chooses the advice, as `export_crossing` in `typeck.rs` does.
+function export_crossing(kind: Int, returned: Bool) -> String {
+    if kind == 40 || kind == 41 || kind == 51 || kind == 54 {
+        return "";
+    }
+    if kind == 42 && returned {
+        return "A String is a Burxt value with an owner. Take a CPointer to the caller's buffer, write "
+                + "the bytes with `c_bytes_to(p, bytes)` and return how many there are.";
+    }
+    if kind == 42 {
+        return "Take a CPointer and copy the text in with `c_string_at(p)`, so the function owns what "
+                + "it reads.";
+    }
+    if (kind == 47 || kind == 48) && returned {
+        return "C has no Burxt array. Take a CPointer to the caller's buffer, write the bytes with "
+                + "`c_bytes_to(p, bytes)` and return how many there are.";
+    }
+    if kind == 47 || kind == 48 {
+        return "C has no Burxt array. Take a CPointer and a length, and copy the bytes in with "
+                + "`c_bytes_at(p, n)`.";
+    }
+    if kind == 45 {
+        return "C has no decimal, and a double would lose digits. Pass the scaled Int (cents for a "
+                + "Decimal<2>) and build the Decimal on the Burxt side.";
+    }
+    return "C has no layout for a Burxt value of this type. Pass its parts as Ints, or keep it on the "
+            + "Burxt side and pass a Handle to it.";
+}
+
+function (mutable self: Unit) check_exports(src: String) -> Int {
+    let mutable names: [String] = [];
+    let mutable owners: [String] = [];
+    let mutable i: Int = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 && flag_exported(item.value) == 1 {
+            let name: Token = self.tokens[item.token];
+            let function_name: String = substring(src, name.start, name.length);
+            let at: Int = self.export_name_token(item.token);
+            let quoted: Token = self.tokens[at];
+            let c_name: String = substring(src, quoted.start + 1, quoted.length - 2);
+            // The first token of the declaration after the prefix — `pure` or `function` — which is
+            // where stage-0's span for the function starts.
+            let declared_at: Int = at + 1;
+            let problem: String = export_name_problem(c_name);
+            let mutable refused: Bool = false;
+            if len(problem) > 0 {
+                let complained: Int = self.complain_at(src, at, problem);
+                refused = true;
+            }
+            if !refused {
+                let called: Int = self.find_function(src, quoted.start + 1, quoted.length - 2);
+                if called >= 0 && flag_external(self.functions[called].flags) == 1 {
+                    let complained: Int = self.complain_at(src, at,
+                                "`export \"" + c_name + "\"` would DEFINE `" + c_name + "`, and this "
+                                + "program already declares `external function " + c_name + "` — a C "
+                                + "function it calls. One C symbol cannot be both. Give the export a name "
+                            + "of its own, e.g. `export \"mylib_" + c_name + "\"`.");
+                    refused = true;
+                }
+            }
+            if !refused {
+                let mutable k: Int = 0;
+                while k < len(names) {
+                    if names[k] == c_name {
+                        let complained: Int = self.complain_at(src, at,
+                                    "`export \"" + c_name + "\"` is already the C name of `" + owners[k]
+                                + "` — one C symbol names one function. Give one of them a different name.");
+                        refused = true;
+                    }
+                    k += 1;
+                }
+            }
+            if !refused && self.generic_named(src, name.start, name.length) >= 0 {
+                let complained: Int = self.complain_at(src, declared_at,
+                            "`" + function_name + "` is generic, and a C symbol names exactly one function "
+                            + "— C cannot supply a type argument. Export a function with concrete types "
+                        + "that calls `" + function_name + "`.");
+                refused = true;
+            }
+            if !refused && item.a >= 0 {
+                let list: Node = self.nodes[item.a];
+                let mutable p: Int = 0;
+                while p < list.b && !refused {
+                    let param: Node = self.nodes[self.children[list.a + p]];
+                    let named: Token = self.tokens[param.token];
+                    let declared: Type = self.declared_type(src, param.a);
+                    let advice: String = export_crossing(declared.kind, false);
+                    if len(advice) > 0 {
+                        let complained: Int = self.complain_at(src, self.nodes[param.a].token,
+                                    "parameter `" + substring(src, named.start, named.length)
+                                    + "` of exported function `" + function_name + "` is "
+                                    + self.show_type(src, declared) + ", which C cannot pass: an export "
+                                    + "takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a "
+                                + "Handle (int64_t). " + advice);
+                        refused = true;
+                    }
+                    p += 1;
+                }
+            }
+            if !refused {
+                let signature: Node = self.nodes[item.c];
+                let returned: Type = self.declared_type(src, signature.c);
+                let advice: String = export_crossing(returned.kind, true);
+                if len(advice) > 0 {
+                    let complained: Int = self.complain_at(src, declared_at,
+                                "exported function `" + function_name + "` returns "
+                                + self.show_type(src, returned) + ", which C cannot receive: an export takes "
+                                + "and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle "
+                            + "(int64_t). " + advice);
+                    refused = true;
+                }
+            }
+            if !refused {
+                let kept: Int = push(names, c_name);
+                let owned: Int = push(owners, function_name);
+            }
+        }
+        i += 1;
     }
     return self.problems;
 }

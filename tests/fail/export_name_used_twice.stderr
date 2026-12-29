@@ -1,0 +1,1 @@
+`export "lib_size"` is already the C name of `size_of_a` — one C symbol names one function. Give one of them a different name.

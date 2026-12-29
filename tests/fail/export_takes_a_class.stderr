@@ -1,0 +1,1 @@
+parameter `p` of exported function `norm` is Point, which C cannot pass: an export takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). C has no layout for a Burxt value of this type. Pass its parts as Ints, or keep it on the Burxt side and pass a Handle to it.

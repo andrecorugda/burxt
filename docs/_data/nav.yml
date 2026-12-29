@@ -368,6 +368,8 @@
           id: when-you-reach-for-it
         - name: "Examples"
           id: examples
+        - name: "The other direction: C calls Burxt"
+          id: c-calls-burxt
         - name: "Next"
           id: next
     - name: "8. Modules"

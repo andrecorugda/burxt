@@ -1,0 +1,1 @@
+`export "lib_point"` goes before a `function` — only a function can be called from C — but found `class`

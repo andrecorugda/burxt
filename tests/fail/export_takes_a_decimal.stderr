@@ -1,0 +1,1 @@
+parameter `amount` of exported function `tax` is Decimal<2>, which C cannot pass: an export takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). C has no decimal, and a double would lose digits. Pass the scaled Int (cents for a Decimal<2>) and build the Decimal on the Burxt side.

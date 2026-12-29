@@ -285,6 +285,7 @@ fn compile_main() {
         eprintln!("  burxt where   <import>                   where a package import lands on disk");
         eprintln!("  burxt build   <file.bx> [link args...]   compile to a native executable");
         eprintln!("                <file.bx> --target <triple> ... an object for another machine");
+        eprintln!("                --library <file.bx> -o <x.o> ... an object of `export`s for C to link");
         eprintln!("  burxt run     <file.bx> [link args] [-- program args]   compile then run");
         eprintln!("  burxt emit-ir <file.bx> [--target ...]   print LLVM IR");
         eprintln!("  burxt fmt     <file.bx>...               set indentation, in place");
@@ -316,6 +317,10 @@ fn compile_main() {
         eprintln!("                and linker, so it is left to that target\'s toolchain. The");
         eprintln!("                emitted IR is identical for every target, which is what makes");
         eprintln!("                the decimal answers identical too.");
+        eprintln!("  --library     build an OBJECT with no `main`, whose exported functions");
+        eprintln!("                a C program calls by plain name. A runtime error in one returns");
+        eprintln!("                zero (0, false or NULL) and `burxt_last_error()` gives its message.");
+        eprintln!("                The file may hold declarations only, and Linux is the only target.");
         eprintln!();
         eprintln!("Arguments after the source file go to the linker unchanged,");
         eprintln!("e.g. `burxt run pay.bx cside.o -lm` to link the C you call.");
@@ -559,6 +564,8 @@ fn compile_main() {
     // guessing nor silence.
     let mut debug_info = false;
     let mut optimise = true;
+    // A10. `--library`: an object with no `main`, for C to link. spec/A10.0-C-EXPORT.md §4.
+    let mut library = false;
     let mut link_args: Vec<String> = Vec::new();
     // **Everything after `--` belongs to the PROGRAM, not to the linker.**
     //
@@ -581,6 +588,7 @@ fn compile_main() {
                 break;
             }
             "--json" => {}
+            "--library" => library = true,
             "-g" => debug_info = true,
             "-O0" => optimise = false,
             // Named explicitly so `-O2` is a way to say "the default, and I mean it"
@@ -607,6 +615,30 @@ fn compile_main() {
         i += 1;
     }
 
+    if library {
+        if !matches!(cmd.as_str(), "build" | "check" | "emit-ir") {
+            eprintln!(
+                "error: `{} --library`: a library has no `main` to run. Build it with \
+                 `burxt build --library {} -o {}.o` and link the object into a C program.",
+                cmd,
+                path,
+                Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("library")
+            );
+            std::process::exit(2);
+        }
+        if let Some(named) = out.as_deref() {
+            if cmd == "build" && !named.ends_with(".o") {
+                eprintln!(
+                    "error: `--library` writes an object file, and `{}` does not end in `.o`. Name \
+                     it `.o`, then make what your toolchain wants from it: `ar rcs libx.a x.o` for \
+                     a static library, `cc -shared x.o -o libx.so` for a shared one.",
+                    named
+                );
+                std::process::exit(2);
+            }
+        }
+    }
+
     if debug_info && optimise && cmd != "check" {
         eprintln!(
             "warning: -g without -O0. The line table will be correct about instructions and \
@@ -625,6 +657,7 @@ fn compile_main() {
         target.as_deref(),
         debug_info,
         optimise,
+        library,
     ) {
         match e {
             // Diagnostics know where they are, so they can be shown properly —
@@ -1108,6 +1141,7 @@ fn run(
     target: Option<&str>,
     debug_info: bool,
     optimise: bool,
+    library: bool,
 ) -> Result<(), Failure> {
     // `-` means "the program is on stdin": what an editor has in its buffer is
     // not what is on disk, and checking the file would report yesterday's errors.
@@ -1299,11 +1333,34 @@ fn package_ranges(
             }
         }
     }
+    // A10. A library is DECLARATIONS, for the reason a module is: there is no `main` for its
+    // statements to run in, and running them on the first exported call would make the order of a
+    // C program's calls change what the library computes.
+    if library {
+        if let Some(stmt) = program.stmts.first() {
+            return Err(one(diag::Diagnostic::new(
+                "a library holds declarations, not statements: with `--library` there is no `main` \
+                 for this to run in. Move it into an exported function the C program calls, or \
+                 build without `--library` to make a program."
+                    .to_string(),
+                stmt.span,
+            )));
+        }
+    }
     // Kept alive past `check`, because `explain memory` asks it what it inferred — the same
     // question every allocation rule asks, rather than a second pass with its own answer.
     let mut checker = typeck::TypeChecker::new();
     checker.with_packages(hidden, owners);
     let typed = checker.check(&program).map_err(all)?;
+
+    if library && typed.exports.is_empty() {
+        return Err(format!(
+            "`{}` has no `export`, so a library built from it gives C nothing to call. Mark the \
+             functions C should reach: `export \"name\" function name(...) -> T {{ ... }}`.",
+            path
+        )
+        .into());
+    }
 
     // `check` is the front end and nothing more: no LLVM context, no object
     // file, no linker. This is what an editor or a CI gate calls, so it must
@@ -1323,6 +1380,7 @@ fn package_ranges(
         .and_then(|s| s.to_str())
         .unwrap_or("module");
     let mut cg = codegen::CodeGen::new(&ctx, stem);
+    cg.set_library(library);
     if debug_info {
         // Where each function was DECLARED, taken from the UNTYPED tree — the only one
         // that still knows. `TypedFn` carries a body and no position of its own, and the
@@ -1364,6 +1422,8 @@ fn package_ranges(
                 cg.retarget(triple)?;
             } else {
                 cg.link_clone_runtime(!cfg!(windows))?;
+                let host = inkwell::targets::TargetMachine::get_default_triple();
+                cg.link_export_runtime(&host.as_str().to_string_lossy())?;
             }
             // The text goes to stdout; the file is an intermediate, so it is written
             // where intermediates belong unless a path was asked for. Writing it beside
@@ -1381,6 +1441,16 @@ fn package_ranges(
                 let _ = std::fs::remove_file(&ir_path);
             }
             println!("{}", ir);
+            Ok(())
+        }
+        // A10. A library stops at the object, for every target: linking it is the C program's job.
+        "build" if library => {
+            let obj = match out {
+                Some(p) => p.to_string(),
+                None => format!("./{}.o", stem),
+            };
+            cg.write_object_for(&obj, target, optimise)?;
+            eprintln!("compiled {} -> {} (a library: link it into a C program)", path, obj);
             Ok(())
         }
         "build" | "run" => {

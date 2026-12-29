@@ -1,0 +1,4 @@
+// A10: exporting `malloc` would replace it for the whole process, the Burxt runtime included.
+export "malloc" function grab(bytes: Int) -> Int {
+    return bytes;
+}

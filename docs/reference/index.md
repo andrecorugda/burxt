@@ -52,7 +52,7 @@ Everything the language has. **Read out of the compiler**, not from memory: the 
 
 ## Keywords
 
-The 43 words the lexer knows. Every one of them is the word it means: `function`, not `fn`; `mutable`, not `mut`.
+The 44 words the lexer knows. Every one of them is the word it means: `function`, not `fn`; `mutable`, not `mut`.
 
 | | | | |
 |---|---|---|---|
@@ -64,9 +64,9 @@ The 43 words the lexer knows. Every one of them is the word it means: `function`
 | `class` | `private` | `region` | `enum` |
 | `match` | `interface` | `is` | `self` |
 | `implement` | `implements` | `for` | `in` |
-| `dynamic` | `parallel` | `Int` | `Bool` |
-| `String` | `CInt` | `CPointer` | `CDouble` |
-| `Decimal` | `RoundHalfEven` | `RoundHalfUp` |  |
+| `dynamic` | `parallel` | `export` | `Int` |
+| `Bool` | `String` | `CInt` | `CPointer` |
+| `CDouble` | `Decimal` | `RoundHalfEven` | `RoundHalfUp` |
 
 ## Contextual markers
 

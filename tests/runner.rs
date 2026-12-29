@@ -3539,6 +3539,11 @@ fn both_compilers_blame_the_same_token_for_every_syntax_error() {
         "let x: Int = (;",
         "print(;",
         "let x: Int = [1, 2,;",
+        // A10. `export` must be followed by the quoted C name, then `function`, and not a method.
+        "export function f(n: Int) -> Int { return n; }",
+        "export \"lib_f\" class C { n: Int }",
+        "class C { n: Int }\nexport \"lib_n\" function (self: C) n() -> Int { return self.n; }",
+        "export 7 function f(n: Int) -> Int { return n; }",
     ];
 
     // The caret column of the first `| ^` line, or None. Both compilers render a gutter of the same
@@ -4496,9 +4501,11 @@ fn every_runtime_declaration_is_listed_as_such() {
     // (`clone_runtime_applied`). Listing its names here would drop a program's own `external
     // function getenv` from every program WITHOUT `parallel`. That the dedupe works is measured by
     // `parallel_answers_the_same_for_every_number_of_threads`, whose `with_libc.bx` declares two of them.
+    // The C export runtime (A10, `export_runtime_text`) is skipped for the same reason: it is linked
+    // only into a module with an `export`, through the same dedupe (`with_runtime`).
     let mut in_clone_runtime = false;
     for line in emit.lines() {
-        if line.starts_with("function clone_runtime_") {
+        if line.starts_with("function clone_runtime_") || line.starts_with("function export_runtime_text") {
             in_clone_runtime = true;
         } else if line.starts_with('}') {
             in_clone_runtime = false;
@@ -17991,12 +17998,14 @@ fn the_clone_runtime_is_the_same_text_in_both_compilers() {
         }
         text
     };
-    for (function, rust) in [
-        ("clone_runtime_text", burxt_clone_runtime_const("CLONE_RUNTIME")),
-        ("clone_runtime_without_threads_text", burxt_clone_runtime_const("CLONE_RUNTIME_WITHOUT_THREADS")),
+    for (function, rust, marker) in [
+        ("clone_runtime_text", burxt_clone_runtime_const("CLONE_RUNTIME"), "@burxt.clone.threads"),
+        ("clone_runtime_without_threads_text", burxt_clone_runtime_const("CLONE_RUNTIME_WITHOUT_THREADS"), "@burxt.clone.threads"),
+        // A10: the C export runtime, held the same way.
+        ("export_runtime_text", burxt_clone_runtime_const("EXPORT_RUNTIME"), "@burxt_last_error"),
     ] {
         let burxt = decode(function);
-        assert!(burxt.contains("@burxt.clone.threads"), "{} lost its runtime — the comparison would be vacuous", function);
+        assert!(burxt.contains(marker), "{} lost its runtime — the comparison would be vacuous", function);
         assert_eq!(burxt, rust, "emit.bx's {} and codegen.rs's runtime differ", function);
     }
 }
@@ -18214,5 +18223,372 @@ fn a_program_built_by_stage_1_runs_as_fast_as_one_built_by_stage_0() {
          as long. Stage-1's `burxt build` must run `opt -O2` before `llc`.",
         t1,
         t0
+    );
+}
+
+// ---- A10: functions C can call ------------------------------------------------------------------
+
+/// A10. The library the C tests link: a plain-name call, a Bool, bytes through a pointer and a
+/// length, a runtime error, a user `exit`, and a recursion deep enough to trip the stack guard.
+const EXPORT_LIBRARY: &str = r#"// Declared, never called: the export runtime declares `write` too, and must drop its own copy
+// rather than make llc refuse a name declared twice (`with_runtime` in emit.bx).
+external function write(fd: Int, text: String, n: Int) -> Int touches files;
+
+function depth(n: Int) -> Int {
+    if n == 0 { return 0; }
+    return 1 + depth(n - 1);
+}
+
+export "lib_add" function add(a: Int, b: Int) -> Int {
+    return a + b;
+}
+
+export "lib_is_even" pure function is_even(n: Int) -> Bool {
+    return remainder(n, 2) == 0;
+}
+
+// Bytes cross as a pointer and a length: copied in, reversed, written to the caller's buffer.
+export "lib_reverse" function reverse(input: CPointer, n: Int, output: CPointer) -> Int {
+    let bytes: [u8] = c_bytes_at(input, n);
+    let mutable out: [u8] = [];
+    let mutable i: Int = n - 1;
+    while i >= 0 {
+        push(out, bytes[i]);
+        i -= 1;
+    }
+    return c_bytes_to(output, out);
+}
+
+export "lib_pick" function pick(i: Int) -> Int {
+    let xs: [Int; 3] = [10, 20, 30];
+    return xs[i];
+}
+
+export "lib_depth" function lib_depth(n: Int) -> Int {
+    return depth(n);
+}
+
+export "lib_quit" function quit(n: Int) -> Int {
+    print_error("leaving with " + to_string(n));
+    exit(3);
+    return n;
+}
+"#;
+
+/// The C side. Every line it prints is a fact the test asserts; the last one proves the host
+/// outlived every failure.
+const EXPORT_HOST: &str = r#"#include <stdio.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <string.h>
+#include <pthread.h>
+int64_t lib_add(int64_t, int64_t);
+bool lib_is_even(int64_t);
+int64_t lib_reverse(const void *, int64_t, void *);
+int64_t lib_pick(int64_t);
+int64_t lib_depth(int64_t);
+int64_t lib_quit(int64_t);
+const char *burxt_last_error(void);
+/* Each result is stored before `err()` is asked: C evaluates arguments in no fixed order. */
+static const char *err(void) { const char *e = burxt_last_error(); return e ? e : "(none)"; }
+static void *deep(void *arg) {
+    (void)arg;
+    { int64_t r = lib_depth(100000000); printf("thread depth = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_depth(50); printf("thread depth(50) = %lld; error: %s\n", (long long)r, err()); }
+    return 0;
+}
+int main(void) {
+    { int64_t r = lib_add(40, 2); printf("add = %lld; error: %s\n", (long long)r, err()); }
+    printf("even(4) = %d, even(7) = %d\n", lib_is_even(4), lib_is_even(7));
+    char out[16] = {0};
+    int64_t n = lib_reverse("hello", 5, out);
+    printf("reverse = %lld '%s'\n", (long long)n, out);
+    { int64_t r = lib_pick(1); printf("pick(1) = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_pick(7); printf("pick(7) = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_pick(2); printf("pick(2) = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_depth(100000000); printf("depth = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_depth(1000); printf("depth(1000) = %lld; error: %s\n", (long long)r, err()); }
+    { int64_t r = lib_quit(9); printf("quit = %lld; error: %s\n", (long long)r, err()); }
+    pthread_attr_t a;
+    pthread_attr_init(&a);
+    pthread_attr_setstacksize(&a, 256 * 1024);
+    pthread_t t;
+    pthread_create(&t, &a, deep, 0);
+    pthread_join(t, 0);
+    printf("host still alive\n");
+    return 0;
+}
+"#;
+
+const EXPORT_HOST_SAYS: &str = "add = 42; error: (none)\n\
+even(4) = 1, even(7) = 0\n\
+reverse = 5 'olleh'\n\
+pick(1) = 20; error: (none)\n\
+pick(7) = 0; error: burxt runtime error: index 7 is out of bounds — this array holds 3 values (valid indexes 0 to 2)\n\
+pick(2) = 30; error: (none)\n\
+depth = 0; error: burxt runtime error: this call went too deep and the stack is full — a recursion with no base case, or one deeper than this machine's stack allows. `return f(...)` in tail position reuses the frame and does not grow the stack.\n\
+depth(1000) = 1000; error: (none)\n\
+quit = 0; error: leaving with 9\n\
+thread depth = 0; error: burxt runtime error: this call went too deep and the stack is full — a recursion with no base case, or one deeper than this machine's stack allows. `return f(...)` in tail position reuses the frame and does not grow the stack.\n\
+thread depth(50) = 50; error: (none)\n\
+host still alive\n";
+
+/// The symbols an object DEFINES with global linkage, from `nm`.
+fn defined_globals(object: &Path) -> Vec<String> {
+    let listed = Command::new("nm").arg("-g").arg("--defined-only").arg(object).output().expect("nm");
+    assert!(listed.status.success(), "nm failed on {}", object.display());
+    let mut names: Vec<String> = String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|l| l.split_whitespace().last().map(|s| s.to_string()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A10, end to end, in BOTH compilers: `burxt build --library` makes an object a C program links and
+/// calls by plain name; bytes cross as a pointer and a length; a runtime error and a user `exit` come
+/// back as a failed call whose message `burxt_last_error()` gives, and the host carries on; a
+/// recursion with no end trips the stack guard on the main thread and on a 256 KiB pthread, because
+/// the runtime measures each calling thread's stack on its first call. The object defines exactly
+/// the exports and `burxt_last_error` — so no `main` — and the same C host prints the same lines
+/// against either compiler's object.
+///
+/// **The reverse direction**, run every time: the same library with every `export` prefix removed
+/// must FAIL to link, naming `lib_add`. Without it, a compiler that ignored `export` and a host that
+/// found its symbols some other way would both pass the forward half.
+#[test]
+fn exported_functions_are_called_from_c_by_name_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipping: `export` is Linux-only so far (spec/A10.0-C-EXPORT.md §7)");
+        return;
+    }
+    let llc = llc_path();
+    if !llc.exists() {
+        eprintln!("skipping: {} is not installed", llc.display());
+        return;
+    }
+    let scratch = scratch_dir("c-export");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&stage1)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "stage-1 did not compile:\n{}", String::from_utf8_lossy(&built.stderr));
+    fs::write(scratch.join("lib.bx"), EXPORT_LIBRARY).unwrap();
+    fs::write(scratch.join("host.c"), EXPORT_HOST).unwrap();
+
+    let exported = ["burxt_last_error", "lib_add", "lib_depth", "lib_is_even", "lib_pick", "lib_quit", "lib_reverse"];
+    let compilers: [(&str, PathBuf); 2] = [
+        ("stage-0", PathBuf::from(env!("CARGO_BIN_EXE_burxt"))),
+        ("stage-1", stage1.clone()),
+    ];
+    for (which, compiler) in compilers.iter() {
+        let object = scratch.join(format!("lib-{}.o", which));
+        let made = Command::new(compiler)
+            .args(["build", "--library", "lib.bx", "-o"])
+            .arg(&object)
+            .current_dir(&scratch)
+            .output()
+            .expect("build --library");
+        assert!(made.status.success(), "{}: `build --library` failed:\n{}", which, String::from_utf8_lossy(&made.stderr));
+        assert_eq!(
+            defined_globals(&object),
+            exported.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            "{}: a library must define exactly its exports and `burxt_last_error` — no `main`, and no \
+             Burxt function a C name could collide with",
+            which
+        );
+        let host = scratch.join(format!("host-{}", which));
+        let linked = Command::new("cc").arg("-o").arg(&host).arg("host.c").arg(&object).arg("-lpthread")
+            .current_dir(&scratch).output().expect("cc");
+        assert!(linked.status.success(), "{}: the C host did not link:\n{}", which, String::from_utf8_lossy(&linked.stderr));
+        let ran = Command::new(&host).current_dir(&scratch).output().expect("host");
+        assert!(ran.status.success(), "{}: the host died ({:?}) — a failure crossed the boundary:\n{}{}",
+            which, ran.status, String::from_utf8_lossy(&ran.stdout), String::from_utf8_lossy(&ran.stderr));
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), EXPORT_HOST_SAYS, "{}: the host printed something else", which);
+        // Standard error is the host's own: the library's failed calls kept theirs.
+        assert_eq!(String::from_utf8_lossy(&ran.stderr), "", "{}: a failed call leaked to stderr", which);
+
+        // The reverse: no `export`, no symbol, no link.
+        let plain = EXPORT_LIBRARY
+            .lines()
+            .map(|l| match l.strip_prefix("export \"") {
+                Some(rest) => rest.splitn(2, "\" ").nth(1).unwrap_or("").to_string(),
+                None => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!plain.lines().any(|l| l.starts_with("export ")), "the reverse library still exports");
+        assert!(plain.contains("function add(a: Int, b: Int)"), "the reverse library lost its functions");
+        fs::write(scratch.join("plain.bx"), &plain).unwrap();
+        let plain_object = scratch.join(format!("plain-{}.o", which));
+        let emitted = Command::new(compiler)
+            .args(["emit-ir", "plain.bx"])
+            .current_dir(&scratch)
+            .output()
+            .expect("emit-ir");
+        assert!(emitted.status.success(), "{}: the reverse library does not compile", which);
+        let ll = scratch.join(format!("plain-{}.ll", which));
+        fs::write(&ll, &emitted.stdout).unwrap();
+        let assembled = Command::new(&llc).args(["-relocation-model=pic", "-filetype=obj", "-o"]).arg(&plain_object).arg(&ll)
+            .output().expect("llc");
+        assert!(assembled.status.success(), "{}: llc refused the reverse library", which);
+        let unlinked = Command::new("cc").arg("-o").arg(scratch.join("never")).arg("host.c").arg(&plain_object).arg("-lpthread")
+            .current_dir(&scratch).output().expect("cc");
+        assert!(!unlinked.status.success(), "{}: a host linked against a library with NO `export` — the forward half proves nothing", which);
+        assert!(String::from_utf8_lossy(&unlinked.stderr).contains("lib_add"),
+            "{}: the reverse link failed, but not for want of `lib_add`:\n{}", which, String::from_utf8_lossy(&unlinked.stderr));
+    }
+}
+
+/// A10. `--library` refuses what it cannot build, in both compilers, with the same words: a top-level
+/// statement (no `main` to run it in), a file with no `export`, an output not named `.o`, `run`, and
+/// a target the boundary has not been measured on.
+#[test]
+fn a_library_build_refuses_what_it_cannot_build_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("c-export-refusals");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&stage1)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "stage-1 did not compile");
+    fs::write(scratch.join("statement.bx"), "export \"lib_twice\" function twice(n: Int) -> Int { return n * 2; }\nprint(to_string(twice(21)));\n").unwrap();
+    fs::write(scratch.join("none.bx"), "function f(n: Int) -> Int { return n; }\n").unwrap();
+    fs::write(scratch.join("lib.bx"), "export \"lib_twice\" function twice(n: Int) -> Int { return n * 2; }\n").unwrap();
+    let cases: &[(&[&str], &str)] = &[
+        (&["check", "--library", "statement.bx"], "a library holds declarations, not statements: with `--library` there is no `main` for this to run in."),
+        (&["check", "--library", "none.bx"], "`none.bx` has no `export`, so a library built from it gives C nothing to call."),
+        (&["build", "--library", "lib.bx", "-o", "lib.a"], "`--library` writes an object file, and `lib.a` does not end in `.o`."),
+        (&["run", "--library", "lib.bx"], "`run --library`: a library has no `main` to run. Build it with `burxt build --library lib.bx -o lib.o`"),
+        (&["build", "--library", "lib.bx", "-o", "w.o", "--target", "wasm32-unknown-unknown"], "`export` and `--library` are built for Linux only so far, and this is `wasm32-unknown-unknown`."),
+        (&["build", "--library", "lib.bx", "-o", "m.o", "--target", "aarch64-apple-darwin"], "`export` and `--library` are built for Linux only so far, and this is `aarch64-apple-darwin`."),
+    ];
+    let compilers: [(&str, PathBuf); 2] = [
+        ("stage-0", PathBuf::from(env!("CARGO_BIN_EXE_burxt"))),
+        ("stage-1", stage1.clone()),
+    ];
+    let mut failures = Vec::new();
+    for (which, compiler) in compilers.iter() {
+        for (args, expected) in cases {
+            let out = Command::new(compiler).args(*args).current_dir(&scratch).output().expect("spawn");
+            let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            if out.status.success() || !said.contains(expected) {
+                failures.push(format!("{} {:?}: expected a refusal containing {:?}, got ({:?}):\n{}", which, args, expected, out.status, said));
+            }
+        }
+        // And the build that should work does, for a Linux target other than this machine's.
+        let cross = Command::new(compiler)
+            .args(["build", "--library", "lib.bx", "-o", "arm.o", "--target", "aarch64-unknown-linux-gnu"])
+            .current_dir(&scratch).output().expect("spawn");
+        if !cross.status.success() {
+            failures.push(format!("{}: a library for aarch64 Linux was refused:\n{}", which, String::from_utf8_lossy(&cross.stderr)));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+/// A10. An export may not take the name of a C function the Burxt runtime calls: a definition in the
+/// library would capture every call to it in the process. `EXPORT_RESERVED` in `typeck.rs` is that
+/// list, and it can only be trusted if it is CHECKED against what the compilers emit — so this emits
+/// every `tests/pass` program that declares no external of its own (its declarations are the
+/// runtime's, not the author's), in both compilers, plus a library with the export runtime linked,
+/// and requires every C name declared to be on the list. Then the two copies of the list — Rust's and
+/// `export_reserved_names` in `check.bx` — must be the same.
+///
+/// The reverse: the scan must find `malloc`, `_setjmp` and `pthread_getattr_np`, or it is reading
+/// nothing and would agree with any list.
+#[test]
+fn the_runtime_calls_no_c_function_an_export_may_define() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let scratch = scratch_dir("c-export-reserved");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&stage1)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "stage-1 did not compile");
+
+    let typeck = fs::read_to_string(root.join("src/rust-compiler/typeck.rs")).unwrap();
+    let head = "pub const EXPORT_RESERVED: [&str; ";
+    let start = typeck.find(head).expect("typeck.rs no longer defines EXPORT_RESERVED");
+    let body = &typeck[start + typeck[start..].find("= [").unwrap() + 3..];
+    let body = &body[..body.find("];").unwrap()];
+    let reserved: Vec<String> = body.split(',').map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect();
+
+    let check = fs::read_to_string(root.join("src/burxt-compiler/check.bx")).unwrap();
+    let head = "function export_reserved_names() -> [String] {\n    return [";
+    let start = check.find(head).expect("check.bx no longer defines export_reserved_names") + head.len();
+    let list = &check[start..start + check[start..].find("];").unwrap()];
+    let twin: Vec<String> = list.split(',').map(|s| s.trim().trim_matches('"').to_string()).filter(|s| !s.is_empty()).collect();
+    assert_eq!(reserved, twin, "typeck.rs's EXPORT_RESERVED and check.bx's export_reserved_names differ");
+
+    fs::write(scratch.join("lib.bx"), EXPORT_LIBRARY).unwrap();
+    let mut programs: Vec<PathBuf> = vec![scratch.join("lib.bx")];
+    for entry in fs::read_dir(root.join("tests/pass")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|e| e.to_str()) != Some("bx") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        if text.contains("external") || text.lines().any(|l| l.starts_with("use ")) {
+            continue;
+        }
+        programs.push(path);
+    }
+    programs.sort();
+    let mut declared: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for (which, compiler) in [("stage-0", PathBuf::from(env!("CARGO_BIN_EXE_burxt"))), ("stage-1", stage1.clone())] {
+        for program in &programs {
+            let out = Command::new(&compiler).arg("emit-ir").arg(program).current_dir(&scratch).output().expect("emit-ir");
+            if !out.status.success() {
+                continue;
+            }
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                let named = if line.starts_with("declare ") {
+                    line.find('@').map(|at| &line[at + 1..]).and_then(|r| r.find('(').map(|p| &r[..p]))
+                } else if line.starts_with('@') && line.contains(" = external ") {
+                    line.find(' ').map(|sp| &line[1..sp])
+                } else {
+                    None
+                };
+                if let Some(name) = named {
+                    if !name.contains('.') && !name.starts_with('"') {
+                        declared.entry(name.to_string()).or_insert_with(|| format!("{} {}", which, program.display()));
+                    }
+                }
+            }
+        }
+    }
+    for needed in ["malloc", "_setjmp", "pthread_getattr_np"] {
+        assert!(declared.contains_key(needed), "the scan never saw `{}` declared — it is reading nothing", needed);
+    }
+    let missing: Vec<String> = declared
+        .iter()
+        .filter(|(name, _)| !reserved.contains(name))
+        .map(|(name, wher)| format!("`{}` (first declared by {})", name, wher))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "the runtime calls C functions an `export` could still define — add them to EXPORT_RESERVED in \
+         typeck.rs and export_reserved_names in check.bx:\n{}",
+        missing.join("\n")
     );
 }

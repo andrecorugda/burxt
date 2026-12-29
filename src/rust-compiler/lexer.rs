@@ -77,6 +77,8 @@ pub enum Token {
     Dyn,
     /// `parallel f(shared, items)` — one call per element, on every core (spec/N12-PARALLEL.md).
     Parallel,
+    /// `export "c_name" function ...` — the function is also a C symbol (spec/A10.0-C-EXPORT.md).
+    Export,
     // type keywords
     TyInt,
     TyBool,
@@ -191,6 +193,7 @@ impl Token {
             Token::In => "`in`".to_string(),
             Token::Dyn => "`dynamic`".to_string(),
             Token::Parallel => "`parallel`".to_string(),
+            Token::Export => "`export`".to_string(),
             Token::Is => "`is`".to_string(),
             Token::SelfKw => "`self`".to_string(),
             Token::TyInt => "`Int`".to_string(),
@@ -906,6 +909,10 @@ impl<'a> Lexer<'a> {
             // messages instead. A keyword rather than a builtin because its operand is a function
             // NAME, which no ordinary argument can be.
             "parallel" => Token::Parallel,
+            // A10. `export "c_name" function ...`: the function is ALSO a plain C symbol. Reserved
+            // rather than contextual because it opens an item where a statement may also start,
+            // the reason `const` gives above.
+            "export" => Token::Export,
             "Int" => Token::TyInt,
             "Bool" => Token::TyBool,
             "String" => Token::TyString,

@@ -1,0 +1,4 @@
+// A10: the C name comes first, in quotes — it may differ from the Burxt one.
+export function size(n: Int) -> Int {
+    return n;
+}

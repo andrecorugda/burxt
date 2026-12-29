@@ -1,0 +1,4 @@
+// A10: a C symbol names one function, and C cannot supply a type argument.
+export "lib_same" function same<T>(x: T) -> T {
+    return x;
+}

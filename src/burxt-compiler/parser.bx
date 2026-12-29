@@ -2328,6 +2328,21 @@ function flag_associated(flags: Int) -> Int {
 function flag_claims_nothing(flags: Int) -> Int {
     return remainder(divide_floor(flags, 4096), 2);
 }
+// A10. `export "c_name"` — bit 13, the first free bit above `allocates nothing`. Set only on a free
+// function: `parse_item` refuses it before anything else.
+function flag_exported(flags: Int) -> Int {
+    return remainder(divide_floor(flags, 8192), 2);
+}
+
+// A10. The quoted C name of an exported function, whose name token is `name_token`: the token before
+// `function`, or before `pure function`. Read off the tokens rather than stored, because the grammar
+// fixes where it is (`parse_item` accepts nothing else) and a node has no free field to hold it.
+function (self: Unit) export_name_token(name_token: Int) -> Int {
+    if self.tokens[name_token - 2].kind == 124 {
+        return name_token - 3;
+    }
+    return name_token - 2;
+}
 
 // ---- expressions -------------------------------------------------------------
 // Precedence climbs the way the Rust parser's does: or, and, comparison, additive,
@@ -3862,12 +3877,37 @@ function (mutable self: Unit) parse_item(src: String) -> Int {
         let marked: Int = self.advance();
         self.pending_public = 32;
         let after: Int = self.kind_at(0);
-        if after != 102 && after != 109 && after != 110 && after != 112 && after != 124 {
+        if after != 102 && after != 109 && after != 110 && after != 112 && after != 124 && after != 138 {
             let complained: Int = self.complain(src,
                         "`public` describes a declaration a dependent package may reach — a `function`, "
                     + "`class`, `enum` or `interface`");
             return 0 - 1;
         }
+    }
+    // A10. `export "c_name"` before a free function — bit 8192 (bit 13, the first free one above
+    // `allocates nothing`), riding in `pending_public` so `parse_function` adds it with `public` and
+    // nothing else had to learn a new field. The quoted name is not stored: it is always the token
+    // just before `function` (or before `pure function`), and `export_name_token` reads it there.
+    // The same three refusals as `parser.rs`, each blaming the same token.
+    if self.kind_at(0) == 138 {
+        let marked: Int = self.advance();
+        if !self.at(4) || self.tokens[self.position].interpolated {
+            return self.complain(src, "the C name in quotes after `export`, then the function: "
+                    + "`export \"name\" function name(...) -> T \{ ... \}`");
+        }
+        let named: Int = self.advance();
+        let mutable function_at: Int = 0;
+        if self.kind_at(0) == 124 { function_at = 1; }
+        if self.kind_at(function_at) != 102 {
+            return self.complain(src, "`function` after `export \"...\"` — only a function can be "
+                    + "called from C");
+        }
+        if self.kind_at(function_at + 1) == 29 {
+            return self.complain(src, "a free function after `export \"...\"`, not a method — C has "
+                    + "no way to pass a receiver. Export a free function that takes what the method "
+                    + "needs and calls it");
+        }
+        self.pending_public += 8192;
     }
     let k: Int = self.kind_at(0);
     if k == 124 {                                    // pure function

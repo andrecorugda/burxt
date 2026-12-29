@@ -1,0 +1,1 @@
+`same` is generic, and a C symbol names exactly one function — C cannot supply a type argument. Export a function with concrete types that calls `same`.

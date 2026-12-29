@@ -1,0 +1,1 @@
+`export "bh-open"` is not a name C can call: a C symbol is ASCII letters, digits and `_`, and does not start with a digit. Write it the way a C header would, e.g. `export "bh_open"`.

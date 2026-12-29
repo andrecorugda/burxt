@@ -1,0 +1,1 @@
+parameter `name` of exported function `greet` is String, which C cannot pass: an export takes and returns Int (int64_t), Bool (bool), CPointer (void *) or a Handle (int64_t). Take a CPointer and copy the text in with `c_string_at(p)`, so the function owns what it reads.

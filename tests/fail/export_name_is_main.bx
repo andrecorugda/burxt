@@ -1,0 +1,4 @@
+// A10: `main` is where the C program that links the library starts.
+export "main" function start(n: Int) -> Int {
+    return n;
+}

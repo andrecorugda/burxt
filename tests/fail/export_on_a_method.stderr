@@ -1,0 +1,1 @@
+`export "lib_bump"` goes on a free function, not a method: C has no way to pass a receiver. Export a free function that takes what the method needs and calls it

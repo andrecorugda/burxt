@@ -651,6 +651,10 @@ pub struct FnDef {
     pub body: Vec<Stmt>,
     /// Where this item was written, for errors about the item itself.
     pub span: Span,
+    /// A10. `export "c_name" function ...`: the C symbol this function is also reachable as, and
+    /// where the quoted name was written (a refusal about the name points at it). `None` for every
+    /// function that did not ask, which is every function written before A10.
+    pub export: Option<(String, Span)>,
 }
 
 /// `fn (self: Type) name(parameters) -> ret { body }` — a method: a function in

@@ -1,0 +1,4 @@
+// A10: C reserves `__name` and `_Name` for its own implementation.
+export "__open" function open(n: Int) -> Int {
+    return n;
+}

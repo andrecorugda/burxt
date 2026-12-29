@@ -1,0 +1,5 @@
+// A10: one C symbol cannot be both a function this program calls and one it defines.
+external function strdup(text: String) -> CPointer;
+export "strdup" function copy(n: Int) -> Int {
+    return n;
+}

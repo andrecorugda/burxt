@@ -1,0 +1,1 @@
+`export "strdup"` would DEFINE `strdup`, and this program already declares `external function strdup` — a C function it calls. One C symbol cannot be both. Give the export a name of its own, e.g. `export "mylib_strdup"`.

@@ -938,8 +938,289 @@ function clone_runtime_without_threads_text() -> String {
             + "\}\n";
 }
 
+// A10: the C export runtime, appended to a module with any `export`. The same text is
+// `EXPORT_RUNTIME` in `codegen.rs`; `the_export_runtime_is_the_same_text_in_both_compilers` holds them
+// equal, as it does the clone runtime above.
+function export_runtime_text() -> String {
+    return ""
+            + "; ---- A10 C export runtime (shared by both compilers) ----\n"
+            + "@burxt.lib.frame = thread_local global ptr null\n"
+            + "@burxt.lib.used = thread_local global i64 0\n"
+            + "@burxt.lib.status = thread_local global i32 0\n"
+            + "@burxt.lib.failed = thread_local global i1 false\n"
+            + "@burxt.lib.text = thread_local global [4096 x i8] zeroinitializer\n"
+            + "@burxt.lib.error = thread_local global [4096 x i8] zeroinitializer\n"
+            + "@burxt.lib.exit_msg = private unnamed_addr constant [117 x i8] c\"burxt: the call ended with exit(%d), and a library cannot end the program that called it, so the call failed instead\\00\"\n"
+            + "@stderr = external global ptr\n"
+            + "\n"
+            + "declare i32 @_setjmp(ptr) returns_twice\n"
+            + "declare void @_longjmp(ptr, i32) noreturn\n"
+            + "declare void @exit(i32) noreturn\n"
+            + "declare i64 @write(i32, ptr, i64)\n"
+            + "declare i64 @strlen(ptr)\n"
+            + "declare i32 @fputs(ptr, ptr)\n"
+            + "declare i32 @snprintf(ptr, i64, ptr, ...)\n"
+            + "declare i32 @vsnprintf(ptr, i64, ptr, ptr)\n"
+            + "declare i32 @vfprintf(ptr, ptr, ptr)\n"
+            + "declare i32 @vdprintf(i32, ptr, ptr)\n"
+            + "declare i64 @pthread_self()\n"
+            + "declare i32 @pthread_getattr_np(i64, ptr)\n"
+            + "declare i32 @pthread_attr_getstack(ptr, ptr, ptr)\n"
+            + "declare i32 @pthread_attr_destroy(ptr)\n"
+            + "declare void @llvm.va_start(ptr)\n"
+            + "declare void @llvm.va_end(ptr)\n"
+            + "declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)\n"
+            + "\n"
+            + "; Every exported call starts here: remember the enclosing call's frame (a C callback can call back\n"
+            + "; in), hand anything the enclosing call wrote to standard error on to it, and on this thread's first\n"
+            + "; call find where its stack ends. The answer is the stack floor every Burxt function checks.\n"
+            + "define i64 @burxt.lib.enter(ptr %frame, i64 %floor) \{\n"
+            + "entry:\n"
+            + "  %attr = alloca [16 x i64], align 16\n"
+            + "  %low = alloca ptr\n"
+            + "  %size = alloca i64\n"
+            + "  %here = alloca i8\n"
+            + "  %prev = load ptr, ptr @burxt.lib.frame\n"
+            + "  %slot = getelementptr i64, ptr %frame, i64 64\n"
+            + "  store ptr %prev, ptr %slot\n"
+            + "  call void @burxt.lib.flush()\n"
+            + "  store ptr %frame, ptr @burxt.lib.frame\n"
+            + "  store i1 false, ptr @burxt.lib.failed\n"
+            + "  %set = icmp ne i64 %floor, 0\n"
+            + "  br i1 %set, label %keep, label %measure\n"
+            + "keep:\n"
+            + "  ret i64 %floor\n"
+            + "measure:\n"
+            + "  %self = call i64 @pthread_self()\n"
+            + "  %got = call i32 @pthread_getattr_np(i64 %self, ptr %attr)\n"
+            + "  %refused = icmp ne i32 %got, 0\n"
+            + "  br i1 %refused, label %guess, label %read\n"
+            + "read:\n"
+            + "  %asked = call i32 @pthread_attr_getstack(ptr %attr, ptr %low, ptr %size)\n"
+            + "  %freed = call i32 @pthread_attr_destroy(ptr %attr)\n"
+            + "  %unknown = icmp ne i32 %asked, 0\n"
+            + "  br i1 %unknown, label %guess, label %bounds\n"
+            + "bounds:\n"
+            + "  %bottom = load ptr, ptr %low\n"
+            + "  %base = ptrtoint ptr %bottom to i64\n"
+            + "  %bytes = load i64, ptr %size\n"
+            + "  %quarter = udiv i64 %bytes, 4\n"
+            + "  %small = icmp ult i64 %quarter, 131072\n"
+            + "  %margin = select i1 %small, i64 %quarter, i64 131072\n"
+            + "  %measured = add i64 %base, %margin\n"
+            + "  ret i64 %measured\n"
+            + "guess:\n"
+            + "  %sp = ptrtoint ptr %here to i64\n"
+            + "  %guessed = sub i64 %sp, 458752\n"
+            + "  ret i64 %guessed\n"
+            + "\}\n"
+            + "\n"
+            + "; A call that returned: what it wrote to standard error goes there now, and no error stands.\n"
+            + "define void @burxt.lib.leave(ptr %frame) \{\n"
+            + "entry:\n"
+            + "  call void @burxt.lib.flush()\n"
+            + "  %slot = getelementptr i64, ptr %frame, i64 64\n"
+            + "  %prev = load ptr, ptr %slot\n"
+            + "  store ptr %prev, ptr @burxt.lib.frame\n"
+            + "  store i1 false, ptr @burxt.lib.failed\n"
+            + "  ret void\n"
+            + "\}\n"
+            + "\n"
+            + "; A call that failed: what it wrote to standard error, less one final newline, is the message\n"
+            + "; `burxt_last_error` answers. A call that asked to end the process and said nothing gets a sentence.\n"
+            + "define void @burxt.lib.fail(ptr %frame) \{\n"
+            + "entry:\n"
+            + "  %slot = getelementptr i64, ptr %frame, i64 64\n"
+            + "  %prev = load ptr, ptr %slot\n"
+            + "  store ptr %prev, ptr @burxt.lib.frame\n"
+            + "  store i1 true, ptr @burxt.lib.failed\n"
+            + "  %n = load i64, ptr @burxt.lib.used\n"
+            + "  store i64 0, ptr @burxt.lib.used\n"
+            + "  %said = icmp ugt i64 %n, 0\n"
+            + "  br i1 %said, label %copy, label %status\n"
+            + "copy:\n"
+            + "  %lastat = sub i64 %n, 1\n"
+            + "  %lastp = getelementptr i8, ptr @burxt.lib.text, i64 %lastat\n"
+            + "  %last = load i8, ptr %lastp\n"
+            + "  %newline = icmp eq i8 %last, 10\n"
+            + "  %m = select i1 %newline, i64 %lastat, i64 %n\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr @burxt.lib.error, ptr @burxt.lib.text, i64 %m, i1 false)\n"
+            + "  %end = getelementptr i8, ptr @burxt.lib.error, i64 %m\n"
+            + "  store i8 0, ptr %end\n"
+            + "  ret void\n"
+            + "status:\n"
+            + "  %code = load i32, ptr @burxt.lib.status\n"
+            + "  %w = call i32 (ptr, i64, ptr, ...) @snprintf(ptr @burxt.lib.error, i64 4096, ptr @burxt.lib.exit_msg, i32 %code)\n"
+            + "  ret void\n"
+            + "\}\n"
+            + "\n"
+            + "; Every runtime error, and every `exit`, ends here. Outside an exported call it is `exit`; inside one\n"
+            + "; it returns to that call's wrapper, which returns to the C caller.\n"
+            + "define void @burxt.lib.exit(i32 %code) noreturn \{\n"
+            + "entry:\n"
+            + "  %frame = load ptr, ptr @burxt.lib.frame\n"
+            + "  %outside = icmp eq ptr %frame, null\n"
+            + "  br i1 %outside, label %really, label %unwind\n"
+            + "really:\n"
+            + "  call void @exit(i32 %code)\n"
+            + "  unreachable\n"
+            + "unwind:\n"
+            + "  store i32 %code, ptr @burxt.lib.status\n"
+            + "  call void @_longjmp(ptr %frame, i32 1)\n"
+            + "  unreachable\n"
+            + "\}\n"
+            + "\n"
+            + "; The message of the most recent exported call on this thread, or null when it returned.\n"
+            + "define ptr @burxt_last_error() \{\n"
+            + "entry:\n"
+            + "  %failed = load i1, ptr @burxt.lib.failed\n"
+            + "  %message = select i1 %failed, ptr @burxt.lib.error, ptr null\n"
+            + "  ret ptr %message\n"
+            + "\}\n"
+            + "\n"
+            + "define void @burxt.lib.flush() \{\n"
+            + "entry:\n"
+            + "  %n = load i64, ptr @burxt.lib.used\n"
+            + "  %none = icmp eq i64 %n, 0\n"
+            + "  br i1 %none, label %done, label %out\n"
+            + "out:\n"
+            + "  %w = call i64 @write(i32 2, ptr @burxt.lib.text, i64 %n)\n"
+            + "  store i64 0, ptr @burxt.lib.used\n"
+            + "  br label %done\n"
+            + "done:\n"
+            + "  ret void\n"
+            + "\}\n"
+            + "\n"
+            + "define void @burxt.lib.keep(ptr %bytes, i64 %n) \{\n"
+            + "entry:\n"
+            + "  %used = load i64, ptr @burxt.lib.used\n"
+            + "  %total = add i64 %used, %n\n"
+            + "  %over = icmp ugt i64 %total, 4095\n"
+            + "  br i1 %over, label %room, label %copy\n"
+            + "room:\n"
+            + "  call void @burxt.lib.flush()\n"
+            + "  br label %copy\n"
+            + "copy:\n"
+            + "  %at = load i64, ptr @burxt.lib.used\n"
+            + "  %space = sub i64 4095, %at\n"
+            + "  %fits = icmp ult i64 %n, %space\n"
+            + "  %m = select i1 %fits, i64 %n, i64 %space\n"
+            + "  %to = getelementptr i8, ptr @burxt.lib.text, i64 %at\n"
+            + "  call void @llvm.memcpy.p0.p0.i64(ptr %to, ptr %bytes, i64 %m, i1 false)\n"
+            + "  %after = add i64 %at, %m\n"
+            + "  store i64 %after, ptr @burxt.lib.used\n"
+            + "  ret void\n"
+            + "\}\n"
+            + "\n"
+            + "define i32 @burxt.lib.format(ptr %format, ptr %ap) \{\n"
+            + "entry:\n"
+            + "  %used = load i64, ptr @burxt.lib.used\n"
+            + "  %crowded = icmp ugt i64 %used, 2047\n"
+            + "  br i1 %crowded, label %room, label %put\n"
+            + "room:\n"
+            + "  call void @burxt.lib.flush()\n"
+            + "  br label %put\n"
+            + "put:\n"
+            + "  %at = load i64, ptr @burxt.lib.used\n"
+            + "  %space = sub i64 4096, %at\n"
+            + "  %to = getelementptr i8, ptr @burxt.lib.text, i64 %at\n"
+            + "  %n = call i32 @vsnprintf(ptr %to, i64 %space, ptr %format, ptr %ap)\n"
+            + "  %wide = sext i32 %n to i64\n"
+            + "  %negative = icmp slt i64 %wide, 0\n"
+            + "  %n1 = select i1 %negative, i64 0, i64 %wide\n"
+            + "  %most = sub i64 %space, 1\n"
+            + "  %cut = icmp ugt i64 %n1, %most\n"
+            + "  %n2 = select i1 %cut, i64 %most, i64 %n1\n"
+            + "  %after = add i64 %at, %n2\n"
+            + "  store i64 %after, ptr @burxt.lib.used\n"
+            + "  ret i32 %n\n"
+            + "\}\n"
+            + "\n"
+            + "; Writes to standard error during an exported call are held, not written: they are the message if\n"
+            + "; the call fails, and are written when it returns. Every other stream, and every write outside a\n"
+            + "; call, goes straight through.\n"
+            + "define i32 @burxt.lib.fputs(ptr %text, ptr %stream) \{\n"
+            + "entry:\n"
+            + "  %frame = load ptr, ptr @burxt.lib.frame\n"
+            + "  %outside = icmp eq ptr %frame, null\n"
+            + "  br i1 %outside, label %pass, label %which\n"
+            + "which:\n"
+            + "  %err = load ptr, ptr @stderr\n"
+            + "  %other = icmp ne ptr %stream, %err\n"
+            + "  br i1 %other, label %pass, label %hold\n"
+            + "pass:\n"
+            + "  %r = call i32 @fputs(ptr %text, ptr %stream)\n"
+            + "  ret i32 %r\n"
+            + "hold:\n"
+            + "  %n = call i64 @strlen(ptr %text)\n"
+            + "  call void @burxt.lib.keep(ptr %text, i64 %n)\n"
+            + "  ret i32 1\n"
+            + "\}\n"
+            + "\n"
+            + "define i32 @burxt.lib.fprintf(ptr %stream, ptr %format, ...) \{\n"
+            + "entry:\n"
+            + "  %ap = alloca [4 x i64], align 16\n"
+            + "  call void @llvm.va_start(ptr %ap)\n"
+            + "  %frame = load ptr, ptr @burxt.lib.frame\n"
+            + "  %outside = icmp eq ptr %frame, null\n"
+            + "  br i1 %outside, label %pass, label %which\n"
+            + "which:\n"
+            + "  %err = load ptr, ptr @stderr\n"
+            + "  %other = icmp ne ptr %stream, %err\n"
+            + "  br i1 %other, label %pass, label %hold\n"
+            + "pass:\n"
+            + "  %r = call i32 @vfprintf(ptr %stream, ptr %format, ptr %ap)\n"
+            + "  call void @llvm.va_end(ptr %ap)\n"
+            + "  ret i32 %r\n"
+            + "hold:\n"
+            + "  %n = call i32 @burxt.lib.format(ptr %format, ptr %ap)\n"
+            + "  call void @llvm.va_end(ptr %ap)\n"
+            + "  ret i32 %n\n"
+            + "\}\n"
+            + "\n"
+            + "define i32 @burxt.lib.dprintf(i32 %fd, ptr %format, ...) \{\n"
+            + "entry:\n"
+            + "  %ap = alloca [4 x i64], align 16\n"
+            + "  call void @llvm.va_start(ptr %ap)\n"
+            + "  %frame = load ptr, ptr @burxt.lib.frame\n"
+            + "  %outside = icmp eq ptr %frame, null\n"
+            + "  %other = icmp ne i32 %fd, 2\n"
+            + "  %straight = or i1 %outside, %other\n"
+            + "  br i1 %straight, label %pass, label %hold\n"
+            + "pass:\n"
+            + "  %r = call i32 @vdprintf(i32 %fd, ptr %format, ptr %ap)\n"
+            + "  call void @llvm.va_end(ptr %ap)\n"
+            + "  ret i32 %r\n"
+            + "hold:\n"
+            + "  %n = call i32 @burxt.lib.format(ptr %format, ptr %ap)\n"
+            + "  call void @llvm.va_end(ptr %ap)\n"
+            + "  ret i32 %n\n"
+            + "\}\n";
+}
+
 // Every occurrence of `from` in `text`, replaced. Runs are copied whole and joined pairwise, so a
 // large module costs a few passes, not one copy per match.
+// The pieces, joined pairwise for the reason `replace_every` gives.
+function joined_pairwise(start: [String]) -> String {
+    if len(start) == 0 {
+        return "";
+    }
+    let mutable pieces: [String] = start;
+    while len(pieces) > 1 {
+        let mutable merged: [String] = [];
+        let mutable k: Int = 0;
+        while k + 1 < len(pieces) {
+            let pair: Int = push(merged, pieces[k] + pieces[k + 1]);
+            k += 2;
+        }
+        if k < len(pieces) {
+            let odd: Int = push(merged, pieces[k]);
+        }
+        pieces = merged;
+    }
+    return pieces[0];
+}
+
 function replace_every(text: String, from: String, to: String) -> String {
     let mutable pieces: [String] = [];
     let n: Int = len(text);
@@ -994,10 +1275,14 @@ function (mutable self: Unit) clone_runtime_applied(text: String, threads: Bool)
     out = replace_every(out, "@burxt.handle.generation = global", "@burxt.handle.generation = thread_local global");
     out = replace_every(out, "@burxt.handle.tag = global", "@burxt.handle.tag = thread_local global");
     out = replace_every(out, "@burxt.handle.next = global", "@burxt.handle.next = thread_local global");
-    // The runtime declares the libc it calls. A function the module already names is declared there
-    // already, with the same type, and LLVM refuses a name declared twice — so the runtime's own
-    // declaration of it is dropped.
-    let runtime: String = clone_runtime_text();
+    return with_runtime(out, clone_runtime_text());
+}
+
+// `out` with `runtime` appended. The runtime declares the libc it calls. A function the module
+// already names is declared there already, with the same type, and LLVM refuses a name declared
+// twice — so the runtime's own declaration of it is dropped. Shared by the clone runtime (N12) and
+// the export runtime (A10).
+function with_runtime(out: String, runtime: String) -> String {
     let mutable kept: [String] = [];
     let mutable line_start: Int = 0;
     let mutable j: Int = 0;
@@ -5222,7 +5507,239 @@ function (mutable self: Unit) emit_function(src: String, index: Int, suffix: Str
     return 1;
 }
 
-function (mutable self: Unit) emit_module(src: String) -> Int {
+// ---- A10: functions C can call ----------------------------------------------------------------
+
+// The C type of a Burxt type in an export: Bool is C's `bool`, CPointer is `void *`, and Int and a
+// Handle are `int64_t`. The checker has already refused everything else.
+function export_c_type(kind: Int) -> String {
+    if kind == 41 { return "i1"; }
+    if kind == 51 { return "ptr"; }
+    return "i64";
+}
+
+// The wrapper `gen_export_wrapper` in `codegen.rs` builds, written as text. A Burxt function here
+// takes and returns i64 for every scalar, so a Bool is widened going in and narrowed coming out, and
+// a pointer becomes an integer and back.
+function (mutable self: Unit) export_wrapper(src: String, index: Int) -> String {
+    let item: Node = self.nodes[index];
+    let name: Token = self.tokens[item.token];
+    let quoted: Token = self.tokens[self.export_name_token(item.token)];
+    let c_name: String = substring(src, quoted.start + 1, quoted.length - 2);
+    let params: Node = self.nodes[item.a];
+    let signature_node: Node = self.nodes[item.c];
+    let answers: Int = self.declared_type(src, signature_node.c).kind;
+    let mutable header: String = "";
+    let mutable passed: String = "";
+    let mutable widen: String = "";
+    let mutable p: Int = 0;
+    while p < params.b {
+        let param: Node = self.nodes[self.children[params.a + p]];
+        let kind: Int = self.declared_type(src, param.a).kind;
+        if p > 0 {
+            header += ", ";
+            passed += ", ";
+        }
+        let own: String = "%p" + to_string(p);
+        if kind == 41 {
+            header += "i1 zeroext " + own;
+            widen += "  %w" + to_string(p) + " = zext i1 " + own + " to i64\n";
+            passed += "i64 %w" + to_string(p);
+        } else if kind == 51 {
+            header += "ptr " + own;
+            widen += "  %w" + to_string(p) + " = ptrtoint ptr " + own + " to i64\n";
+            passed += "i64 %w" + to_string(p);
+        } else {
+            header += "i64 " + own;
+            passed += "i64 " + own;
+        }
+        p += 1;
+    }
+    let mutable returned: String = "i64";
+    let mutable finish: String = "  ret i64 %value\n";
+    let mutable nothing: String = "  ret i64 0\n";
+    if answers == 41 {
+        returned = "zeroext i1";
+        finish = "  %truth = icmp ne i64 %value, 0\n  ret i1 %truth\n";
+        nothing = "  ret i1 false\n";
+    }
+    if answers == 51 {
+        returned = "ptr";
+        finish = "  %address = inttoptr i64 %value to ptr\n  ret ptr %address\n";
+        nothing = "  ret ptr null\n";
+    }
+    return "define " + returned + " @burxt.export." + c_name + "(" + header + ") \{\n"
+            + "entry:\n"
+            + "  %frame = alloca [72 x i64], align 16\n"
+            + "  %floor = load i64, ptr @burxt.stack_floor\n"
+            + "  %entered = call i64 @burxt.lib.enter(ptr %frame, i64 %floor)\n"
+            + "  store i64 %entered, ptr @burxt.stack_floor\n"
+            + "  %jumped = call i32 @_setjmp(ptr %frame)\n"
+            + "  %first = icmp eq i32 %jumped, 0\n"
+            + "  br i1 %first, label %run, label %failed\n"
+            + "run:\n"
+            + widen
+            + "  %value = call i64 @" + substring(src, name.start, name.length) + "(" + passed + ")\n"
+            + "  call void @burxt.lib.leave(ptr %frame)\n"
+            + finish
+            + "failed:\n"
+            + "  call void @burxt.lib.fail(ptr %frame)\n"
+            + nothing
+            + "\}\n\n";
+}
+
+// Whether the module has any `export`.
+function (self: Unit) exports_any() -> Bool {
+    let mutable i: Int = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 && flag_exported(item.value) == 1 {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// A module with any `export`, once the target is known: its per-thread state made thread-local, its
+// runtime errors routed through `burxt.lib.exit` and its writes to standard error through the
+// wrappers that hold them, any Burxt function whose symbol a C name would take moved to `@bx.<name>`,
+// the wrappers given their C names, and the runtime appended. `link_export_runtime` in `codegen.rs`.
+// Anything else is returned unchanged, byte for byte.
+function (mutable self: Unit) export_runtime_applied(src: String, text: String, library: Bool) -> String {
+    if !library && !self.exports_any() {
+        return text;
+    }
+    let mutable out: String = text;
+    out = replace_every(out, "call void @exit(", "call void @burxt.lib.exit(");
+    out = replace_every(out, "call i32 (i32, ptr, ...) @dprintf(", "call i32 (i32, ptr, ...) @burxt.lib.dprintf(");
+    out = replace_every(out, "call i32 (ptr, ptr, ...) @fprintf(", "call i32 (ptr, ptr, ...) @burxt.lib.fprintf(");
+    out = replace_every(out, "call i32 @fputs(", "call i32 @burxt.lib.fputs(");
+    out = replace_every(out, "@burxt.chunks = global", "@burxt.chunks = thread_local global");
+    out = replace_every(out, "@burxt.chunk_shift = global", "@burxt.chunk_shift = thread_local global");
+    out = replace_every(out, "@burxt.bump = global", "@burxt.bump = thread_local global");
+    out = replace_every(out, "@burxt.stack_floor = global", "@burxt.stack_floor = thread_local global");
+    out = replace_every(out, "@burxt.handle.where = global", "@burxt.handle.where = thread_local global");
+    out = replace_every(out, "@burxt.handle.generation = global", "@burxt.handle.generation = thread_local global");
+    out = replace_every(out, "@burxt.handle.tag = global", "@burxt.handle.tag = thread_local global");
+    out = replace_every(out, "@burxt.handle.next = global", "@burxt.handle.next = thread_local global");
+    // Every C name that is also the bare symbol of a Burxt function takes that symbol; the function
+    // moves to `@bx.<name>`, and every call to it with it. Only lines that do not open with `@` are
+    // touched: those are the global definitions, where a string constant could hold the same bytes.
+    let mutable i: Int = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 && flag_exported(item.value) == 1 {
+            let quoted: Token = self.tokens[self.export_name_token(item.token)];
+            let c_name: String = substring(src, quoted.start + 1, quoted.length - 2);
+            if self.find_function(src, quoted.start + 1, quoted.length - 2) >= 0 {
+                out = renamed_outside_globals(out, "@" + c_name + "(", "@bx." + c_name + "(");
+            }
+        }
+        i += 1;
+    }
+    out = replace_every(out, "@burxt.export.", "@");
+    out = with_runtime(out, export_runtime_text());
+    if library {
+        out = self.library_internalized(src, out);
+    }
+    return out;
+}
+
+// A10. A library's object defines exactly its exports and `burxt_last_error`: every other function
+// and global is made internal, so a C program that links it can use any name it likes. Stage-1 names
+// a Burxt function by its bare name, so without this a library with a `depth` would collide with a
+// C `depth`. `write_object_for` in `codegen.rs` does the same for stage-0.
+function (mutable self: Unit) library_internalized(src: String, text: String) -> String {
+    let mutable public_names: [String] = ["burxt_last_error"];
+    let mutable i: Int = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 && flag_exported(item.value) == 1 {
+            let quoted: Token = self.tokens[self.export_name_token(item.token)];
+            let kept: Int = push(public_names, substring(src, quoted.start + 1, quoted.length - 2));
+        }
+        i += 1;
+    }
+    let mutable pieces: [String] = [];
+    let mutable line_start: Int = 0;
+    let mutable j: Int = 0;
+    while j < len(text) {
+        if byte_at(text, j) == 10 || j + 1 == len(text) {
+            let line: String = substring(text, line_start, j - line_start + 1);
+            let added: Int = push(pieces, internalized_line(line, public_names));
+            line_start = j + 1;
+        }
+        j += 1;
+    }
+    return joined_pairwise(pieces);
+}
+
+// One line of a library module: a function definition or a global with an initializer gains
+// `internal`, unless it is one of `public_names` or already has a linkage of its own.
+function internalized_line(line: String, public_names: [String]) -> String {
+    if len(line) > 7 && substring(line, 0, 7) == "define " {
+        let at: Int = index_of_byte(line, 64);
+        let paren: Int = index_of_byte(line, 40);
+        if at < 0 || paren < at {
+            return line;
+        }
+        let symbol: String = substring(line, at + 1, paren - at - 1);
+        for name in public_names {
+            if name == symbol {
+                return line;
+            }
+        }
+        if contains_word(line, " internal ") || contains_word(line, " private ") {
+            return line;
+        }
+        return "define internal " + substring(line, 7, len(line) - 7);
+    }
+    if len(line) > 1 && byte_at(line, 0) == 64 {
+        if contains_word(line, " = global ") {
+            return replace_every(line, " = global ", " = internal global ");
+        }
+        if contains_word(line, " = thread_local global ") {
+            return replace_every(line, " = thread_local global ", " = internal thread_local global ");
+        }
+    }
+    return line;
+}
+
+// Whether `needle` occurs anywhere in `text`.
+function contains_word(text: String, needle: String) -> Bool {
+    let mutable i: Int = 0;
+    while i + len(needle) <= len(text) {
+        if byte_at(text, i) == byte_at(needle, 0) && substring(text, i, len(needle)) == needle {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// `text` with every `from` replaced by `to`, except on lines that begin with `@`.
+function renamed_outside_globals(text: String, from: String, to: String) -> String {
+    let mutable pieces: [String] = [];
+    let mutable line_start: Int = 0;
+    let mutable j: Int = 0;
+    while j <= len(text) {
+        if j == len(text) || byte_at(text, j) == 10 {
+            let mutable line: String = substring(text, line_start, j - line_start);
+            if j < len(text) {
+                line = substring(text, line_start, j - line_start + 1);
+            }
+            if len(line) > 0 && byte_at(line, 0) != 64 {
+                line = replace_every(line, from, to);
+            }
+            let kept: Int = push(pieces, line);
+            line_start = j + 1;
+        }
+        j += 1;
+    }
+    return joined_pairwise(pieces);
+}
+
+function (mutable self: Unit) emit_module(src: String, library: Bool) -> Int {
     // The CHECKER handles generic applications: parameters resolve lazily as comparison
     // recurses, and a field's type is resolved deeply where it is read. LAYOUT is the part
     // that cannot be lazy — `Option<Int>` needs its own tag-and-payload sizing, one copy per
@@ -5290,7 +5807,22 @@ function (mutable self: Unit) emit_module(src: String) -> Int {
         i += 1;
     }
 
-    // Then main, which is the top-level statements in order.
+    // A10. One C-ABI wrapper per `export`. Written under `@burxt.export.<name>` and renamed to the
+    // plain C name by `export_runtime_applied`, after it has moved any Burxt function whose symbol
+    // the C name would take — stage-1 names a Burxt function by its bare name, so
+    // `export "open" function open` would otherwise define `@open` twice.
+    i = 0;
+    while i < len(self.items) {
+        let item: Node = self.nodes[self.items[i]];
+        if item.kind == 80 && flag_exported(item.value) == 1 {
+            let wrapped: Int = self.write_module(self.export_wrapper(src, self.items[i]));
+        }
+        i += 1;
+    }
+
+    // Then main, which is the top-level statements in order — unless this is a library, which has
+    // none (`--library` refuses them) and must not define the `main` of the program that links it.
+    if !library {
     let opened: Int = self.open_function("define i32 @main(i32 %argc, ptr %argv) \{\nentry:\n");
     // The arguments are recorded once, where they arrive, so `argument(n)` is a load rather
     // than a parameter threaded through every function that might want it.
@@ -5316,6 +5848,7 @@ function (mutable self: Unit) emit_module(src: String) -> Int {
         i += 1;
     }
     let closed: Int = self.close_function("  ret i32 0\n\}\n");
+    }
 
     // The work list, drained to a fixpoint. Every call emitted above added the instance it
     // needs; emitting those bodies discovers the instances THEY need, so the list grows while it

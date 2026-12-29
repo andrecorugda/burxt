@@ -1,0 +1,7 @@
+// A10: one C symbol names one function.
+export "lib_size" function size_of_a(n: Int) -> Int {
+    return n;
+}
+export "lib_size" function size_of_b(n: Int) -> Int {
+    return n + 1;
+}

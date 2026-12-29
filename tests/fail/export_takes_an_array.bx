@@ -1,0 +1,6 @@
+// A10: C has no Burxt array; bytes cross as a pointer and a length, read with `c_bytes_at`.
+export "lib_sum" function sum(xs: [Int]) -> Int {
+    let mutable total: Int = 0;
+    for x in xs { total += x; }
+    return total;
+}

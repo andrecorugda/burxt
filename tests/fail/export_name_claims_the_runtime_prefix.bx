@@ -1,0 +1,4 @@
+// A10: `burxt...` names belong to the runtime, which already defines `burxt_last_error`.
+export "burxt_last_error" function last(n: Int) -> Int {
+    return n;
+}
