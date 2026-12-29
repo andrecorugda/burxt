@@ -25,6 +25,16 @@ on:
   # change to the packaging works before it is permanent. Doubly so now: a four-host matrix has
   # three hosts nobody can test on a laptop.
   workflow_dispatch:
+    inputs:
+      without:
+        # 1.13.0: GitHub had no macOS arm64 runner for three attempts ("The job was not acquired
+        # by Runner of type hosted even after multiple attempts", with a notice on capacity), so
+        # the tag's run could not publish. A tag's workflow is fixed at the tag, and a published
+        # tag is never moved, so the way out is a dispatch from the same commit that leaves the
+        # unschedulable host out and says so in the release, then attaching its artefact by hand.
+        description: "A host to leave out (e.g. darwin-arm64), only when GitHub cannot schedule it"
+        required: false
+        default: ""
 
 jobs:
   tarball:
@@ -41,6 +51,8 @@ jobs:
       # them, which is the opposite of what a matrix is for.
       fail-fast: false
       matrix:
+        exclude:
+          - name: ${{ inputs.without }}
         include:
           - name: linux-x86_64
             # Pinned to match linux-arm64. `ubuntu-latest` became 26.04 in December 2026, which
@@ -269,6 +281,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        exclude:
+          - name: ${{ inputs.without }}
         include:
           - { name: linux-x86_64, runs-on: ubuntu-24.04 }
           - { name: darwin-arm64, runs-on: macos-15 }
@@ -426,10 +440,11 @@ jobs:
 
       # Four tarballs, or something silently did not build. Without this the release would happily
       # publish one platform and look complete.
-      - name: There must be four tarballs
+      - name: There must be four tarballs, or three with one named in `without`
         run: |
+          want=4; [ -n "${{ inputs.without }}" ] && want=3
           count=$(ls upload/burxt-*.tar.gz | wc -l)
-          [ "$count" -eq 4 ] || { echo "expected 4 tarballs, found $count:"; ls -1 upload/; exit 1; }
+          [ "$count" -eq "$want" ] || { echo "expected $want tarballs, found $count:"; ls -1 upload/; exit 1; }
           [ -f upload/burxt-windows-x86_64.zip ] || { echo "no Windows zip"; ls -1 upload/; exit 1; }
 
       - uses: actions/upload-artifact@v4
