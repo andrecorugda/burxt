@@ -9167,9 +9167,22 @@ impl<'ctx> CodeGen<'ctx> {
         // a process-wide LLVM option, so it is set once; giving it twice is an error. Measured
         // 2026-12-29 against Blood 0.0.25: collatz 9% faster than Blood (the default layout was 3%
         // slower), churn, sieve and fib unchanged. Stage-1 passes the same flag to `llc`.
+        //
+        // **Conditional jumps kept off 32-byte boundaries** (`-x86-align-branch`). Skylake-family
+        // CPUs carry Intel's JCC erratum: a jump that crosses or ends on a 32-byte boundary is
+        // evicted from the decoded-instruction cache, and a hot loop that happens to sit there runs
+        // from the slow decoders. Padding moves it. Measured 2026-12-29, 9 interleaved runs pinned
+        // to one core: collatz 21% faster on a Skylake Xeon (1405 to 1111 ms), about 1.5% slower on
+        // an Intel Core Ultra 7 155H, churn, sieve and fib level on both. Every machine still gets
+        // the same bytes; the option only pads x86 code and is inert for every other target.
         static LAYOUT: std::sync::Once = std::sync::Once::new();
         LAYOUT.call_once(|| {
-            let args = [c"burxt".as_ptr(), c"-enable-ext-tsp-block-placement".as_ptr()];
+            let args = [
+                c"burxt".as_ptr(),
+                c"-enable-ext-tsp-block-placement".as_ptr(),
+                c"-x86-align-branch-boundary=32".as_ptr(),
+                c"-x86-align-branch=jcc".as_ptr(),
+            ];
             unsafe {
                 inkwell::llvm_sys::support::LLVMParseCommandLineOptions(
                     args.len() as i32,
