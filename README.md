@@ -77,9 +77,25 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.12.0
+## Status — 1.13.0
 
-**Released.** 1.12.0 runs a pure function on every core with the same answer as the plain loop, and
+**Released.** 1.13.0 makes comet's page 12% smaller, and Black Hole's decoder still knows no format.
+
+- **Black Hole reads WebAssembly in the packer.** `blackhole_pack` splits a module's code into
+  streams by kind and writes a table of how to stitch them back; the decoder follows the table and
+  knows nothing of WebAssembly. comet's 923 KB module packs to 132,873 bytes in fast mode, against
+  151,043 before and brotli -q11's 154,124. [N10 §19](spec/N10-BLACKHOLE.md) has the layout.
+- **`blackhole_unpack_any`**, a second, native decoder: everything the small one opens, plus the
+  max mode (context mixing, 17-22% smaller than brotli -q11 on every corpus measured, slow to open)
+  and segments opened on every core (245 MB/s on 22). `blackhole_unpack` stays the one a page loads.
+- **Jumps kept off 32-byte boundaries** by both compilers, for Skylake-family processors' JCC
+  erratum: collatz 21% faster on a Skylake Xeon, about 1.5% slower on a newer Intel core, the same
+  bytes on every machine. [The benchmarks page](https://burxt-lang.org/benchmarks.html) has both
+  machines against Blood, Rust, C#, Node and Python.
+- **Fixed**: `print` on a growable array reached the code generator in the Rust-written compiler;
+  it is refused with advice, as the Burxt-written one always did.
+
+1.12.0 runs a pure function on every core with the same answer as the plain loop, and
 the programs both compilers build are faster.
 
 - **`parallel f(shared, items)`**: calls a `pure` function once per element on every core, and the
@@ -410,7 +426,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.12.0
+V=1.13.0
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 
