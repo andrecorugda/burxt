@@ -14860,6 +14860,15 @@ fn the_landing_page_code_compiles() {
             .skip(1)
             .filter_map(|b| b.split_once("```").map(|(body, _)| body.trim_start_matches('\n').to_string())),
     );
+    // The showcase machines carry their samples as HTML, `<code class="language-burxt">`, because a
+    // fence does not render inside their markup either. Every one of them is compiled too: a page
+    // section the fence-splitter cannot see is exactly where a sample would drift unnoticed.
+    blocks.extend(
+        page.split("<code class=\"language-burxt\">")
+            .skip(1)
+            .filter_map(|b| b.split_once("</code></pre>"))
+            .map(|(body, _)| body.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")),
+    );
 
     for (i, source) in blocks.into_iter().enumerate() {
         // Only whole declarations, not excerpts.
@@ -14880,20 +14889,26 @@ fn the_landing_page_code_compiles() {
         checked += 1;
     }
 
-    // The page claims `59.97`. Claiming an answer is a stronger promise than claiming it compiles,
-    // so it is checked separately — and by running the program, not by trusting the comment.
+    // The till roll claims `3.30`. Claiming an answer is a stronger promise than claiming it
+    // compiles, so it is checked separately — and by running the program, not by trusting the
+    // comment. The page shows that answer three times (the roll, its output, the sample's comment).
+    for shown in ["<span>3.30</span>", "<pre class=\"term\">3.30</pre>", "// 3.30"] {
+        if !page.contains(shown) {
+            failures.push(format!("docs/index.md no longer shows `{}`; update this check with the page", shown));
+        }
+    }
     let sample = scratch.join("money.bx");
     fs::write(
         &sample,
-        "let price: Decimal<2> = 19.99;\nlet quantity: Int     = 3;\nlet total: Decimal<2> = price * quantity;\nprint(total);\n",
+        "let price: Decimal<2> = 1.10;\nlet total: Decimal<2> = price * 3;\nprint(total);\n",
     )
     .unwrap();
     let ran = burxt("run", &sample, &scratch);
     let shown = String::from_utf8_lossy(&ran.stdout);
     let printed: String = shown.lines().filter(|l| !l.starts_with("compiled ")).collect();
-    if printed.trim() != "59.97" {
+    if printed.trim() != "3.30" {
         failures.push(format!(
-            "docs/index.md says that program prints 59.97; it printed {:?}",
+            "docs/index.md says that program prints 3.30; it printed {:?}",
             printed.trim()
         ));
     }
