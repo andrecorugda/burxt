@@ -4,8 +4,10 @@
 // container, the recipe and the check that runs before a single byte is decoded, and four blocks —
 // `stored`; `copy`, whose instructions are read through `predict`'s binary range coder; `predict`
 // (block 2, the PREDICT BLOCK section), which codes every byte by context mixing and is what BH_MAX
-// writes when it is the smaller; and `join` (block 3, the SEGMENTS section), which lays independent
-// segments end to end so they can be opened at once.
+// writes when it is the smaller; and `join` (block 3), which either lays independent segments end
+// to end so they can be opened at once (the SEGMENTS section) or, with the parameter 1, rebuilds a
+// file from regions by following tags (the TAGGED JOIN section). The tags are written by an encoder
+// that understands a format — a WebAssembly parser, so far — and followed by a decoder that does not.
 //
 //     let packed: [u8] = blackhole_pack(bytes, BH_DENSE);
 //     match blackhole_unpack(packed, 64 * 1024 * 1024) {
@@ -13,9 +15,9 @@
 //         Error(why) => { print(why); }       // the rule the file broke, named
 //     }
 //
-// There are two decoders. `blackhole_unpack` is the small one a page ships (stored and copy only, a
-// WebAssembly module under 64 KB); `blackhole_unpack_any` opens every block, and a file's segments in
-// parallel, for native tools. Any file both can open, both open to the same bytes.
+// There are two decoders. `blackhole_unpack` is the small one a page ships (stored, copy and the
+// tagged join, a WebAssembly module under 64 KB); `blackhole_unpack_any` opens every block, and a
+// file's segments in parallel, for native tools. Any file both can open, both open to the same bytes.
 //
 // ---- why `copy` reads through the range coder, rather than beside it -------------------------
 //
@@ -144,6 +146,12 @@ class BhTables {
 pure function bh_tables() -> BhTables allocates {
     let points: [Int] = bh_squash_points();
     return BhTables { prices: bh_price_table(), stretch: bh_stretch_table(points), points: points, recip: bh_reciprocals() };
+}
+
+// The decoder's tables: the same, without the prices only the encoder's parser reads.
+pure function bh_decode_tables() -> BhTables allocates {
+    let points: [Int] = bh_squash_points();
+    return BhTables { prices: [], stretch: bh_stretch_table(points), points: points, recip: bh_reciprocals() };
 }
 
 // How many values the copy model holds, both parts: the recipe check charges a file for them before
@@ -337,7 +345,7 @@ function bh_copy_block(data: [u8], from: Int, end: Int, size: Int, cfg: BhConfig
     let mutable tables: BhTables = BhTables { prices: [], stretch: [], points: [], recip: [] };
     if cfg.literal_model == 1 {
         q = bh_new_literal_model(cfg.order2_bits);
-        tables = bh_tables();
+        tables = bh_decode_tables();
     }
     let mutable st: BhCopy = BhCopy { out: out, p: p, q: q, tables: tables, state: 0, rep0: 0, rep1: 0, rep2: 0,
             rep3: 0, pos: 0, refused: "" };
@@ -1481,7 +1489,8 @@ function bh_assemble(mode: Int, size: Int, block: Int, params: [Int], stream: [u
     return out;
 }
 
-// **Packs `data` losslessly.** `mode` is BH_FAST, BH_DENSE, or BH_MAX — the predict block with its
+// **Packs `data` losslessly.** A WebAssembly module is also tried through the tagged join, and the
+// smaller kept. `mode` is BH_FAST, BH_DENSE, or BH_MAX — the predict block with its
 // parameters searched for this file, or dense if that is smaller; it decodes far more slowly, and a
 // predict file is opened by `blackhole_unpack_any`, not by the small decoder. The
 // result is never larger than the bytes stored as they are plus the header, and it is decoded with
@@ -1491,12 +1500,22 @@ function blackhole_pack(data: [u8], mode: Int) -> [u8] {
     if mode == BH_MAX {
         return bh_pack_max(data, 1);
     }
+    let mutable written: Int = BH_FAST;
+    let mutable model: Int = 0;
     if mode == BH_DENSE {
-        return bh_pack_tuned(data, mode, 1024, BH_MAX_MATCH,
-                BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
+        written = BH_DENSE;
+        model = 1;
     }
-    return bh_pack_tuned(data, BH_FAST, 1024, BH_MAX_MATCH,
-            BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 0, order2_bits: 18 });
+    let cfg: BhConfig = BhConfig { lc: 2, lp: 0, pb: 0, literal_model: model, order2_bits: 18 };
+    let plain: [u8] = bh_pack_tuned(data, written, 1024, BH_MAX_MATCH, cfg);
+    // A WebAssembly module is also tried through the tagged join, and the smaller kept.
+    if len(data) >= 8 && data[0] == 0 && data[1] == 97 && data[2] == 115 && data[3] == 109 {
+        let tagged: [u8] = bh_pack_wasm(data, written, cfg);
+        if len(tagged) > 0 && len(tagged) < len(plain) {
+            return tagged;
+        }
+    }
+    return plain;
 }
 
 // The same, with every knob in the caller's hands: how many candidates a search walks, the length
@@ -1528,6 +1547,23 @@ function bh_pack_tuned(data: [u8], mode: Int, chain: Int, nice: Int, cfg: BhConf
         }
     }
     return packed;
+}
+
+// One node of the small decoder, from `input[lo .. hi]`.
+function bh_small_node(input: [u8], lo: Int, hi: Int, size: Int, block: Int, cfg: BhConfig) -> Result<[u8], String> {
+    if block == BH_BLOCK_STORED {
+        let mutable piece: [u8] = [];
+        let mutable b: Int = lo;
+        while b < hi {
+            push(piece, input[b]);
+            b += 1;
+        }
+        return Result.Ok(piece);
+    }
+    if block == BH_BLOCK_JOIN {
+        return bh_join_tags(input, lo, hi, size);
+    }
+    return bh_copy_block(input, lo, hi, size, cfg);
 }
 
 // **The check, before any decoding**, and then the decoding. `memory_limit` is in real bytes: what
@@ -1598,13 +1634,17 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
                         + ": the literal model is 0 or 1, and its order-2 table between 2^8 and 2^24 values");
             }
             push(params, lc); push(params, lp); push(params, pb); push(params, model); push(params, order2);
+        } else if block == BH_BLOCK_JOIN {
+            if count != 1 || bh_get_varint(c, file) != 1 {
+                return Result.Error("node " + to_string(k) + ": only blackhole_unpack_any opens an untagged join");
+            }
+            push(params, 0); push(params, 0); push(params, 0); push(params, 0); push(params, 0);
         } else {
             return Result.Error("node " + to_string(k) + " names block " + to_string(block)
-                        + ", which this decoder does not have (it has 0 stored and 1 copy; "
-                    + "blackhole_unpack_any also has 2 predict and 3 join)");
+                    + ", which only blackhole_unpack_any has");
         }
         if bh_get_varint(c, file) != 1 {
-            return Result.Error("node " + to_string(k) + ": stored and copy blocks each read exactly one stream");
+            return Result.Error("node " + to_string(k) + ": stored, copy and tagged join blocks each read exactly one stream");
         }
         push(inputs, bh_get_varint(c, file));
         push(sizes, bh_get_varint(c, file));
@@ -1649,6 +1689,9 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
             return Result.Error("node " + to_string(q) + ": a stored block's output is its input, but they differ in size");
         }
         needed += sizes[q];
+        if blocks[q] == BH_BLOCK_JOIN {
+            needed += input_size;            // counted as blackhole_unpack_any counts it
+        }
         if blocks[q] == BH_BLOCK_COPY {
             needed += bh_copy_cells(BhConfig { lc: params[5 * q], lp: params[5 * q + 1], pb: params[5 * q + 2],
                     literal_model: params[5 * q + 3], order2_bits: params[5 * q + 4] });
@@ -1680,34 +1723,23 @@ function blackhole_unpack(file: [u8], memory_limit: Int) -> Result<[u8], String>
         from += stream_sizes[t];
         t += 1;
     }
+    // A stored stream is read where it lies in `file`, an earlier node's output where it lies in
+    // `streams`; neither is put in a writable name, which would copy every byte of it.
     let mutable v: Int = 0;
     while v < node_count {
         let source: Int = inputs[v];
-        let mutable input: [u8] = file;
-        let mutable lo: Int = 0;
-        let mutable hi: Int = 0;
+        let cfg: BhConfig = BhConfig { lc: params[5 * v], lp: params[5 * v + 1], pb: params[5 * v + 2],
+                literal_model: params[5 * v + 3], order2_bits: params[5 * v + 4] };
+        let mutable made: Result<[u8], String> = Result.Error("");
         if source < stored_count {
-            lo = starts[source];
-            hi = lo + stream_sizes[source];
+            made = bh_small_node(file, starts[source], starts[source] + stream_sizes[source], sizes[v], blocks[v], cfg);
         } else {
-            input = streams[source].bytes;
-            hi = len(input);
+            let earlier: [u8] = streams[source].bytes;
+            made = bh_small_node(earlier, 0, len(earlier), sizes[v], blocks[v], cfg);
         }
-        if blocks[v] == BH_BLOCK_STORED {
-            let mutable piece: [u8] = [];
-            let mutable b: Int = lo;
-            while b < hi {
-                push(piece, input[b]);
-                b += 1;
-            }
-            push(streams, BhStream { bytes: piece });
-        } else {
-            let cfg: BhConfig = BhConfig { lc: params[5 * v], lp: params[5 * v + 1], pb: params[5 * v + 2],
-                    literal_model: params[5 * v + 3], order2_bits: params[5 * v + 4] };
-            match bh_copy_block(input, lo, hi, sizes[v], cfg) {
-                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
-                Ok(made) => { push(streams, BhStream { bytes: made }); }
-            }
+        match made {
+            Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+            Ok(bytes) => { push(streams, BhStream { bytes: bytes }); }
         }
         v += 1;
     }
@@ -1799,22 +1831,27 @@ function bh_read_recipe(file: [u8], memory_limit: Int) -> Result<BhRecipe, Strin
             }
             for v in got { push(params, v); }
         } else if block == BH_BLOCK_JOIN {
-            if count != 0 {
-                return Result.Error("node " + to_string(k) + ": a join block takes no parameters");
+            let mutable tagged: Int = 0;
+            if count == 1 {
+                tagged = bh_get_varint(c, file);
             }
-            let mutable e: Int = 0;
+            if count > 1 || (count == 1 && tagged != 1) {
+                return Result.Error("node " + to_string(k) + ": a join block takes no parameter, or the parameter 1 (tagged)");
+            }
+            push(params, tagged);
+            let mutable e: Int = 1;
             while e < 8 { push(params, 0); e += 1; }
         } else {
             return Result.Error("node " + to_string(k) + " names block " + to_string(block)
                     + ", which this decoder does not have (it has 0 stored, 1 copy, 2 predict and 3 join)");
         }
         let reads: Int = bh_get_varint(c, file);
-        if block == BH_BLOCK_JOIN {
+        if block == BH_BLOCK_JOIN && params[8 * k] == 0 {
             if reads < 1 || reads > 64 {
                 return Result.Error("node " + to_string(k) + ": a join block reads between 1 and 64 streams");
             }
         } else if reads != 1 {
-            return Result.Error("node " + to_string(k) + ": stored, copy and predict blocks each read exactly one stream");
+            return Result.Error("node " + to_string(k) + ": stored, copy, predict and tagged join blocks each read exactly one stream");
         }
         push(in_at, len(inputs));
         push(in_n, reads);
@@ -1869,7 +1906,7 @@ function bh_read_recipe(file: [u8], memory_limit: Int) -> Result<BhRecipe, Strin
             return Result.Error("node " + to_string(q) + ": a stored block's output is its input, but they differ in size");
         }
         if blocks[q] == BH_BLOCK_JOIN {
-            if sizes[q] != input_size {
+            if params[8 * q] == 0 && sizes[q] != input_size {
                 return Result.Error("node " + to_string(q) + ": a join block writes its inputs one after another, which is "
                         + to_string(input_size) + " bytes, but it declares " + to_string(sizes[q]));
             }
@@ -2016,6 +2053,21 @@ pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], Strin
                 for x in earlier { push(piece, x); }
             }
             push(streams, BhStream { bytes: piece });
+        } else if blocks[v] == BH_BLOCK_JOIN && params[8 * v] == 1 {
+            let mutable opened: Result<[u8], String> = Result.Error("");
+            if source < stored_count {
+                opened = bh_join_tags(file, lo, hi, sizes[v]);
+            } else if together && leaf_of[source - stored_count] >= 0 {
+                let earlier: [u8] = outs[leaf_of[source - stored_count]].bytes;
+                opened = bh_join_tags(earlier, 0, len(earlier), sizes[v]);
+            } else {
+                let earlier: [u8] = streams[source].bytes;
+                opened = bh_join_tags(earlier, 0, len(earlier), sizes[v]);
+            }
+            match opened {
+                Error(why) => { return Result.Error("node " + to_string(v) + ": " + why); }
+                Ok(made) => { push(streams, BhStream { bytes: made }); }
+            }
         } else if blocks[v] == BH_BLOCK_JOIN {
             let mutable joined: [u8] = [];
             let _room: Int = reserve(joined, sizes[v]);
@@ -2069,7 +2121,7 @@ pure function bh_open_recipe(file: [u8], recipe: BhRecipe) -> Result<[u8], Strin
         return Result.Ok(leaf.bytes);
     }
     let mutable crc: Int = -1;
-    if together && blocks[last] == BH_BLOCK_JOIN {
+    if together && blocks[last] == BH_BLOCK_JOIN && params[8 * last] == 0 {
         // The CRC of the joined output, combined from its parts' (zlib's crc32_combine).
         crc = 0;
         let mutable e: Int = 0;
@@ -3894,4 +3946,638 @@ function bh_pack_segments(data: [u8], segment: Int, kinds: Int, lambda: Int) -> 
         }
     }
     return packed;
+}
+
+// ============================================================================
+// THE TAGGED JOIN: `join` with one input, rebuilt by following tags
+// ============================================================================
+//
+// `join` with no parameter writes its inputs one after another. With the parameter 1 it reads a
+// single input, laid out as REGIONS, and rebuilds its output by following tags. Nothing in it knows
+// any file format: it copies bytes and counts. An encoder that understands a format — the
+// WebAssembly parser below is the first — chooses the regions and writes the tags; the decoder only
+// follows them. That is the point of the block (N10 §5): the decoder never learns the format.
+//
+// The input:
+//   varint m                     regions, 1 to 14; region 0 is the tags themselves
+//   m varints                    each region's length; the regions follow the table, in order
+//   varint mask                  bit k: region k is counted in fields, not bytes
+//   byte E                       the escape
+//   256 chains                   the default chain of each literal value
+//   the regions
+// A FIELD is bytes up to and including the first below 128 — a varint, a LEB128. A CHAIN is a list of
+// copies, "take c bytes or fields from region k", each one byte `last<<7 | k<<3 | c` (c = 0: a varint
+// count follows), the last with the top bit set; the byte 255 alone is the empty chain. Region 0 is
+// read as follows: one chain first, applied; then, until the output is complete, a byte b — if b is
+// not E, b is written and the default chain of b applied; if b is E, a chain follows, then the
+// literal, which is written and that chain applied. A copy from region 0 takes the bytes that follow.
+// The output must come out at exactly its declared size with every region used up.
+
+const BH_TAG_REGIONS: Int = 14;
+
+// Opens a tagged join from `input[lo .. hi]` to exactly `size` bytes. The chains are decoded once,
+// into `tok_k` and `tok_c` — the table's, then the opening chain — so following a default chain is
+// a walk over two short arrays; an escaped chain is decoded onto their end and taken off again.
+pure function bh_join_tags(input: [u8], lo: Int, hi: Int, size: Int) -> Result<[u8], String> {
+    let bad: Result<[u8], String> = Result.Error("the tagged join's input is damaged");
+    let mutable p: Int = lo;
+    let mutable m: Int = 1;
+    let mutable head: [Int] = [];        // m, the m lengths, the mask
+    while len(head) < m + 2 {
+        let mutable v: Int = 0;
+        let mutable shift: Int = 0;
+        let mutable more: Bool = true;
+        while more {
+            if p >= hi || shift > 28 { return bad; }
+            v = bit_or(v, shift_left(bit_and(input[p], 127), shift));
+            more = input[p] >= 128;
+            p += 1;
+            shift += 7;
+        }
+        if len(head) == 0 {
+            if v < 1 || v > BH_TAG_REGIONS { return bad; }
+            m = v;
+        }
+        push(head, v);
+    }
+    if p >= hi { return bad; }
+    let escape: Int = input[p];
+    p += 1;
+    let mutable counted: [Bool] = [];
+    let mutable at: [Int] = [];
+    let mutable stop: [Int] = [];
+    let mutable total: Int = 0;
+    let mutable r: Int = 0;
+    while r < m {
+        push(counted, bit_and(shift_right_zeros(head[m + 1], r), 1) == 1);
+        total += head[r + 1];
+        r += 1;
+    }
+    let mutable tok_k: [Int] = [];
+    let mutable tok_c: [Int] = [];
+    let mutable first: [Int] = [0];      // chain i is tokens first[i] .. first[i + 1]
+    let mutable out: [u8] = [];
+    let _room: Int = reserve(out, size);
+    let mutable chain: Int = 0;          // 0-255 the table, 256 the opening chain, 257 an escaped one
+    while true {
+        if chain == 257 {
+            let _a: Int = truncate(tok_k, first[257]);
+            let _b: Int = truncate(tok_c, first[257]);
+            let _c: Int = truncate(first, 258);
+        }
+        // Decode the chain at `p`: in the table, or in region 0 once the regions are known.
+        let mutable end: Int = hi;
+        if chain > 255 { end = stop[0]; }
+        if p >= end { return bad; }
+        if input[p] == 255 {
+            p += 1;
+        } else {
+            let mutable last: Bool = false;
+            while last == false {
+                if p >= end { return bad; }
+                let t: Int = input[p];
+                last = t >= 128;
+                let k: Int = bit_and(shift_right_zeros(t, 3), 15);
+                let mutable count: Int = bit_and(t, 7);
+                p += 1;
+                if count == 0 {
+                    let mutable shift: Int = 0;
+                    let mutable more: Bool = true;
+                    while more {
+                        if p >= end || shift > 28 { return bad; }
+                        count = bit_or(count, shift_left(bit_and(input[p], 127), shift));
+                        more = input[p] >= 128;
+                        p += 1;
+                        shift += 7;
+                    }
+                }
+                if k >= m { return bad; }
+                push(tok_k, k);
+                push(tok_c, count);
+            }
+        }
+        push(first, len(tok_k));
+        if chain < 256 {
+            if chain == 255 {
+                // The table is done: the regions start here, region 0 with the opening chain.
+                if p + total != hi { return bad; }
+                let mutable from: Int = p;
+                r = 0;
+                while r < m {
+                    push(at, from);
+                    from += head[r + 1];
+                    push(stop, from);
+                    r += 1;
+                }
+            }
+            chain += 1;
+        } else {
+            let mutable apply: Int = chain;
+            if chain == 257 {
+                if p >= stop[0] { return bad; }
+                push(out, input[p]);     // the escaped literal comes after its chain
+                p += 1;
+            }
+            // Apply the chain; then literals, each with its default chain, until one is escaped.
+            // Region 0's cursor is kept in `t0` while this runs: it is read once per literal.
+            let mutable t0: Int = p;
+            let stop0: Int = stop[0];
+            let mutable escaped: Bool = false;
+            while escaped == false {
+                let mutable x: Int = first[apply];
+                let z: Int = first[apply + 1];
+                while x < z {
+                    let k: Int = tok_k[x];
+                    let mutable count: Int = tok_c[x];
+                    let mutable from: Int = t0;
+                    if k > 0 { from = at[k]; }
+                    let end2: Int = stop[k];
+                    if counted[k] {
+                        while count > 0 {
+                            if from >= end2 || len(out) >= size { return bad; }
+                            let v: Int = input[from];
+                            push(out, v);
+                            from += 1;
+                            if v < 128 { count -= 1; }
+                        }
+                    } else {
+                        if from + count > end2 || len(out) + count > size { return bad; }
+                        let stop2: Int = from + count;
+                        while from < stop2 { push(out, input[from]); from += 1; }
+                    }
+                    if k > 0 { at[k] = from; } else { t0 = from; }
+                    x += 1;
+                }
+                if len(out) == size {
+                    break;
+                }
+                if t0 >= stop0 { return bad; }
+                let b: Int = input[t0];
+                t0 += 1;
+                if b == escape {
+                    escaped = true;
+                } else {
+                    push(out, b);
+                    apply = b;
+                }
+            }
+            at[0] = t0;
+            if escaped == false {
+                break;
+            }
+            chain = 257;
+            p = at[0];
+        }
+    }
+    let mutable s: Int = 0;
+    while s < m {
+        if at[s] != stop[s] { return bad; }
+        s += 1;
+    }
+    return Result.Ok(out);
+}
+
+// ---- the encoder: regions and tags from each byte's class ----------------------------------------
+
+// **The input of a tagged join, from each byte's class**: 255 for a literal, otherwise its region
+// (0 to `m` - 1; region 0 is the tags, so a byte of class 0 is written among them). Each literal's
+// following bytes become its chain; the default chain of each literal value is the one most of its
+// occurrences have (a majority vote; any other choice is still correct, only longer). A region is
+// counted in fields when every run of it ends a field. Empty when every byte value is a literal and
+// no escape is free.
+function bh_tag_input(data: [u8], cls: [u8], m: Int) -> [u8] {
+    let n: Int = len(data);
+    let empty: [u8] = [];
+    // The runs: region, start, end; and each unit's literal (-1 for the opening chain) and runs.
+    let mutable run_k: [Int] = [];
+    let mutable run_from: [Int] = [];
+    let mutable run_to: [Int] = [];
+    let mutable unit_lit: [Int] = [-1];
+    let mutable unit_at: [Int] = [0];
+    let mutable i: Int = 0;
+    while i < n {
+        let k: Int = cls[i];
+        if k == 255 {
+            push(unit_lit, data[i]);
+            push(unit_at, len(run_k));
+            i += 1;
+        } else {
+            let mutable e: Int = i;
+            while e < n && cls[e] == k { e += 1; }
+            push(run_k, k); push(run_from, i); push(run_to, e);
+            i = e;
+        }
+    }
+    push(unit_at, len(run_k));
+    let units: Int = len(unit_lit);
+    let mutable counted: [Bool] = [];
+    let mutable r: Int = 0;
+    while r < m { push(counted, true); r += 1; }
+    let mutable x: Int = 0;
+    while x < len(run_k) {
+        if data[run_to[x] - 1] >= 128 { counted[run_k[x]] = false; }
+        x += 1;
+    }
+    let mutable run_c: [Int] = [];
+    x = 0;
+    while x < len(run_k) {
+        let mutable c: Int = run_to[x] - run_from[x];
+        if counted[run_k[x]] {
+            c = 0;
+            let mutable e: Int = run_from[x];
+            while e < run_to[x] { if data[e] < 128 { c += 1; } e += 1; }
+        }
+        push(run_c, c);
+        x += 1;
+    }
+    // The default chain of each literal value, by majority vote over its units.
+    let mutable cand: [Int] = [];
+    let mutable votes: [Int] = [];
+    let mutable used: [Bool] = [];
+    while len(cand) < 256 { push(cand, -1); push(votes, 0); push(used, false); }
+    let mutable u: Int = 1;
+    while u < units {
+        let b: Int = unit_lit[u];
+        used[b] = true;
+        if votes[b] == 0 {
+            cand[b] = u;
+            votes[b] = 1;
+        } else if bh_same_chain(unit_at, run_k, run_c, cand[b], u) {
+            votes[b] += 1;
+        } else {
+            votes[b] -= 1;
+        }
+        u += 1;
+    }
+    let mutable escape: Int = 255;
+    while escape >= 0 && used[escape] { escape -= 1; }
+    if escape < 0 {
+        return empty;
+    }
+    let mutable sizes: [Int] = [];
+    while len(sizes) < m { push(sizes, 0); }
+    let mutable tags: [u8] = [];
+    u = 0;
+    while u < units {
+        let b: Int = unit_lit[u];
+        if u == 0 {
+            let _w: Int = bh_put_chain(tags, unit_at, run_k, run_c, 0);
+        } else if cand[b] >= 0 && bh_same_chain(unit_at, run_k, run_c, cand[b], u) {
+            push(tags, b);
+        } else {
+            push(tags, escape);
+            let _w2: Int = bh_put_chain(tags, unit_at, run_k, run_c, u);
+            push(tags, b);
+        }
+        let mutable y: Int = unit_at[u];
+        while y < unit_at[u + 1] {
+            let mutable e: Int = run_from[y];
+            if run_k[y] == 0 {
+                while e < run_to[y] { push(tags, data[e]); e += 1; }
+            } else {
+                sizes[run_k[y]] += run_to[y] - e;
+            }
+            y += 1;
+        }
+        u += 1;
+    }
+    let mutable out: [u8] = [];
+    let _a: Int = bh_put_varint(out, m);
+    let _b: Int = bh_put_varint(out, len(tags));
+    r = 1;
+    while r < m { let _c: Int = bh_put_varint(out, sizes[r]); r += 1; }
+    let mutable mask: Int = 0;
+    r = 0;
+    while r < m { if counted[r] { mask += shift_left(1, r); } r += 1; }
+    let _d: Int = bh_put_varint(out, mask);
+    push(out, escape);
+    let mutable v: Int = 0;
+    while v < 256 {
+        if cand[v] >= 0 {
+            let _e: Int = bh_put_chain(out, unit_at, run_k, run_c, cand[v]);
+        } else {
+            push(out, 255);
+        }
+        v += 1;
+    }
+    for t in tags { push(out, t); }
+    r = 1;
+    while r < m {
+        let mutable e: Int = 0;
+        while e < n { if cls[e] == r { push(out, data[e]); } e += 1; }
+        r += 1;
+    }
+    return out;
+}
+
+pure function bh_same_chain(unit_at: [Int], run_k: [Int], run_c: [Int], a: Int, b: Int) -> Bool {
+    let na: Int = unit_at[a + 1] - unit_at[a];
+    if na != unit_at[b + 1] - unit_at[b] {
+        return false;
+    }
+    let mutable i: Int = 0;
+    while i < na {
+        let x: Int = unit_at[a] + i;
+        let y: Int = unit_at[b] + i;
+        if run_k[x] != run_k[y] || run_c[x] != run_c[y] {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+function bh_put_chain(mutable out: [u8], unit_at: [Int], run_k: [Int], run_c: [Int], u: Int) -> Int {
+    let from: Int = unit_at[u];
+    let to: Int = unit_at[u + 1];
+    if from == to {
+        push(out, 255);
+        return 1;
+    }
+    let mutable x: Int = from;
+    while x < to {
+        let mutable t: Int = run_k[x] * 8;
+        if x == to - 1 { t += 128; }
+        if run_c[x] >= 1 && run_c[x] <= 7 {
+            push(out, t + run_c[x]);
+        } else {
+            push(out, t);
+            let _v: Int = bh_put_varint(out, run_c[x]);
+        }
+        x += 1;
+    }
+    return 0;
+}
+
+// ---- the WebAssembly parser: the first encoder that writes tags ---------------------------------
+//
+// It reads a module's code section and gives every byte a region: the opcodes are the literals, and
+// each opcode's default chain is its operand template, which the encoder finds by counting, not by
+// being told. Twelve regions:
+//   0 the tags, with call and global indices and the 0xFC sub-opcode   1 the module outside its code
+//   2 counts, body sizes and local declarations   3 local indices   4 i32 constants   5 i64 constants
+//   6 memory alignment and offset   7 call_indirect   8 branch depths and tables   9 block types
+//   10 other one-byte operands   11 floating-point constants
+// Every operand keeps the bytes it was written with, so a padded LEB128 survives as it was.
+// Measured 2026-12-29 under fast copy: playground.wasm 151,043 -> 132,774 bytes, and -6% to -12% on
+// six held-out modules (Burxt, C, C++ and Rust), within 0.4% of a wasm-specific inverse filter.
+
+const BH_WASM_REGIONS: Int = 12;
+const BH_WASM_TEXT: Int = 1;
+const BH_WASM_COUNTS: Int = 2;
+
+// What each opcode carries: 0 nothing; 1 a block type; 2 a branch depth; 3 a branch table; 4 a function
+// index (kept with the opcodes); 5 call_indirect's two indices; 6 a local; 7 a global (kept with the
+// opcodes); 8 a memory argument; 9 one byte; 10 an i32; 11 an i64; 12 four bytes; 13 eight bytes;
+// 14 select's type list; 15 the 0xFC prefix; -1 an opcode the parser does not know, so it gives up.
+pure function bh_wasm_kinds() -> [Int] allocates {
+    let mutable k: [Int] = [];
+    let mutable i: Int = 0;
+    while i < 256 {
+        push(k, byte_at(BH_WASM_KIND_TABLE, i) - 98);
+        i += 1;
+    }
+    return k;
+}
+
+// One letter per opcode, 0x00 to 0xFF: `a` is -1, `b` is kind 0, `c` kind 1, and so on.
+const BH_WASM_KIND_TABLE: String = "bbcccbaaaaabddebfgaaaaaaaabbpaaahhhiiaaajjjjjjjjjjjjjjjjjjjjjjjkklmnobbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaaaaaaaaaaakbfaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaqaaa";
+
+// The region each operand kind goes to: 0 (after the opcode, among the literals) for function and
+// global indices, otherwise one region per kind of operand.
+pure function bh_wasm_region_of(kind: Int) -> Int {
+    if kind == 1 { return 9; }               // block types
+    if kind == 2 || kind == 3 { return 8; }  // branch depths and tables
+    if kind == 4 || kind == 7 { return 0; }  // function and global indices
+    if kind == 5 { return 7; }               // call_indirect's type and table
+    if kind == 6 { return 3; }               // local indices
+    if kind == 8 { return 6; }               // memory alignment and offset
+    if kind == 10 { return 4; }              // i32 constants
+    if kind == 11 { return 5; }              // i64 constants
+    if kind == 12 || kind == 13 { return 11; }   // floating-point constants
+    return 10;                               // other one-byte operands
+}
+
+// How many bytes the LEB128 at `data[at]` occupies, or 0 if it runs past `end` or past ten bytes.
+pure function bh_leb_length(data: [u8], at: Int, end: Int) -> Int {
+    let mutable n: Int = 0;
+    while at + n < end && n < 10 {
+        if data[at + n] < 128 {
+            return n + 1;
+        }
+        n += 1;
+    }
+    return 0;
+}
+
+pure function bh_leb_value(data: [u8], at: Int, length: Int) -> Int {
+    let mutable v: Int = 0;
+    let mutable i: Int = length - 1;
+    while i >= 0 {
+        v = bit_or(shift_left(v, 7), bit_and(data[at + i], 127));
+        i -= 1;
+    }
+    return v;
+}
+
+
+// How many operand bytes follow an opcode of this kind at `data[at]`, or -1 if they run past `end`.
+// After the 0xFC prefix the kind is 16 plus the sub-opcode: the saturating truncations (0-7) carry
+// nothing, and the bulk memory operations (8-11) their indices; any other is -1, a table or SIMD
+// operation the parser does not read.
+pure function bh_wasm_operand(kind: Int, data: [u8], at: Int, end: Int) -> Int {
+    let mutable take: Int = 0;
+    if kind > 27 {
+        return -1;
+    } else if kind == 0 || (kind >= 16 && kind <= 23) {
+        return 0;
+    } else if kind == 24 || kind == 25 {
+        take = bh_leb_length(data, at, end);
+        if take == 0 { return -1; }
+        if kind == 24 { take += 1; }
+    } else if kind == 26 {
+        take = 2;
+    } else if kind == 9 || kind == 27 {
+        take = 1;
+    } else if kind == 12 {
+        take = 4;
+    } else if kind == 13 {
+        take = 8;
+    } else if kind == 1 && at < end && (data[at] == 64 || data[at] >= 123) {
+        take = 1;
+    } else if kind == 3 || kind == 14 {
+        let tl: Int = bh_leb_length(data, at, end);
+        if tl == 0 { return -1; }
+        let count: Int = bh_leb_value(data, at, tl);
+        if kind == 14 {
+            take = tl + count;
+        } else {
+            take = tl;
+            let mutable t: Int = 0;
+            while t <= count {
+                let el: Int = bh_leb_length(data, at + take, end);
+                if el == 0 { return -1; }
+                take += el;
+                t += 1;
+            }
+        }
+    } else {
+        take = bh_leb_length(data, at, end);
+        if take == 0 { return -1; }
+        if kind == 5 || kind == 8 {
+            let second: Int = bh_leb_length(data, at + take, end);
+            if second == 0 { return -1; }
+            take += second;
+        }
+    }
+    if at + take > end { return -1; }
+    return take;
+}
+
+// **The parser: every byte of a module given its region**, or an empty array if this is not a module
+// the parser can read (not WebAssembly, an opcode it does not know, a LEB128 longer than it allows, a
+// size that does not add up). Opcodes are the literals; call and global indices and the 0xFC
+// sub-opcode follow them in region 0; everything else goes to the region of its kind.
+pure function bh_wasm_classes(data: [u8]) -> [u8] {
+    let n: Int = len(data);
+    let empty: [u8] = [];
+    if n < 8 || data[0] != 0 || data[1] != 97 || data[2] != 115 || data[3] != 109 {
+        return empty;
+    }
+    let kinds: [Int] = bh_wasm_kinds();
+    let mutable tag: [u8] = [];          // the region of every byte; 255 for an opcode
+    let _room: Int = reserve(tag, n);
+    let mutable i: Int = 0;
+    while i < 8 { push(tag, BH_WASM_TEXT); i += 1; }
+    let mutable p: Int = 8;
+    let mutable codes: Int = 0;
+    while p < n {
+        push(tag, BH_WASM_TEXT);         // the section id
+        let sl: Int = bh_leb_length(data, p + 1, n);
+        if sl == 0 || sl > 5 { return empty; }
+        let size: Int = bh_leb_value(data, p + 1, sl);
+        let mutable j: Int = 0;
+        while j < sl { push(tag, BH_WASM_TEXT); j += 1; }
+        let start: Int = p + 1 + sl;
+        let end: Int = start + size;
+        if end > n { return empty; }
+        if data[p] != 10 {
+            while len(tag) < end { push(tag, BH_WASM_TEXT); }
+        } else {
+            codes += 1;
+            if codes > 1 { return empty; }
+            let mutable q: Int = start;
+            let cl: Int = bh_leb_length(data, q, end);
+            if cl == 0 { return empty; }
+            let count: Int = bh_leb_value(data, q, cl);
+            while len(tag) < q + cl { push(tag, BH_WASM_COUNTS); }
+            q += cl;
+            let mutable f: Int = 0;
+            while f < count {
+                let bl: Int = bh_leb_length(data, q, end);
+                if bl == 0 { return empty; }
+                let body_end: Int = q + bl + bh_leb_value(data, q, bl);
+                if body_end > end { return empty; }
+                while len(tag) < q + bl { push(tag, BH_WASM_COUNTS); }
+                q += bl;
+                let ll: Int = bh_leb_length(data, q, body_end);
+                if ll == 0 { return empty; }
+                let groups: Int = bh_leb_value(data, q, ll);
+                while len(tag) < q + ll { push(tag, BH_WASM_COUNTS); }
+                q += ll;
+                let mutable g: Int = 0;
+                while g < groups {
+                    let gl: Int = bh_leb_length(data, q, body_end);
+                    if gl == 0 || q + gl >= body_end { return empty; }
+                    while len(tag) < q + gl + 1 { push(tag, BH_WASM_COUNTS); }
+                    q += gl + 1;
+                    g += 1;
+                }
+                while q < body_end {
+                    let op: Int = data[q];
+                    let kind: Int = kinds[op];
+                    if kind < 0 { return empty; }
+                    push(tag, 255);
+                    q += 1;
+                    let s: Int = bh_wasm_region_of(kind);
+                    let mutable take: Int = 0;           // operand bytes to tag with `s`
+                    if kind == 15 {
+                        let sl2: Int = bh_leb_length(data, q, body_end);
+                        if sl2 == 0 { return empty; }
+                        let sub: Int = bh_leb_value(data, q, sl2);
+                        let mutable k2: Int = 0;
+                        while k2 < sl2 { push(tag, 0); k2 += 1; }
+                        q += sl2;
+                        take = bh_wasm_operand(16 + sub, data, q, body_end);
+                    } else {
+                        take = bh_wasm_operand(kind, data, q, body_end);
+                    }
+                    if take < 0 { return empty; }
+                    if q + take > body_end { return empty; }
+                    let mutable k3: Int = 0;
+                    while k3 < take { push(tag, s); k3 += 1; }
+                    q += take;
+                }
+                if q != body_end { return empty; }
+                f += 1;
+            }
+            if q != end { return empty; }
+        }
+        p = end;
+    }
+    return tag;
+}
+
+
+
+// **A module packed through the tagged join**, or an empty array if the parser cannot read it or
+// the result does not come back. Two nodes: the copy block opens the join's input, and the join
+// follows its tags.
+function bh_pack_wasm(data: [u8], mode: Int, cfg: BhConfig) -> [u8] {
+    let empty: [u8] = [];
+    let cls: [u8] = bh_wasm_classes(data);
+    if len(cls) != len(data) {
+        return empty;
+    }
+    let input: [u8] = bh_tag_input(data, cls, BH_WASM_REGIONS);
+    if len(input) == 0 {
+        return empty;
+    }
+    let stream: [u8] = bh_compress_copy(input, 1024, BH_MAX_MATCH, cfg);
+    let mutable out: [u8] = [66, 75, 72, 76, BH_VERSION, mode];
+    let memory: Int = len(stream) + len(input) + bh_copy_cells(cfg) + len(input) + len(data);
+    let _a: Int = bh_put_varint(out, len(data));
+    let _b: Int = bh_put_varint(out, memory);
+    let _c: Int = bh_put_varint(out, 2);
+    push(out, BH_BLOCK_COPY);
+    let _d: Int = bh_put_varint(out, 5);
+    let params: [Int] = [cfg.lc, cfg.lp, cfg.pb, cfg.literal_model, cfg.order2_bits];
+    for v in params { let _e: Int = bh_put_varint(out, v); }
+    let _f: Int = bh_put_varint(out, 1);
+    let _g: Int = bh_put_varint(out, 0);
+    let _h: Int = bh_put_varint(out, len(input));
+    push(out, BH_BLOCK_JOIN);
+    let _i: Int = bh_put_varint(out, 1);
+    let _j: Int = bh_put_varint(out, 1);    // the parameter: tagged
+    let _k: Int = bh_put_varint(out, 1);
+    let _l: Int = bh_put_varint(out, 1);
+    let _m: Int = bh_put_varint(out, len(data));
+    let _n: Int = bh_put_varint(out, 1);
+    let _o: Int = bh_put_varint(out, len(stream));
+    for b in stream { push(out, b); }
+    let crc: Int = crc32_u8(data);
+    let mutable q: Int = 0;
+    while q < 4 { push(out, bit_and(shift_right_zeros(crc, 8 * q), 255)); q += 1; }
+    match blackhole_unpack(out, len(out) * 64 + len(data) * 64 + 64 * 1024 * 1024) {
+        Error(_why) => { return empty; }
+        Ok(back) => {
+            if len(back) != len(data) { return empty; }
+            let mutable i: Int = 0;
+            while i < len(data) {
+                if back[i] != data[i] { return empty; }
+                i += 1;
+            }
+        }
+    }
+    return out;
 }

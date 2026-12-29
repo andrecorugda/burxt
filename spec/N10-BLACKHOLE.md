@@ -410,3 +410,39 @@ WebAssembly parser of §5 needs, extends this block with a tag stream; it is the
 **The declared peak counts `predict`'s state exactly**, and every limit is still proven from the
 recipe before a byte is made: a max or segmented file asks for its memory in the header, and a
 caller's limit refuses it there.
+
+## 19. The tagged `join`: a format read by the packer, never by the decoder (2026-12-29)
+
+§18 left `join` as its narrow case. Block 3 now takes one optional parameter: none joins segments as
+before (every old file opens unchanged); **1 is the tagged join**, the form §5 specified. Both
+decoders open it, including the small one a page loads, which still opens no untagged join.
+
+**Its one input** is: the number of regions m and their lengths, a per-region field mask, an escape
+byte, a table of 256 default chains, then the regions. Region 0 holds the literal bytes. The decoder
+reads a byte from region 0: if it is the escape, it reads an explicit chain and then the literal;
+otherwise it writes the literal and follows that literal's default chain from the table. A chain is
+a list of "take c from region k", where c counts bytes, or, if the region's mask bit says so, varint
+fields (a field ends at a byte below 128). The output must come out at exactly its declared size with
+every region used up, or the file is refused by name.
+
+**Nothing in either decoder knows a format.** The WebAssembly parser (`bh_wasm_classes`) is in the
+packer: it assigns each byte of a module's code to a region, and `bh_tag_input` derives the masks and
+default chains from the data by majority vote. For a module the table happens to be each opcode's
+operand template, but it is data in the file, not code in the decoder. `blackhole_pack` tries this for
+any input that starts with `\0asm` and keeps the smaller; a module it cannot read (SIMD) and every
+other input are packed as before.
+
+Measured 2026-12-29 on the laptop (Intel Core Ultra 7 155H), fast / dense, bytes:
+
+| | before | tagged join | brotli -q11 |
+|---|---|---|---|
+| comet's `playground.wasm`, 923,125 | 151,043 / 147,070 | **132,873 / 129,907** | 154,124 |
+
+Six modules the parser was not tuned on shrank 5.6-12% (two Burxt-built, C++, C, Rust, and Black
+Hole's own decoder). A wasm-specific inverse filter in the decoder was built and measured first and
+rejected for this reason: the tagged join is within 0.3% of it with the decoder unchanged.
+
+The page's decoder is 63,476 bytes of wasm (18,701 gzipped), 2,060 under §2.3's 65,536. Opening the
+tagged page costs 8.6 ms more on a cold first load in node (37.7 against 29.0 ms); for comet that turns
+a repeat visit at 1.5 Mbps into a win over brotli and still loses at 20 Mbps, where brotli is decoded
+natively by the browser.

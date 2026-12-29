@@ -8239,6 +8239,143 @@ print("mutations " + to_string(refused + exact + wrong) + " wrong " + to_string(
 /// Stage 0 is checked on its IR for a program that reaches `c_string_at`, the site that had it; stage
 /// 1's runtime is IR text, so its source is checked directly. Both directions: the IR must still copy
 /// (`llvm.memcpy` present), or the check would pass on a program that never copies at all.
+/// **The tagged join rebuilds a file from regions without knowing its format.** An encoder that
+/// understands WebAssembly gives every byte of a module a region and writes tags; `join` with the
+/// parameter 1 follows them, and knows only regions, counts and a table the file carries. A module
+/// written here by hand carries every operand kind the parser reads (branch tables, i32 and i64
+/// constants, memory arguments, globals, both float widths, call and call_indirect, the 0xFC bulk
+/// memory operations, block types). It must come back through both decoders in both copy modes;
+/// mutations of the packed file must each be refused or give back the module, and mutations of the
+/// join's own input must never crash it. A sentence split by a rule that is not a format at all
+/// must come back too: the decoder follows tags, whoever wrote them. Text and a SIMD module are not
+/// read by the parser, and a join with an unknown parameter is refused by both decoders by name.
+#[test]
+fn black_hole_tagged_join_rebuilds_a_module_without_knowing_its_format() {
+    let program = r#"use "{LIB}/blackhole.bx";
+use "{LIB}/array.bx";
+
+function exact(back: [u8], data: [u8]) -> Bool {
+    if len(back) != len(data) { return false; }
+    let mutable i: Int = 0;
+    while i < len(data) { if back[i] != data[i] { return false; } i += 1; }
+    return true;
+}
+
+function both(packed: [u8], data: [u8]) -> Bool {
+    let mutable ok: Bool = true;
+    match blackhole_unpack(packed, 1000000000) {
+        Error(_why) => { ok = false; }
+        Ok(back) => { if exact(back, data) == false { ok = false; } }
+    }
+    match blackhole_unpack_any(packed, 1000000000) {
+        Error(_why) => { ok = false; }
+        Ok(back) => { if exact(back, data) == false { ok = false; } }
+    }
+    return ok;
+}
+
+// One byte changed at a time, `cases` times: each must be refused, or give back `data`.
+function mutations(file: [u8], data: [u8], cases: Int, seed0: Int, whole: Bool) -> Int {
+    let mutable seed: Int = seed0;
+    let mutable wrong: Int = 0;
+    let mutable c: Int = 0;
+    while c < cases {
+        let mutable m: [u8] = [];
+        for b in file { push(m, b); }
+        seed = bit_and(seed * 1103515245 + 12345, 2147483647);
+        let at: Int = remainder(shift_right_zeros(seed, 4), len(m));
+        seed = bit_and(seed * 1103515245 + 12345, 2147483647);
+        m[at] = bit_and(shift_right_zeros(seed, 7), 255);
+        if whole {
+            match blackhole_unpack(m, 1000000000) {
+                Ok(back) => { if exact(back, data) == false { wrong += 1; } }
+                Error(_why) => { }
+            }
+            match blackhole_unpack_any(m, 1000000000) {
+                Ok(back) => { if exact(back, data) == false { wrong += 1; } }
+                Error(_why) => { }
+            }
+        } else {
+            match bh_join_tags(m, 0, len(m), len(data)) {
+                Ok(back) => { if len(back) != len(data) { wrong += 1; } }
+                Error(_why) => { }
+            }
+        }
+        c += 1;
+    }
+    return wrong;
+}
+
+let module: [u8] = array_u8_from_ints([0, 97, 115, 109, 1, 0, 0, 0, 1, 9, 2, 96, 1, 127, 1, 127, 96, 0, 0, 3, 4, 3, 0, 0, 1, 4, 4, 1, 112, 0, 1, 5, 3, 1, 0, 1, 6, 6, 1, 127, 1, 65, 7, 11, 10, 120, 3, 99, 2, 2, 127, 1, 126, 2, 64, 32, 0, 14, 2, 0, 1, 0, 11, 65, 192, 187, 120, 33, 1, 66, 128, 128, 128, 128, 128, 32, 26, 32, 1, 40, 2, 128, 8, 26, 35, 0, 36, 0, 67, 0, 0, 128, 63, 26, 68, 0, 0, 0, 0, 0, 0, 0, 0, 26, 32, 0, 16, 0, 65, 0, 17, 0, 0, 26, 65, 0, 65, 0, 65, 4, 252, 10, 0, 0, 65, 0, 65, 0, 65, 4, 252, 11, 0, 63, 0, 26, 32, 1, 4, 127, 65, 1, 5, 65, 2, 11, 11, 12, 0, 3, 64, 12, 0, 11, 65, 5, 13, 0, 26, 11, 5, 1, 1, 127, 1, 11, 0, 8, 4, 110, 97, 109, 101, 0, 0, 0]);
+// Packed through the tagged join directly: this module is too small for the packer to prefer it.
+let fast: [u8] = bh_pack_wasm(module, BH_FAST, BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 0, order2_bits: 18 });
+let dense: [u8] = bh_pack_wasm(module, BH_DENSE, BhConfig { lc: 2, lp: 0, pb: 0, literal_model: 1, order2_bits: 18 });
+print("fast both " + to_string(len(fast) > 0 && both(fast, module)));
+print("dense both " + to_string(len(dense) > 0 && both(dense, module)));
+print("the packer keeps the smaller " + to_string(len(blackhole_pack(module, BH_FAST)) <= len(fast)));
+let input: [u8] = bh_tag_input(module, bh_wasm_classes(module), BH_WASM_REGIONS);
+match bh_join_tags(input, 0, len(input), len(module)) {
+    Error(why) => { print("join refused: " + why); }
+    Ok(back) => { print("join round trip " + to_string(exact(back, module))); }
+}
+print("file mutations wrong " + to_string(mutations(fast, module, 2000, 99, true) + mutations(dense, module, 1000, 5, true)));
+print("join mutations wrong " + to_string(mutations(input, module, 4000, 7, false)));
+
+// The join knows no format: any classes give the bytes back. Here a sentence, its vowels the
+// literals, its spaces in region 0, letters in region 1 and digits (counted in fields) in region 2.
+let text: [u8] = array_u8_from_ints([116, 104, 101, 32, 49, 50, 32, 99, 97, 116, 115, 32, 115, 97, 116, 32, 111, 110, 32, 51, 32, 109, 97, 116, 115]);
+let mutable cls: [u8] = [];
+for b in text {
+    if b == 97 || b == 101 || b == 105 || b == 111 || b == 117 { push(cls, 255); }
+    else if b == 32 { push(cls, 0); }
+    else if b >= 48 && b <= 57 { push(cls, 2); }
+    else { push(cls, 1); }
+}
+let tin: [u8] = bh_tag_input(text, cls, 3);
+match bh_join_tags(tin, 0, len(tin), len(text)) {
+    Error(why) => { print("text refused: " + why); }
+    Ok(back) => { print("text round trip " + to_string(exact(back, text))); }
+}
+print("text is not a module " + to_string(len(bh_wasm_classes(text)) == 0));
+let mutable simd: [u8] = [];
+for b in module { push(simd, b); }
+simd[57] = 253;
+print("simd is not read " + to_string(len(bh_wasm_classes(simd)) == 0));
+// A join with a parameter other than 1 is refused by name, by both decoders.
+let mutable two: [u8] = [];
+for b in fast { push(two, b); }
+let mutable q: Int = 6;
+while q < len(two) - 2 && (two[q] != 3 || two[q + 1] != 1 || two[q + 2] != 1) { q += 1; }
+two[q + 2] = 2;
+match blackhole_unpack_any(two, 1000000000) {
+    Error(why) => { print("parameter 2: " + why); }
+    Ok(_back) => { print("parameter 2 opened"); }
+}
+match blackhole_unpack(two, 1000000000) {
+    Error(why) => { print("small, parameter 2: " + why); }
+    Ok(_back) => { print("small, parameter 2 opened"); }
+}
+"#;
+    let (said, complaint, ok, scratch) = run_with_deflate_corpus("bh-tagged", program);
+    let _ = fs::remove_dir_all(&scratch);
+    assert!(ok, "the program failed:\n{}{}", said, complaint);
+    let expect = [
+        "fast both true",
+        "dense both true",
+        "the packer keeps the smaller true",
+        "join round trip true",
+        "file mutations wrong 0",
+        "join mutations wrong 0",
+        "text round trip true",
+        "text is not a module true",
+        "simd is not read true",
+        "parameter 2: node 1: a join block takes no parameter, or the parameter 1 (tagged)",
+        "small, parameter 2: node 1: only blackhole_unpack_any opens an untagged join",
+    ];
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines, expect, "unexpected output:\n{}{}", said, complaint);
+}
+
 /// **A node that reads a segment opened in parallel reads what that segment made.**
 /// `blackhole_unpack_any` opens every copy or predict node over a stored stream at once, under
 /// `parallel`, and keeps their outputs apart from the nodes opened one by one. A later node that reads
