@@ -52,12 +52,31 @@ promise, even when every test is green.</p>
 
 <!-- The hand: the one roughen filter every drawn frame on this page uses (site.css, "the hand").
      It bends the frame's ink line a pixel or two, so it reads as drawn rather than ruled. Frames are
-     pseudo-elements, so no text is ever filtered. -->
+     pseudo-elements, so no text is ever filtered. Beside it, Ember's rocket: drawn once, used by the
+     still pictures of the flight, the hole and Black Hole up close (the 3D world draws its own). -->
 <svg class="hand-defs" width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute">
   <filter id="hand-rough" x="-4%" y="-4%" width="108%" height="108%">
     <feTurbulence type="fractalNoise" baseFrequency="0.03" numOctaves="2" seed="11"/>
     <feDisplacementMap in="SourceGraphic" scale="3.2"/>
   </filter>
+  <symbol id="rocket" viewBox="0 0 100 210">
+    <defs>
+      <linearGradient id="rk-flame" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#ffffff"/><stop offset=".25" stop-color="#ffd0a8"/>
+        <stop offset=".6" stop-color="#ff8a4c"/><stop offset="1" stop-color="#e8512a" stop-opacity="0"/>
+      </linearGradient>
+      <clipPath id="rk-window"><circle cx="50" cy="80" r="16"/></clipPath>
+    </defs>
+    <path d="M36 158 Q50 214 64 158 Z" fill="url(#rk-flame)"/>
+    <path d="M28 118 Q8 140 12 170 L33 152 Z M72 118 Q92 140 88 170 L67 152 Z" fill="#e8512a" stroke="#1d1d1f" stroke-width="3" stroke-linejoin="round"/>
+    <rect x="37" y="148" width="26" height="12" rx="4" fill="#3a2a30" stroke="#1d1d1f" stroke-width="3"/>
+    <path d="M50 6 C79 30 81 72 76 150 Q50 160 24 150 C19 72 21 30 50 6 Z" fill="#fff4ec" stroke="#1d1d1f" stroke-width="3"/>
+    <path d="M24 126 Q50 134 76 126 L76 137 Q50 145 24 137 Z M33 34 Q50 40 67 34 L70 42 Q50 49 30 42 Z" fill="#e8512a"/>
+    <circle cx="50" cy="80" r="19" fill="#1a0f1f" stroke="#e8512a" stroke-width="5"/>
+    <image href="{{ site.baseurl }}/assets/burxt-ember-alone.png" x="39" y="66" width="22" height="41" clip-path="url(#rk-window)"/>
+    <path d="M38 72 A14 14 0 0 1 52 66" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity=".7"/>
+    <circle cx="50" cy="80" r="21.5" fill="none" stroke="#1d1d1f" stroke-width="2"/>
+  </symbol>
 </svg>
 
 <!-- ==================================================================================== STORY -->
@@ -81,7 +100,7 @@ promise, even when every test is green.</p>
 
   <div class="shot shot-fast" data-shot data-world="flight">
     <div class="space" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    <img class="flyer" src="{{ site.baseurl }}/assets/burxt-ember-alone.png" width="92" height="171" alt="">
+    <svg class="flyer rocket2d" viewBox="0 0 100 210" aria-hidden="true" focusable="false"><use href="#rocket"/></svg>
     <div class="shot-words">
       <p class="shot-line">Stupidly fast?</p>
       <p class="shot-line big">In Burxt, fast is just a side&nbsp;effect.</p>
@@ -95,7 +114,7 @@ promise, even when every test is green.</p>
     <div class="hole" aria-hidden="true">
       <span class="disc"></span>
       <span class="crumb c1">&lt;html&gt;</span><span class="crumb c2">0x61736d</span><span class="crumb c3">function</span><span class="crumb c4">{ "total" }</span><span class="crumb c5">0101 1100</span>
-      <img class="flyer caught" src="{{ site.baseurl }}/assets/burxt-ember-alone.png" width="92" height="171" alt="">
+      <svg class="flyer caught rocket2d" viewBox="0 0 100 210" aria-hidden="true" focusable="false"><use href="#rocket"/></svg>
     </div>
     <div class="shot-words">
       <p class="shot-line">Lightweight?</p>
@@ -126,7 +145,7 @@ promise, even when every test is green.</p>
 
   <div class="shot shot-universes" data-shot data-world="universes">
     <div class="universes" aria-hidden="true">
-      <div class="uni-step s1"><span class="bubbles"><i></i><i></i><i></i></span><em>each core gets a universe of its own</em></div>
+      <div class="uni-step s1"><span class="split"><i></i><b></b><i></i></span><em>one world splits along a seam of light: a universe per core</em></div>
       <div class="uni-step s2"><span class="bubbles popped"><i></i><i></i><i></i></span><em>each one pops: all its space goes at once</em></div>
       <div class="uni-step s3"><img src="{{ site.baseurl }}/assets/burxt-ember-alone.png" width="92" height="171" alt=""><span class="answer">42</span><em>only the answer comes home</em></div>
     </div>
@@ -644,7 +663,7 @@ let scores: [Int] = parallel score(10, ns);
     <div class="shot bhr-reveal" data-shot data-world="reveal">
       <div class="space" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
       <div class="big-hole" aria-hidden="true"><span class="disc"></span></div>
-      <img class="watcher" src="{{ site.baseurl }}/assets/burxt-ember-alone.png" width="92" height="171" alt="">
+      <svg class="watcher rocket2d" viewBox="0 0 100 210" aria-hidden="true" focusable="false"><use href="#rocket"/></svg>
       <div class="shot-words">
         <p class="reel-kicker"><span class="dot-bh"></span> Black Hole, up close</p>
         <h2 id="bhr-h" class="reel-word">Everything pulled into the smallest space.<br><span>Nothing ever lost.</span></h2>
@@ -903,6 +922,13 @@ print(sum);                     // 3015556170, with BURXT_THREADS=1 or without</
 <!-- ========================================================================= BUILT IN BURXT -->
 <!-- The bodies of the system above, each with its own small machine. Facts from each project's
      own README; every error shown was produced by that project's own tool. -->
+<!-- A strip of night above each body of the system: the same scene drawn in 3D behind it when the
+     storybook space runs, and in CSS here when it does not. Decoration only: every fact is in the
+     words below it. -->
+<div class="sky sky-comet" data-world="comet" aria-hidden="true">
+  <span class="sky-sun"></span><span class="sky-orbit"></span>
+  <span class="comet2d"><i></i><b></b></span>
+</div>
 <section class="band thing built" id="comet" aria-labelledby="t-comet">
   <div class="band-in thing-in">
     <div class="thing-words">
@@ -972,6 +998,9 @@ print(sum);                     // 3015556170, with BURXT_THREADS=1 or without</
 <!-- ============================================================================ 0. CINEMA -->
 <!-- The playground, live: a real screenshot of play.burxt-lang.org in a window drawn in CSS, turned
      toward the reader, beside the one thing to do about it. -->
+<div class="sky sky-streak" data-world="streak" aria-hidden="true">
+  <span class="comet2d"><i></i><b></b></span>
+</div>
 <section class="cinema" aria-labelledby="try-now">
   <div class="cinema-in">
     <div class="cinema-copy">
@@ -996,6 +1025,10 @@ print(sum);                     // 3015556170, with BURXT_THREADS=1 or without</
 
 <div class="home">
 
+<div class="sky sky-bmx" data-world="press" aria-hidden="true">
+  <span class="press2d"><span class="pp-planet"></span><span class="pp-ring"></span>
+  <i class="pp-out a"></i><i class="pp-out b"></i><i class="pp-out c"></i><i class="pp-torn"></i><b class="pp-stop">✕</b></span>
+</div>
 <section class="band thing built" id="bmx" aria-labelledby="t-bmx">
   <div class="band-in thing-in">
     <div class="thing-words">
@@ -1060,6 +1093,12 @@ Your balance is <mark>**£240.00</mark></pre>
   </div>
 </section>
 
+<div class="sky sky-star" data-world="birth" aria-hidden="true">
+  <span class="birth2d"><i class="bp a"></i><i class="bp b"></i><i class="bp c"></i>
+  <span class="b-star"></span>
+  <span class="b-app"><b>Counter</b>The count is 1.<em>increment</em></span>
+  <span class="b-speck"><i></i>cuont</span></span>
+</div>
 <section class="band thing built" id="star" aria-labelledby="t-star">
   <div class="band-in thing-in">
     <div class="thing-words">

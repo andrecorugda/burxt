@@ -1991,10 +1991,12 @@ pre.diff .ctx { color: var(--ink); }
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
   display: flex; flex-direction: column; align-items: center; text-align: center;
 }
-.sun::before {
-  content: ""; position: absolute; z-index: -1; left: 50%; top: 38%; width: 15cqw; height: 15cqw;
+.sun::before {   /* a blazing sun: a white-hot core, a golden glow and a flare across it */
+  content: ""; position: absolute; z-index: -1; left: 50%; top: 38%; width: 24cqw; height: 24cqw;
   transform: translate(-50%, -50%); border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(255, 150, 70, .65), rgba(232, 81, 42, .2) 60%, transparent);
+  background:
+    linear-gradient(90deg, transparent, rgba(255, 216, 184, .55) 30%, rgba(255, 255, 255, .85) 50%, rgba(255, 216, 184, .55) 70%, transparent) center / 100% 3px no-repeat,
+    radial-gradient(closest-side, #fff 0, rgba(255, 216, 184, .95) 18%, rgba(255, 138, 76, .6) 42%, rgba(232, 81, 42, .2) 70%, transparent);
   animation: sun-glow 5s ease-in-out infinite;
 }
 @keyframes sun-glow { 50% { transform: translate(-50%, -50%) scale(1.15); opacity: .8; } }
@@ -2199,13 +2201,14 @@ pre.diff .ctx { color: var(--ink); }
 .space i:nth-child(7) { top: 82%; left: 76%; width: 6rem; } .space i:nth-child(8) { top: 90%; left: 22%; width: 2rem; }
 .space i:nth-child(9) { top: 6%; left: 40%; width: 2rem; } .space i:nth-child(10) { top: 64%; left: 92%; }
 
-/* 1. fast: Ember bursting through, a trail of fire behind */
+/* 1. fast: Ember at the controls of its rocket, bursting through, engine blazing */
+.rocket2d { display: block; aspect-ratio: 100 / 210; overflow: visible; }
 .shot-fast .flyer {
-  position: relative; z-index: 1; justify-self: center; width: clamp(70px, 12vw, 120px); height: auto; margin: 0;
-  transform: rotate(18deg); filter: drop-shadow(-40px 0 24px rgba(255, 110, 50, .55)) drop-shadow(0 0 10px rgba(255, 170, 90, .6));
+  position: relative; z-index: 1; justify-self: center; width: clamp(60px, 9vw, 96px); height: auto; margin: 0;
+  transform: rotate(64deg); filter: drop-shadow(-30px 10px 24px rgba(255, 110, 50, .6)) drop-shadow(0 0 12px rgba(255, 170, 90, .55));
 }
-.cued .shot-fast .flyer, .shot-fast.cued .flyer { transform: translateX(-70vw) rotate(18deg); opacity: 0; }
-.shot-fast.rolling .flyer { transform: rotate(18deg); opacity: 1; transition: transform 1.1s cubic-bezier(.2, .9, .25, 1), opacity .3s; }
+.cued .shot-fast .flyer, .shot-fast.cued .flyer { transform: translateX(-70vw) rotate(64deg); opacity: 0; }
+.shot-fast.rolling .flyer { transform: rotate(64deg); opacity: 1; transition: transform 1.1s cubic-bezier(.2, .9, .25, 1), opacity .3s; }
 .shot.rolling .space i { animation: streak .9s linear 4 both; }
 .shot.rolling .space i:nth-child(odd) { animation-duration: .6s; animation-iteration-count: 6; }
 @keyframes streak { from { transform: translateX(40vw); opacity: 0; } 30% { opacity: 1; } to { transform: translateX(-40vw); opacity: 0; } }
@@ -2241,7 +2244,7 @@ pre.diff .ctx { color: var(--ink); }
 .c4 { --x: 2.2rem;  --y: 1.6rem;  --x0: 10rem;  --y0: 8rem; }
 .c5 { --x: 0rem;    --y: 2.4rem;  --x0: 0rem;   --y0: 11rem; }
 .flyer.caught {
-  position: absolute; left: 63%; top: 12%; width: 54px; height: auto; margin: 0;
+  position: absolute; left: 63%; top: 12%; width: 44px; height: auto; margin: 0;
   transform: rotate(-35deg) scale(.8); filter: drop-shadow(0 0 10px rgba(255, 150, 80, .8));
 }
 .shot-hole.cued .crumb { transform: translate(-50%, -50%) translate(var(--x0), var(--y0)) scale(1.2); opacity: 1; }
@@ -2302,13 +2305,13 @@ pre.diff .ctx { color: var(--ink); }
 .bhr-reveal { min-height: 26rem; display: grid !important; grid-template-columns: 1fr; align-content: end; }
 .big-hole { position: absolute; z-index: 0; right: -4rem; top: 50%; width: min(30rem, 80vw); aspect-ratio: 1; transform: translateY(-50%); }
 .big-hole .disc { inset: 15%; }
-.watcher { position: absolute; z-index: 1; left: 60%; top: 8%; width: 56px; height: auto; margin: 0; transform: scaleX(-1); filter: drop-shadow(0 0 10px rgba(255, 150, 80, .6)); }
+.watcher { position: absolute; z-index: 1; left: 60%; top: 8%; width: 48px; height: auto; margin: 0; transform: rotate(28deg); filter: drop-shadow(0 0 10px rgba(255, 150, 80, .6)); }
 .bhr-reveal .reel-word { position: relative; z-index: 1; max-width: 40rem; }
 .dot-bh { display: inline-block; width: 1rem; height: 1rem; border-radius: 50%; background: radial-gradient(circle, #000 45%, #ff8a4c 70%); box-shadow: 0 0 8px rgba(255, 140, 70, .7); }
 .cued .big-hole { transform: translateY(-50%) scale(.05); opacity: 0; }
 .rolling .big-hole { transform: translateY(-50%); opacity: 1; transition: transform 2s cubic-bezier(.2, .8, .2, 1), opacity 1s; }
-.cued .watcher { opacity: 0; transform: scaleX(-1) translateX(40px); }
-.rolling .watcher { opacity: 1; transform: scaleX(-1); transition: all .8s 1.6s; }
+.cued .watcher { opacity: 0; transform: rotate(28deg) translateY(40px); }
+.rolling .watcher { opacity: 1; transform: rotate(28deg); transition: all .8s 1.6s; }
 
 .locks { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .8rem; margin: 1.4rem 0; padding: 0; list-style: none; }
 .locks li { position: relative; margin: 0; padding: .9rem 1rem .9rem 3rem; border-radius: 12px; border: 1px solid rgba(255, 255, 255, .15); background: rgba(255, 255, 255, .05); }
@@ -2501,7 +2504,7 @@ pre.diff .ctx { color: var(--ink); }
 .shelf a:hover { background: var(--hand-gold-wash); }
 
 /* the night sections: the hero's night exactly, with its ember glow, and warm white lines */
-.cosmos, .reel, .story, .bhr, .cinema {
+.cosmos, .reel, .story, .bhr, .cinema, .sky {
   background-color: var(--hand-night);
   background-image:
     var(--hand-grain),
@@ -2517,8 +2520,8 @@ pre.diff .ctx { color: var(--ink); }
 .reel .lane2 .fill { top: 3px; bottom: 3px; left: 3px; max-width: calc(100% - 6px); border-radius: 8px 4px 9px 5px; background: repeating-linear-gradient(90deg, rgba(255, 244, 236, .55) 0 10px, rgba(255, 244, 236, .35) 10px 20px); }
 .reel .lane2.ours .fill { background: repeating-linear-gradient(90deg, var(--ember) 0 10px, #f0703f 10px 20px); box-shadow: none; }
 .reel .runner { width: 34px; bottom: 4px; right: -16px; filter: none; }
-.disc { box-shadow: 0 0 0 var(--hand-line) var(--hand-chalk), 0 0 0 7px rgba(255, 138, 76, .6), 0 0 0 9px var(--hand-chalk); }
-.disc::before { background: repeating-conic-gradient(from 0deg, #ff8a4c 0 14deg, #e8512a 14deg 30deg, #ffd8b8 30deg 40deg, #b4380f 40deg 52deg); }
+.disc { box-shadow: 0 0 0 var(--hand-line) #fff, 0 0 14px 5px #ffd0a8, 0 0 46px 18px rgba(255, 110, 50, .6), 0 0 0 9px var(--hand-chalk); }
+.disc::before { background: repeating-conic-gradient(from 0deg, #fff4ec 0 6deg, #ffd0a8 6deg 14deg, #ff8a4c 14deg 26deg, #e8512a 26deg 40deg, #b4380f 40deg 52deg); }
 .space i { height: 3px; background: none; border-top: 2px dashed rgba(255, 244, 236, .65); width: 2.2rem; }
 .answer, .bits-row b { border-radius: var(--hand-wobble-sm); }
 
@@ -2570,3 +2573,105 @@ pre.diff .ctx { color: var(--ink); }
   border: solid var(--hand-ink); border-width: 0 2.5px 2.5px 0; transform: rotate(40deg); }
 .proof-go { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1.2rem; margin: 0 0 .8rem; }
 .proof-go .btn.big { font-size: 17px; padding: .85rem 1.6rem; border-radius: 999px; }
+
+/* the world splitting along its seam of light (the still picture of parallel universes) */
+.split { display: flex; align-items: center; justify-content: center; min-height: 4.2rem; }
+.split i { width: 21px; height: 42px; border: var(--hand-line-thin) solid var(--hand-chalk);
+  background: url("burxt-ember-alone.png") center / 8px auto no-repeat, radial-gradient(circle at 100% 50%, #ff8a4c, #2a1220 75%); }
+.split i:first-child { border-radius: 42px 0 0 42px; border-right: 0; transform: translateX(-5px); }
+.split i:last-child { border-radius: 0 42px 42px 0; border-left: 0; transform: translateX(5px); background: url("burxt-ember-alone.png") center / 8px auto no-repeat, radial-gradient(circle at 0 50%, #ff8a4c, #3a1630 75%); }
+.split b { width: 3px; height: 60px; border-radius: 2px; background: linear-gradient(transparent, #fff 30%, #fff 70%, transparent);
+  box-shadow: 0 0 10px 3px #ffd8b8, 0 0 24px 8px rgba(255, 138, 76, .6); }
+/* glittering dust on the orbits of the still orrery */
+.orrery { background-image:
+  radial-gradient(1.5px 1.5px at 18% 40%, #ffd8b8, transparent), radial-gradient(1px 1px at 30% 72%, #fff, transparent),
+  radial-gradient(1.5px 1.5px at 44% 18%, #ff8a4c, transparent), radial-gradient(1px 1px at 62% 84%, #ffd8b8, transparent),
+  radial-gradient(1.5px 1.5px at 78% 30%, #fff, transparent), radial-gradient(1px 1px at 86% 62%, #ff8a4c, transparent),
+  radial-gradient(1px 1px at 10% 58%, #fff, transparent), radial-gradient(1.5px 1.5px at 52% 92%, #ffd8b8, transparent); }
+.world-on .orrery { background-image: none; }
+
+/* ---- night strips above the bodies: comet, BMX, star --------------------------------------------
+ * The scene each body plays in the storybook space, drawn here for when that space does not run:
+ * the comet on its orbit with its tail away from the sun, BMX's press holding back a torn page, a
+ * star lit from a document with the misspelled name left dark. Decoration: the facts are in the band
+ * below each one. The cool blue in the comet's tail is the page's one cool accent: it is what makes
+ * a comet read as a comet. */
+.sky { position: relative; margin-inline: calc(50% - 50vw); height: clamp(12rem, 24vw, 19rem); overflow: hidden;
+  font-size: clamp(8px, .3rem + .75vw, 15px); }
+.sky::before { content: ""; position: absolute; inset: 0; opacity: .8;
+  background-image: radial-gradient(1.5px 1.5px at 12% 22%, #fff 60%, transparent), radial-gradient(1px 1px at 31% 71%, #ffd8b8 60%, transparent),
+    radial-gradient(1.5px 1.5px at 47% 18%, #fff 60%, transparent), radial-gradient(1px 1px at 66% 82%, #fff 60%, transparent),
+    radial-gradient(1.5px 1.5px at 83% 30%, #ffb27a 60%, transparent), radial-gradient(1px 1px at 92% 64%, #fff 60%, transparent),
+    radial-gradient(1px 1px at 6% 86%, #fff 60%, transparent), radial-gradient(1px 1px at 58% 46%, #ffd8b8 60%, transparent); }
+.sky > * { position: absolute; }
+
+.comet2d { display: block; height: 8em; width: 40%; }
+.comet2d b { position: absolute; right: 0; top: 50%; width: 2.3em; height: 2.1em; margin-top: -1.05em; border-radius: 46% 54% 50% 44%;
+  background: radial-gradient(circle at 62% 38%, #b07a5c, #5a3628 55%, #2a1a1c);
+  box-shadow: 0 0 0 .14em #ff8a4c, 0 0 .9em .35em rgba(255, 138, 76, .8), 0 0 2.6em .9em rgba(232, 81, 42, .45); }
+.comet2d i { position: absolute; left: 0; right: 1.1em; top: 0; bottom: 0;
+  background: linear-gradient(270deg, #fff 0, #ffd0a8 12%, rgba(196, 180, 255, .8) 40%, rgba(112, 112, 236, .5) 70%, rgba(232, 140, 200, 0) 100%);
+  clip-path: polygon(0 0, 100% 30%, 100% 70%, 0 100%); filter: blur(1.5px); }
+.comet2d i::before, .comet2d i::after { content: ""; position: absolute; height: .16em; border-radius: 99px; background: #fff; box-shadow: 0 0 .4em #ffd0a8; }
+.comet2d i::before { left: 40%; top: 44%; width: 12%; }
+.comet2d i::after { left: 18%; top: 58%; width: 8%; opacity: .7; }
+
+.sky-sun { left: 16%; top: 50%; width: 4.2em; height: 4.2em; margin: -2.1em 0 0 -2.1em; border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 35%, #ffd0a8 50%, #ff8a4c 70%, transparent 72%);
+  box-shadow: 0 0 2em 1em rgba(255, 176, 110, .55), 0 0 6em 2.5em rgba(232, 81, 42, .35); }
+.sky-orbit { left: 6%; top: 22%; width: 58%; height: 56%; border: .12em dashed rgba(255, 216, 184, .4); border-radius: 50%; transform: rotate(-6deg); }
+.sky-comet .comet2d { left: 61%; top: 47%; width: 34%; transform: scaleX(-1); transform-origin: 0 50%; }
+
+/* the playground's comet streaks across the night just above "Try it now", which it runs into */
+.sky-streak { margin-bottom: -1px; }
+.sky-streak .comet2d { left: 4%; top: 30%; width: 58%; transform: rotate(14deg); transform-origin: 100% 50%; }
+
+.press2d, .birth2d { left: 50%; top: 50%; width: 30em; height: 13em; margin: -6.5em 0 0 -15em; }
+.pp-planet { position: absolute; left: 50%; top: 50%; width: 7em; height: 7em; margin: -3.5em 0 0 -3.5em; border-radius: 50%;
+  background-color: #ffd8b8;
+  background-image: repeating-linear-gradient(0deg, transparent 0 .85em, rgba(29, 29, 31, .18) .85em .95em),
+    repeating-linear-gradient(90deg, #fff4ec 0 1.25em, #ffb27a 1.25em 1.45em);
+  box-shadow: inset -1.2em -.8em 0 rgba(26, 15, 31, .45), 0 0 0 var(--hand-line) var(--hand-chalk), 0 0 2em rgba(255, 176, 110, .35); }
+.pp-ring { position: absolute; left: 50%; top: 50%; width: 15em; height: 3.6em; margin: -1.8em 0 0 -7.5em; border-radius: 50%;
+  border: .5em solid #e8512a; box-shadow: 0 0 0 .12em var(--hand-chalk), inset 0 0 0 .12em var(--hand-chalk), 0 0 1.2em rgba(255, 138, 76, .6); transform: rotate(-8deg); }
+.press2d i { position: absolute; width: 1.6em; height: 2.1em; border-radius: .15em; background: #fff repeating-linear-gradient(180deg, transparent 0 .35em, rgba(29, 29, 31, .3) .35em .45em) .3em .4em / 1em 1.4em no-repeat;
+  box-shadow: 0 0 0 .1em var(--hand-ink), 0 0 .8em rgba(255, 255, 255, .5); }
+.pp-out.a { left: 1.5em; top: 2em; transform: rotate(-18deg); }
+.pp-out.b { left: 4.5em; top: 8.5em; transform: rotate(12deg); opacity: .8; }
+.pp-out.c { right: 1.5em; top: 1.6em; transform: rotate(16deg); }
+.pp-torn { right: 7.2em; top: 6.4em; clip-path: polygon(0 18%, 18% 6%, 34% 20%, 52% 4%, 70% 18%, 86% 6%, 100% 16%, 100% 100%, 0 100%); transform: rotate(-10deg); }
+.pp-stop { position: absolute; right: 6.1em; top: 5.2em; width: 1.4em; height: 1.4em; border-radius: 50%; display: grid; place-items: center;
+  font: 700 .9em/1 var(--sans); color: #fff; background: #b4380f; box-shadow: 0 0 0 .12em var(--hand-chalk), 0 0 1em #e8512a; }
+
+.birth2d .bp { position: absolute; width: 1.5em; height: 2em; border-radius: .15em; background: #fff repeating-linear-gradient(180deg, transparent 0 .32em, rgba(29, 29, 31, .3) .32em .42em) .28em .4em / .95em 1.3em no-repeat; box-shadow: 0 0 0 .1em var(--hand-ink), 0 0 .9em rgba(255, 216, 184, .7); }
+.bp.a { left: 7.6em; top: 2.6em; transform: rotate(-24deg) scale(.9); }
+.bp.b { left: 9.6em; top: 8em; transform: rotate(18deg) scale(.8); }
+.bp.c { left: 11.3em; top: 4.6em; transform: rotate(-6deg) scale(.6); opacity: .8; }
+.b-star { position: absolute; left: 14.2em; top: 4.6em; width: 3.6em; height: 3.6em; background: #fff;
+  clip-path: polygon(50% 0, 58% 40%, 100% 50%, 58% 60%, 50% 100%, 42% 60%, 0 50%, 42% 40%); filter: drop-shadow(0 0 .5em #ffd0a8) drop-shadow(0 0 1.2em #ff8a4c); }
+.b-app { position: absolute; left: 18.8em; top: 3.4em; display: flex; flex-direction: column; gap: .25em; padding: .6em .8em; border-radius: .5em;
+  font: 500 .95em/1.25 var(--sans); color: var(--hand-ink); background: #fff; box-shadow: 0 0 0 .12em var(--hand-ink), 0 0 1.6em rgba(255, 216, 184, .7); }
+.b-app b { font-size: 1.05em; }
+.b-app em { align-self: flex-start; font-style: normal; font-size: .85em; padding: .15em .6em; border-radius: 99px; color: #fff; background: #e8512a; }
+.b-speck { position: absolute; left: 1em; top: 6.6em; display: flex; align-items: center; gap: .45em; font: 600 .95em/1 var(--mono, ui-monospace, monospace); color: #ffb27a; }
+.b-speck i { width: 1.3em; height: 1.3em; border-radius: 50%; background: #1d1d1f; box-shadow: 0 0 0 .14em #b4380f, 0 0 .8em rgba(232, 81, 42, .6); }
+
+.world-on .sky { background: transparent; }
+.world-on .sky > *, .world-on .sky::before { visibility: hidden; }
+/* with the canvas showing through the strips, every band beside them must be opaque paper */
+.world-on .home .band:not(:nth-of-type(odd)) { background-color: var(--paper); }
+
+/* ---- a scrim behind the words of every night scene ------------------------------------------------
+ * The picture behind the words is light: a disk, a sun, a flame. A soft dark field sits behind each
+ * column of words, so whatever passes behind them, every word keeps at least 4.5:1. */
+.world-on .story .shot-words, .world-on .cosmos-copy, .world-on .bhr .shot { isolation: isolate; }
+.world-on .cosmos-copy { position: relative; }
+.world-on .story .shot-words::before, .world-on .cosmos-copy::before, .world-on .bhr .shot::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none; border-radius: 2.5rem;
+  background: rgba(18, 10, 24, .86); filter: blur(22px); }
+.world-on .story .shot-words::before, .world-on .cosmos-copy::before { inset: -2rem -2.5rem; }
+.world-on .bhr .shot::before { top: 1rem; bottom: 1rem; left: -2.5rem; width: min(41rem, calc(100% + 5rem)); }
+/* a strip keeps a night of its own over the canvas until the 3D camera has arrived at its scene */
+.world-on .sky::after { content: ""; position: absolute; inset: 0; background: var(--hand-night); opacity: 1; transition: opacity .7s var(--ease); pointer-events: none; }
+.world-on .sky.is-live::after { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .world-on .sky::after { transition: none; } }
