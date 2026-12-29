@@ -1269,6 +1269,7 @@ function (mutable self: Unit) clone_runtime_applied(text: String, threads: Bool)
     out = replace_every(out, "call i32 (ptr, ptr, ...) @fprintf(", "call i32 (ptr, ptr, ...) @burxt.fprintf(");
     out = replace_every(out, "@burxt.chunks = global", "@burxt.chunks = thread_local global");
     out = replace_every(out, "@burxt.chunk_shift = global", "@burxt.chunk_shift = thread_local global");
+    out = replace_every(out, "@burxt.chunk_bytes = global", "@burxt.chunk_bytes = thread_local global");
     out = replace_every(out, "@burxt.bump = global", "@burxt.bump = thread_local global");
     out = replace_every(out, "@burxt.stack_floor = global", "@burxt.stack_floor = thread_local global");
     out = replace_every(out, "@burxt.handle.where = global", "@burxt.handle.where = thread_local global");
@@ -5573,6 +5574,7 @@ function (mutable self: Unit) export_wrapper(src: String, index: Int) -> String 
             + "  %floor = load i64, ptr @burxt.stack_floor\n"
             + "  %entered = call i64 @burxt.lib.enter(ptr %frame, i64 %floor)\n"
             + "  store i64 %entered, ptr @burxt.stack_floor\n"
+            + "  %cursor_at_entry = load i64, ptr @burxt.bump\n"
             + "  %jumped = call i32 @_setjmp(ptr %frame)\n"
             + "  %first = icmp eq i32 %jumped, 0\n"
             + "  br i1 %first, label %run, label %failed\n"
@@ -5583,6 +5585,13 @@ function (mutable self: Unit) export_wrapper(src: String, index: Int) -> String 
             + finish
             + "failed:\n"
             + "  call void @burxt.lib.fail(ptr %frame)\n"
+            // A failed call gives back what it allocated when no handle was ever issued on this
+            // thread — the only way storage outlives a call. `gen_export_wrapper` in `codegen.rs`.
+            + "  %handles_issued = load i64, ptr @burxt.handle.next\n"
+            + "  %no_handles = icmp eq i64 %handles_issued, 0\n"
+            + "  %cursor_now = load i64, ptr @burxt.bump\n"
+            + "  %cursor_back = select i1 %no_handles, i64 %cursor_at_entry, i64 %cursor_now\n"
+            + "  store i64 %cursor_back, ptr @burxt.bump\n"
             + nothing
             + "\}\n\n";
 }
@@ -5616,6 +5625,7 @@ function (mutable self: Unit) export_runtime_applied(src: String, text: String, 
     out = replace_every(out, "call i32 @fputs(", "call i32 @burxt.lib.fputs(");
     out = replace_every(out, "@burxt.chunks = global", "@burxt.chunks = thread_local global");
     out = replace_every(out, "@burxt.chunk_shift = global", "@burxt.chunk_shift = thread_local global");
+    out = replace_every(out, "@burxt.chunk_bytes = global", "@burxt.chunk_bytes = thread_local global");
     out = replace_every(out, "@burxt.bump = global", "@burxt.bump = thread_local global");
     out = replace_every(out, "@burxt.stack_floor = global", "@burxt.stack_floor = thread_local global");
     out = replace_every(out, "@burxt.handle.where = global", "@burxt.handle.where = thread_local global");
@@ -6126,6 +6136,10 @@ function runtime_ir() -> String {
             // used to mask — this is the form that needs no division. Zero is a safe "not yet",
             // since a real chunk is never one byte. Stage-0 keeps the same pair.
             + "@burxt.chunk_shift = global i64 0\n"
+            // How many bytes each OVERSIZED chunk holds, by slot; zero for an ordinary chunk or none.
+            // Read to reuse an oversized chunk a released region left behind. `burxt.heap.bytes` in
+            // stage-0; see the `big_ask` block below.
+            + "@burxt.chunk_bytes = global [4096 x i64] zeroinitializer\n"
             // M17's table. Three parallel arrays and a cursor: where a held value is, which
             // generation issued it, and what type it was. 1024 slots, reused round-robin — a UI
             // builds a model per keystroke, so what matters is that reuse is SAFE (the generation
@@ -6235,14 +6249,55 @@ function runtime_ir() -> String {
             + "  %bend = add i64 %bidx, %span\n"
             + "  %bpast = icmp ugt i64 %bend, 4096\n"
             + "  br i1 %bpast, label %no_slots, label %big_ask\n"
+            // **What the slot already holds.** A released region leaves its chunks in the table for
+            // the cursor to reuse; an ordinary chunk is reused by being there, and an oversized one
+            // used to be overwritten by a fresh `malloc` and lost — 24 MB per call for an exported
+            // function building a 24 MB array (A10 §6). So: reuse it if it is big enough, otherwise
+            // park it in an empty slot further up for the cursor to find as an ordinary chunk.
+            // Nothing is freed: a wasm host provides `malloc` alone. Word for word stage-0's
+            // `alloc_fn`.
             + "big_ask:\n"
+            + "  %bslot = getelementptr ptr, ptr @burxt.chunks, i64 %bidx\n"
+            + "  %bbslot = getelementptr i64, ptr @burxt.chunk_bytes, i64 %bidx\n"
+            + "  %old = load ptr, ptr %bslot\n"
+            + "  %oldbytes = load i64, ptr %bbslot\n"
+            + "  %roomy = icmp uge i64 %oldbytes, %size\n"
+            + "  %bafter = shl i64 %bend, %sh\n"
+            + "  br i1 %roomy, label %big_reuse, label %big_new\n"
+            + "big_reuse:\n"
+            + "  store i64 %bafter, ptr @burxt.bump\n"
+            + "  %oint = ptrtoint ptr %old to i64\n"
+            + "  ret i64 %oint\n"
+            + "big_new:\n"
             + "  %big = call ptr @malloc(i64 %size)\n"
             + "  %bf = icmp eq ptr %big, null\n"
             + "  br i1 %bf, label %exhausted, label %big_got\n"
             + "big_got:\n"
-            + "  %bslot = getelementptr ptr, ptr @burxt.chunks, i64 %bidx\n"
             + "  store ptr %big, ptr %bslot\n"
-            + "  %bafter = shl i64 %bend, %sh\n"
+            + "  store i64 %size, ptr %bbslot\n"
+            + "  %hadold = icmp ne ptr %old, null\n"
+            + "  br i1 %hadold, label %park_head, label %big_done\n"
+            + "park_head:\n"
+            + "  %pfrom = add i64 %bidx, 1\n"
+            + "  br label %park_look\n"
+            + "park_look:\n"
+            + "  %pj = phi i64 [ %pfrom, %park_head ], [ %pnext, %park_next ]\n"
+            + "  %pin = icmp ult i64 %pj, 4096\n"
+            + "  br i1 %pin, label %park_probe, label %big_done\n"
+            + "park_probe:\n"
+            + "  %pslot = getelementptr ptr, ptr @burxt.chunks, i64 %pj\n"
+            + "  %pheld = load ptr, ptr %pslot\n"
+            + "  %pempty = icmp eq ptr %pheld, null\n"
+            + "  br i1 %pempty, label %park_put, label %park_next\n"
+            + "park_put:\n"
+            + "  store ptr %old, ptr %pslot\n"
+            + "  %pbytes = getelementptr i64, ptr @burxt.chunk_bytes, i64 %pj\n"
+            + "  store i64 %oldbytes, ptr %pbytes\n"
+            + "  br label %big_done\n"
+            + "park_next:\n"
+            + "  %pnext = add i64 %pj, 1\n"
+            + "  br label %park_look\n"
+            + "big_done:\n"
             + "  store i64 %bafter, ptr @burxt.bump\n"
             + "  %bint = ptrtoint ptr %big to i64\n"
             + "  ret i64 %bint\n"

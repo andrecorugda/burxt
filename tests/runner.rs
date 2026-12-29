@@ -18447,6 +18447,121 @@ fn exported_functions_are_called_from_c_by_name_in_both_compilers() {
     }
 }
 
+/// A10 §6: a loop of exported calls holds its memory flat. Each library is built by each compiler and
+/// called 30 times with a 3-million-element array, which grows past one 16 MiB chunk and so takes an
+/// OVERSIZED chunk of its own; then 30 calls that fail after building it; then five rounds of mixed
+/// sizes. Resident memory after the last call must be within 8 MB of the reading after the first
+/// round, and every answer must be right.
+///
+/// **What it caught**, measured on e0d3f79 with stage-0's object: 656 MB grown over 30 good calls,
+/// 1.5 GB over 30 failing ones, 1.4 GB over the mixed rounds. A released region rewound the cursor to
+/// the same slot every call, and the oversized path `malloc`ed a fresh chunk over the old one, losing
+/// it; a failed call rewound nothing at all. `alloc_fn` now reuses or parks the old chunk, and a
+/// failed call with no handle ever issued rewinds to where it began.
+#[test]
+fn a_loop_of_exported_calls_holds_its_memory_flat_in_both_compilers() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipping: `export` is Linux-only so far (spec/A10.0-C-EXPORT.md §7)");
+        return;
+    }
+    let llc = llc_path();
+    if !llc.exists() {
+        eprintln!("skipping: {} is not installed", llc.display());
+        return;
+    }
+    let scratch = scratch_dir("c-export-memory");
+    fs::create_dir_all(&scratch).unwrap();
+    let stage1 = scratch.join("stage1");
+    let built = Command::new(env!("CARGO_BIN_EXE_burxt"))
+        .arg("build")
+        .arg(root.join("src/burxt-compiler/main.bx"))
+        .arg("-o")
+        .arg(&stage1)
+        .current_dir(&scratch)
+        .output()
+        .expect("burxt build");
+    assert!(built.status.success(), "stage-1 did not compile:\n{}", String::from_utf8_lossy(&built.stderr));
+    fs::write(scratch.join("memory.bx"), EXPORT_MEMORY_LIBRARY).unwrap();
+    fs::write(scratch.join("memory.c"), EXPORT_MEMORY_HOST).unwrap();
+    let mut failures = Vec::new();
+    for (which, compiler) in [("stage-0", PathBuf::from(env!("CARGO_BIN_EXE_burxt"))), ("stage-1", stage1.clone())] {
+        let object = scratch.join(format!("memory-{}.o", which));
+        let made = Command::new(&compiler)
+            .args(["build", "--library", "memory.bx", "-o"])
+            .arg(&object)
+            .current_dir(&scratch)
+            .output()
+            .expect("build --library");
+        assert!(made.status.success(), "{}: `build --library` failed:\n{}", which, String::from_utf8_lossy(&made.stderr));
+        let host = scratch.join(format!("memory-{}", which));
+        let linked = Command::new("cc").arg("-o").arg(&host).arg("memory.c").arg(&object).arg("-lpthread")
+            .current_dir(&scratch).output().expect("cc");
+        assert!(linked.status.success(), "{}: the host did not link:\n{}", which, String::from_utf8_lossy(&linked.stderr));
+        let ran = Command::new(&host).current_dir(&scratch).output().expect("host");
+        let said = String::from_utf8_lossy(&ran.stdout).to_string();
+        assert!(ran.status.success(), "{}: the host died ({:?}):\n{}{}", which, ran.status, said, String::from_utf8_lossy(&ran.stderr));
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 3, "{}: expected three report lines:\n{}", which, said);
+        for line in lines {
+            // `<what>: ... grew <n> KB, wrong <m>`
+            let grew: i64 = line.split("grew ").nth(1).and_then(|r| r.split(' ').next()).and_then(|n| n.parse().ok())
+                .unwrap_or_else(|| panic!("{}: unreadable line {:?}", which, line));
+            let wrong: i64 = line.split("wrong ").nth(1).and_then(|n| n.trim().parse().ok())
+                .unwrap_or_else(|| panic!("{}: unreadable line {:?}", which, line));
+            if grew > 8 * 1024 || wrong != 0 {
+                failures.push(format!("{}: {}", which, line));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "exported calls in a loop grew resident memory by more than 8 MB, or answered wrong:\n{}",
+        failures.join("\n")
+    );
+}
+
+const EXPORT_MEMORY_LIBRARY: &str = r#"export "fill" function fill(n: Int) -> Int {
+    let mutable a: [Int] = [];
+    let mutable i: Int = 0;
+    while i < n { push(a, i); i += 1; }
+    let mutable sum: Int = 0;
+    for x in a { sum += remainder(x, 7); }
+    return len(a) * 10 + remainder(sum, 10);
+}
+
+export "fill_then_fail" function fill_then_fail(n: Int) -> Int {
+    let mutable a: [Int] = [];
+    let mutable i: Int = 0;
+    while i < n { push(a, i); i += 1; }
+    return a[n];
+}
+"#;
+
+const EXPORT_MEMORY_HOST: &str = r#"#include <stdio.h>
+#include <stdint.h>
+int64_t fill(int64_t);
+int64_t fill_then_fail(int64_t);
+const char *burxt_last_error(void);
+static long resident_kb(void) {
+    FILE *f = fopen("/proc/self/statm", "r"); long pages = 0, held = 0;
+    if (fscanf(f, "%ld %ld", &pages, &held) != 2) held = 0;
+    fclose(f); return held * 4;
+}
+static int64_t expect(int64_t n) { int64_t s = 0; for (int64_t i = 0; i < n; i++) s += i % 7; return n * 10 + s % 10; }
+int main(void) {
+    long second = 0, wrong = 0;
+    for (int i = 1; i <= 30; i++) { if (fill(3000000) != expect(3000000)) wrong++; if (i == 2) second = resident_kb(); }
+    printf("fill: call 2 %ld KB, call 30 %ld KB, grew %ld KB, wrong %ld\n", second, resident_kb(), resident_kb() - second, wrong);
+    for (int i = 1; i <= 30; i++) { if (fill_then_fail(3000000) != 0 || !burxt_last_error()) wrong++; if (i == 2) second = resident_kb(); }
+    printf("failing: call 2 %ld KB, call 30 %ld KB, grew %ld KB, wrong %ld\n", second, resident_kb(), resident_kb() - second, wrong);
+    int64_t sizes[] = {1000000, 5000000, 3000000, 9000000, 2000000, 7000000};
+    for (int round = 0; round < 5; round++) { for (int k = 0; k < 6; k++) if (fill(sizes[k]) != expect(sizes[k])) wrong++; if (round == 0) second = resident_kb(); }
+    printf("mixed: round 1 %ld KB, round 5 %ld KB, grew %ld KB, wrong %ld\n", second, resident_kb(), resident_kb() - second, wrong);
+    return 0;
+}
+"#;
+
 /// A10. `--library` refuses what it cannot build, in both compilers, with the same words: a top-level
 /// statement (no `main` to run it in), a file with no `export`, an output not named `.o`, `run`, and
 /// a target the boundary has not been measured on.

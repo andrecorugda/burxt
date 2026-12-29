@@ -657,6 +657,13 @@ impl<'ctx> CodeGen<'ctx> {
             .basic()
             .ok_or("codegen bug: burxt.lib.enter returned nothing")?;
         self.builder.build_store(floor_g.as_pointer_value(), entered).map_err(err)?;
+        // Where the heap cursor stood when the call began, for the failure path below. Read before
+        // `_setjmp` and never written after it, so it survives the second return.
+        let cursor_g = self.module.get_global("burxt.heap.next");
+        let cursor_at_entry = match cursor_g {
+            Some(g) => Some(self.builder.build_load(i64t, g.as_pointer_value(), "cursor_at_entry").map_err(err)?),
+            None => None,
+        };
         let jumped = self
             .builder
             .build_call(setjmp, &[frame.into()], "jumped")
@@ -702,6 +709,34 @@ impl<'ctx> CodeGen<'ctx> {
 
         self.builder.position_at_end(failed);
         self.builder.build_call(fail, &[frame.into()], "").map_err(err)?;
+        // **A failed call gives back what it allocated — when nothing can still point at it.** The
+        // long jump skips every release the call would have reached, so the cursor stays where the
+        // failure left it. Rewinding it to where the call began is safe exactly when no handle was
+        // ever issued on this thread: an export returns only scalars (zero, here), Burxt has no
+        // mutable globals, and so the only way storage outlives a call is through a held value —
+        // including one an earlier call issued, which this call may have written into. With a
+        // handle ever issued, nothing is rewound (A10 §6).
+        if let (Some(g), Some(at_entry)) = (cursor_g, cursor_at_entry) {
+            match self.module.get_global("burxt.handle.next") {
+                None => {
+                    self.builder.build_store(g.as_pointer_value(), at_entry).map_err(err)?;
+                }
+                Some(issued_g) => {
+                    let issued = self
+                        .builder
+                        .build_load(i64t, issued_g.as_pointer_value(), "handles_issued")
+                        .map_err(err)?
+                        .into_int_value();
+                    let none = self
+                        .builder
+                        .build_int_compare(inkwell::IntPredicate::EQ, issued, i64t.const_zero(), "no_handles")
+                        .map_err(err)?;
+                    let now = self.builder.build_load(i64t, g.as_pointer_value(), "cursor_now").map_err(err)?;
+                    let back = self.builder.build_select(none, at_entry, now, "cursor_back").map_err(err)?;
+                    self.builder.build_store(g.as_pointer_value(), back).map_err(err)?;
+                }
+            }
+        }
         let zero: BasicValueEnum = match c_type(&e.ret) {
             BasicTypeEnum::PointerType(p) => p.const_null().into(),
             BasicTypeEnum::IntType(i) => i.const_zero().into(),
@@ -5448,6 +5483,20 @@ impl<'ctx> CodeGen<'ctx> {
         g
     }
 
+    /// How many bytes each OVERSIZED chunk holds, by slot; zero for a slot holding an ordinary chunk
+    /// (exactly one chunk size) or nothing. `alloc_fn` reads it to reuse an oversized chunk that a
+    /// released region left behind, rather than allocating a new one and losing the old. Stage-1's
+    /// `@burxt.chunk_bytes` is the same table.
+    fn heap_bytes(&mut self, slots: u32) -> inkwell::values::GlobalValue<'ctx> {
+        if let Some(g) = self.module.get_global("burxt.heap.bytes") {
+            return g;
+        }
+        let arr = self.ctx.i64_type().array_type(slots);
+        let g = self.module.add_global(arr, None, "burxt.heap.bytes");
+        g.set_initializer(&arr.const_zero());
+        g
+    }
+
     /// log2 of the chunk size, decided at run time by the ladder in `alloc_fn`; zero until then.
     ///
     /// A shift rather than the size itself because it is used to divide, and the size is used to
@@ -6462,7 +6511,7 @@ impl<'ctx> CodeGen<'ctx> {
         }
         self.clone_runtime_linked.set(true);
         let text = if threads {
-            for g in ["burxt.heap.next", "burxt.heap.table", "burxt.heap.shift", "burxt.stack_floor",
+            for g in ["burxt.heap.next", "burxt.heap.table", "burxt.heap.bytes", "burxt.heap.shift", "burxt.stack_floor",
                 "burxt.handle.where", "burxt.handle.generation", "burxt.handle.tag", "burxt.handle.next"] {
                 if let Some(global) = self.module.get_global(g) {
                     global.set_thread_local(true);
@@ -7219,6 +7268,7 @@ impl<'ctx> CodeGen<'ctx> {
         let saved = self.builder.get_insert_block();
         let next = self.heap_cursor();
         let table = self.heap_table(SLOTS);
+        let bytes_g = self.heap_bytes(SLOTS);
         let shift_g = self.heap_shift();
 
         let i64t = self.ctx.i64_type();
@@ -7245,6 +7295,13 @@ impl<'ctx> CodeGen<'ctx> {
         let too_big_bb = self.ctx.append_basic_block(f, "value_over_chunk");
         let big_slots_bb = self.ctx.append_basic_block(f, "big_slots_ok");
         let big_got_bb = self.ctx.append_basic_block(f, "big_chunk");
+        let big_reuse_bb = self.ctx.append_basic_block(f, "big_chunk_reused");
+        let big_ask_bb = self.ctx.append_basic_block(f, "big_chunk_asked");
+        let park_head_bb = self.ctx.append_basic_block(f, "park_old_chunk");
+        let park_look_bb = self.ctx.append_basic_block(f, "park_look");
+        let park_put_bb = self.ctx.append_basic_block(f, "park_put");
+        let park_next_bb = self.ctx.append_basic_block(f, "park_next");
+        let big_done_bb = self.ctx.append_basic_block(f, "big_done");
         let fits_bb = self.ctx.append_basic_block(f, "fits_a_chunk");
         let no_slots_bb = self.ctx.append_basic_block(f, "no_slots");
         let in_range_bb = self.ctx.append_basic_block(f, "slot_in_range");
@@ -7378,7 +7435,48 @@ impl<'ctx> CodeGen<'ctx> {
             .map_err(err)?;
         self.builder.build_conditional_branch(big_past, no_slots_bb, big_slots_bb).map_err(err)?;
 
+        // **What the slot already holds.** A region that was released left its chunks in the table
+        // for the cursor to reuse, and an ordinary chunk is reused by simply being there. An
+        // oversized one was not: this path used to `malloc` a fresh chunk and overwrite the slot,
+        // losing the old one for good. An exported function that builds a 24 MB array leaked 24 MB
+        // per call that way (A10 §6), because its release rewinds the cursor to the same slot
+        // every time. So: reuse the old chunk if it is big enough; otherwise park it in an empty
+        // slot further up, where the cursor will find it as an ordinary chunk later. Nothing is
+        // freed, because `free` is not something every host provides (a wasm host gives `malloc`
+        // alone), and nothing above the cursor is live, so moving a chunk there is safe.
         self.builder.position_at_end(big_slots_bb);
+        let big_slot = unsafe {
+            self.builder
+                .build_gep(ptr, table.as_pointer_value(), &[big_idx], "big_slot")
+        }
+        .map_err(err)?;
+        let big_bytes_slot = unsafe {
+            self.builder
+                .build_gep(i64t, bytes_g.as_pointer_value(), &[big_idx], "big_bytes_slot")
+        }
+        .map_err(err)?;
+        let old = self.builder.build_load(ptr, big_slot, "old_chunk").map_err(err)?.into_pointer_value();
+        let old_bytes = self
+            .builder
+            .build_load(i64t, big_bytes_slot, "old_bytes")
+            .map_err(err)?
+            .into_int_value();
+        let roomy = self
+            .builder
+            .build_int_compare(inkwell::IntPredicate::UGE, old_bytes, size, "old_is_roomy")
+            .map_err(err)?;
+        let big_after = self
+            .builder
+            .build_left_shift(big_end, sh, "after_big")
+            .map_err(err)?;
+        // `old_bytes` is non-zero only where an oversized chunk lives, so roomy implies present.
+        self.builder.build_conditional_branch(roomy, big_reuse_bb, big_ask_bb).map_err(err)?;
+
+        self.builder.position_at_end(big_reuse_bb);
+        self.builder.build_store(next.as_pointer_value(), big_after).map_err(err)?;
+        self.builder.build_return(Some(&old)).map_err(err)?;
+
+        self.builder.position_at_end(big_ask_bb);
         let big = self
             .builder
             .build_call(malloc, &[size.into()], "big_chunk")
@@ -7391,16 +7489,44 @@ impl<'ctx> CodeGen<'ctx> {
         self.builder.build_conditional_branch(big_refused, no_room_bb, big_got_bb).map_err(err)?;
 
         self.builder.position_at_end(big_got_bb);
-        let big_slot = unsafe {
-            self.builder
-                .build_gep(ptr, table.as_pointer_value(), &[big_idx], "big_slot")
-        }
-        .map_err(err)?;
         self.builder.build_store(big_slot, big_ptr).map_err(err)?;
-        let big_after = self
+        self.builder.build_store(big_bytes_slot, size).map_err(err)?;
+        let had_old = self.builder.build_is_not_null(old, "had_old").map_err(err)?;
+        self.builder.build_conditional_branch(had_old, park_head_bb, big_done_bb).map_err(err)?;
+
+        // Park the displaced chunk in the first empty slot above it. The table cannot be full of
+        // chunks in practice (it would hold 4096 of them); if it ever is, the chunk is dropped,
+        // which is the behaviour this replaced, and never a wrong answer.
+        self.builder.position_at_end(park_head_bb);
+        let first = self.builder.build_int_add(big_idx, i64t.const_int(1, false), "park_from").map_err(err)?;
+        self.builder.build_unconditional_branch(park_look_bb).map_err(err)?;
+        self.builder.position_at_end(park_look_bb);
+        let j_phi = self.builder.build_phi(i64t, "park_at").map_err(err)?;
+        let j = j_phi.as_basic_value().into_int_value();
+        let in_table = self
             .builder
-            .build_left_shift(big_end, sh, "after_big")
+            .build_int_compare(inkwell::IntPredicate::ULT, j, i64t.const_int(SLOTS as u64, false), "park_in_table")
             .map_err(err)?;
+        let probe_bb = self.ctx.append_basic_block(f, "park_probe");
+        self.builder.build_conditional_branch(in_table, probe_bb, big_done_bb).map_err(err)?;
+        self.builder.position_at_end(probe_bb);
+        let j_slot = unsafe { self.builder.build_gep(ptr, table.as_pointer_value(), &[j], "park_slot") }
+            .map_err(err)?;
+        let j_held = self.builder.build_load(ptr, j_slot, "park_held").map_err(err)?.into_pointer_value();
+        let j_empty = self.builder.build_is_null(j_held, "park_empty").map_err(err)?;
+        self.builder.build_conditional_branch(j_empty, park_put_bb, park_next_bb).map_err(err)?;
+        self.builder.position_at_end(park_put_bb);
+        self.builder.build_store(j_slot, old).map_err(err)?;
+        let j_bytes = unsafe { self.builder.build_gep(i64t, bytes_g.as_pointer_value(), &[j], "park_bytes") }
+            .map_err(err)?;
+        self.builder.build_store(j_bytes, old_bytes).map_err(err)?;
+        self.builder.build_unconditional_branch(big_done_bb).map_err(err)?;
+        self.builder.position_at_end(park_next_bb);
+        let j_next = self.builder.build_int_add(j, i64t.const_int(1, false), "park_next_at").map_err(err)?;
+        self.builder.build_unconditional_branch(park_look_bb).map_err(err)?;
+        j_phi.add_incoming(&[(&first, park_head_bb), (&j_next, park_next_bb)]);
+
+        self.builder.position_at_end(big_done_bb);
         self.builder.build_store(next.as_pointer_value(), big_after).map_err(err)?;
         self.builder.build_return(Some(&big_ptr)).map_err(err)?;
 
@@ -10193,7 +10319,7 @@ hold:
 /// floor because every thread's stack is somewhere else; the heap and the handle table because two
 /// threads bumping one cursor would hand out the same bytes. The list `link_clone_runtime` makes
 /// thread-local for `parallel`, for the same two reasons.
-pub const EXPORT_THREAD_STATE: [&str; 8] = ["burxt.heap.next", "burxt.heap.table", "burxt.heap.shift",
+pub const EXPORT_THREAD_STATE: [&str; 9] = ["burxt.heap.next", "burxt.heap.table", "burxt.heap.bytes", "burxt.heap.shift",
     "burxt.stack_floor", "burxt.handle.where", "burxt.handle.generation", "burxt.handle.tag",
     "burxt.handle.next"];
 

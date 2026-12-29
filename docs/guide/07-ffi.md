@@ -461,8 +461,10 @@ What happens at run time:
 - **The stack guard is on in every thread.** The runtime measures the calling thread's stack the
   first time that thread calls in, so a recursion with no end is a returned error even on a small
   pthread stack. Each thread has its own heap, handles and stack floor.
-- **What a failed call allocated is not freed.** Handles from earlier calls must stay valid, so the
-  heap is not rewound.
+- **A loop of calls holds its memory flat.** Memory a released block leaves behind is reused by the
+  next call, so resident memory stays at the most any one call needed. A failed call gives back what
+  it allocated unless a handle has been issued on that thread. A handle may hold storage the failed
+  call wrote into, so then its memory is kept.
 
 `--library` writes one object file. Name it `.o`, then make what your toolchain wants from it:
 `ar rcs libtally.a tally.o` for a static library, `cc -shared tally.o -o libtally.so` for a shared
