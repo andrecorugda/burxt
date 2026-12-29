@@ -682,12 +682,14 @@
       steps:
         - name: "The numbers"
           id: the-numbers
+        - name: "What is and is not checked"
+          id: what-is-checked
         - name: "How it was measured"
           id: how-it-was-measured
         - name: "Why fib is behind"
           id: why-fib-is-behind
-        - name: "On another processor"
-          id: on-another-processor
+        - name: "Skylake, and padding"
+          id: skylake
         - name: "Run it yourself"
           id: run-it-yourself
         - name: "The programs"
