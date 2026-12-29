@@ -367,3 +367,46 @@ takes and answers `[u8]` (spec/N11-BYTES.md), checks its CRC eight bytes a step,
 output's room once. Fast mode decodes comet's page in **12.7-13.3 ms against xz's 9.0** (it was 23;
 1.41-1.47× xz, inside N11's 1.5× gate); dense in 44 ms (was 62). The format did not change, and every
 `.bh` written before still opens. The measurements are N11 §9's.
+
+## 18. Two decoders, `predict` and `join` built (2026-12-29)
+
+§14 item 4 left `predict` as a block of its own, and `join`, unbuilt. Both now exist, in a second
+decoder, so the one a page loads does not grow:
+
+| | opens | for |
+|---|---|---|
+| `blackhole_unpack` | `stored` (0), `copy` (1) | a page: 57,135 bytes of wasm, 16,692 gzipped, under §2.3's 65,536 |
+| `blackhole_unpack_any` | those, `predict` (2), `join` (3) | native tools; a file's segments on every core |
+
+Any file both can open, both open to the same bytes, and the round-trip test opens every fast and
+dense file with both. Changing one probability update in the second decoder made that test fail on
+every input (checked 2026-12-29), so the two cannot drift apart unseen.
+
+**`predict` (block 2), the mode `BH_MAX` (2).** Every byte coded by context mixing in the PAQ/lpaq
+family (Mahoney), with text-structure and word contexts and parameters the packer searches per file
+and writes into the recipe; the decoder learns them from the file, not from its code. `BH_MAX`
+writes it only when it is the smaller of it and dense. Measured 2026-12-29 on the laptop (Intel Core
+Ultra 7 155H), in bytes:
+
+| | brotli -q11 | Black Hole, dense | **Black Hole, max** |
+|---|---|---|---|
+| Blood's text corpus, 175,995 | 48,456 | 49,342 | **40,252** |
+| every `lib/*.bx`, 889,697 | 204,231 | 204,791 | **158,660** |
+| comet's `playground.wasm`, 923,125 | 154,124 | 147,070 | **127,650** |
+
+17-22% below brotli on every corpus measured, held-out text and source included. It decodes at
+about 0.3 MB/s in 95-160 MB, which is why it is not in the page's decoder: for comet, max loses to
+fast end to end at every connection speed (about 3.7 s against 0.9 s to a ready page at 1.5 Mbps,
+measured 2026-12-29 with node on the laptop, counting download and unpacking).
+
+**`join` (block 3), as built, is the narrow case of §5's.** §5 specified `join` as one stream rebuilt
+from several by a tag stream. What is built takes 1 to 64 inputs and writes them one after another:
+the tag stream every value of which says "the whole of the next input". That is what segments need,
+independently packed pieces opened through `parallel`, byte-identical at every thread count, with
+the file's CRC combined from the segments' (zlib's `crc32_combine`). 50 MB of enwik8 decoded at 59,
+160 and 245 MB/s on 1, 4 and 22 threads (laptop, fast mode). The general tag-driven form, which the
+WebAssembly parser of §5 needs, extends this block with a tag stream; it is the next measurement.
+
+**The declared peak counts `predict`'s state exactly**, and every limit is still proven from the
+recipe before a byte is made: a max or segmented file asks for its memory in the header, and a
+caller's limit refuses it there.
