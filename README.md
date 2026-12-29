@@ -77,9 +77,9 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
-## Status — 1.14.0
+## Status — 1.14.1
 
-**Released.** 1.14.0 lets C call Burxt, so a Burxt library can be linked into a program in any
+**Released.** 1.14.1 lets C call Burxt, so a Burxt library can be linked into a program in any
 language that can call C.
 
 - **`export "name"` and `burxt build --library`.** An exported function is a C symbol and stays an
@@ -93,6 +93,10 @@ language that can call C.
 - **Fixed**: a loop that made a value bigger than one heap chunk lost the previous one each time
   (an exported call grew about 24 MB per call at 3 million elements; now flat), found by
   [Black Hole's C library](https://github.com/andrecorugda/blackhole).
+
+1.14.0 was tagged but never released: its build failed on macOS, where a test program using `export`
+(Linux-only so far) was refused by one compiler and not the other. 1.14.1 is 1.14.0 with that fixed:
+the Burxt-written compiler now asks the machine, as the Rust-written one always did.
 
 1.13.0 was released without an Apple Silicon build: GitHub had no macOS arm64 runner to give it.
 
@@ -445,7 +449,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.14.0
+V=1.14.1
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 
