@@ -77,6 +77,13 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
+## Status — 1.14.2
+
+**Released.** 1.14.2 fixes `std/os.bx` on Windows: a program using it did not link there, because
+the module declares `setenv`, `fork`, `waitpid` and `setrlimit` and Windows has none of them. `setenv`
+now works, and the other three report failure, as `os_fork` and friends already document. Black
+Hole's command-line tool found it.
+
 ## Status — 1.14.1
 
 **Released.** 1.14.1 lets C call Burxt, so a Burxt library can be linked into a program in any
@@ -449,7 +456,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.14.1
+V=1.14.2
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 

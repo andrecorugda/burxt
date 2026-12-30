@@ -56,7 +56,7 @@ Other options the same way: -InstallDir <folder>, -Version X.Y.Z, -NoGit, -NoPat
 ### Updating, pinning, uninstalling (every system, Burxt 1.11.0 and later)
 
     burxt update            # the newest release
-    burxt update 1.14.1     # exactly that release, to stay on a known version
+    burxt update 1.14.2     # exactly that release, to stay on a known version
     burxt uninstall         # remove it
     burxt update --dry-run  # print the installer command instead of running it
 
