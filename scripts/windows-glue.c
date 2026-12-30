@@ -1,7 +1,10 @@
-/* Burxt on Windows: the few C library functions a Burxt program uses that Windows does not have. */
+/* Burxt on Windows: the C library functions a Burxt program or the standard library uses that
+   Windows does not have. */
 /* Windows 8 or later, for GetCurrentThreadStackLimits. Burxt supports Windows 10 and 11. */
 #define _WIN32_WINNT 0x0602
 #include <stdio.h>
+#include <stdlib.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <io.h>
 #include <fcntl.h>
@@ -30,6 +33,25 @@ int dprintf(int fd, const char *format, ...) {
     va_end(args);
     return n;
 }
+
+/* POSIX `setenv`, which std/os.bx's `os_set_env` calls. Windows spells it `_putenv_s`; the refusals
+   are POSIX's: an empty name or one holding `=` is EINVAL. Without this, a program using std/os.bx
+   did not link on Windows at all, whether it called `os_set_env` or not. */
+int setenv(const char *name, const char *value, int overwrite) {
+    const char *c;
+    if (name == NULL || name[0] == 0) { errno = EINVAL; return -1; }
+    for (c = name; *c; c++) { if (*c == '=') { errno = EINVAL; return -1; } }
+    if (!overwrite && getenv(name) != NULL) { return 0; }
+    return _putenv_s(name, value) == 0 ? 0 : -1;
+}
+
+/* Windows has no `fork`, no `waitpid` and no `setrlimit`. These answer the failure each one reports
+   on a POSIX system that cannot do it, -1 with errno set, and std/os.bx already turns -1 into "it
+   did not happen": `os_fork` and `os_wait_for_child` answer a negative number, `os_set_limit` false.
+   A program can therefore tell, at run time, that it is on Windows, rather than failing to link. */
+int fork(void) { errno = ENOSYS; return -1; }
+int waitpid(int pid, int *status, int options) { (void)pid; (void)status; (void)options; errno = ECHILD; return -1; }
+int setrlimit(int resource, const void *limit) { (void)resource; (void)limit; errno = ENOSYS; return -1; }
 
 /* Objects from the Rust-written compiler refer to a global `stderr`. */
 #undef stderr

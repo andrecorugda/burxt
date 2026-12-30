@@ -250,6 +250,12 @@ jobs:
           Set-Content app.bx -Value '// saved on Windows','','use "star/star.bx";','','print("star works");'
           $said = burxt run app.bx
           if ("$said" -ne "star works") { throw "a star program printed '$said'" }
+          # std/os.bx links and answers on Windows. It did not link at all before 1.14.2: it declares
+          # setenv, fork, waitpid and setrlimit, which Windows lacks, and scripts/windows-glue.c now
+          # supplies (setenv for real; the other three report the failure they would on POSIX).
+          Set-Content os.bx -Value 'use "std/os.bx";','use "std/option.bx";','','print(to_string(os_set_env("BURXT_GLUE", "yes")));','print(option_or(os_env("BURXT_GLUE"), "unset"));','print(to_string(os_fork() < 0));','print(to_string(os_set_env("", "x")));'
+          $said = (burxt run os.bx) -join ","
+          if ($LASTEXITCODE -ne 0 -or "$said" -ne "true,yes,true,false") { throw "a std/os.bx program printed '$said' (exit $LASTEXITCODE)" }
           Set-Location $env:GITHUB_WORKSPACE
           # `burxt update` and `burxt uninstall` write the installer step to a script and open it in a
           # new window; here the step is taken from --dry-run and run in this one, with this tree's

@@ -10,7 +10,7 @@
 #     the native port a packaging job instead of the MSVC port spec/ROADMAP-2.0.md §W2 priced.
 #   * stage-0 (the Rust build, or a released `burxt`) compiles stage-1 with
 #     `--target x86_64-pc-windows-gnu` into an object, and llvm-mingw's clang links it.
-#   * `scripts/windows-glue.c` supplies the three C names Windows lacks (`getrlimit`, `dprintf`,
+#   * `scripts/windows-glue.c` supplies the C names Windows lacks (`getrlimit`, `dprintf`, `setenv`, `fork`, `waitpid`, `setrlimit`,
 #     `stderr`) and sets the console to UTF-8 and binary output. It is compiled once here and
 #     shipped as `lib/burxt/windows-glue.o`, because every program `burxt build` makes on Windows
 #     links it too.
