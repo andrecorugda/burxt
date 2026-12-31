@@ -256,6 +256,13 @@ jobs:
           Set-Content os.bx -Value 'use "std/os.bx";','use "std/option.bx";','','print(to_string(os_set_env("BURXT_GLUE", "yes")));','print(option_or(os_env("BURXT_GLUE"), "unset"));','print(to_string(os_fork() < 0));','print(to_string(os_set_env("", "x")));'
           $said = (burxt run os.bx) -join ","
           if ($LASTEXITCODE -ne 0 -or "$said" -ne "true,yes,true,false") { throw "a std/os.bx program printed '$said' (exit $LASTEXITCODE)" }
+          # Every byte value survives a write and a read, 13, 10 and 26 included: before 1.14.3 files
+          # were read in text mode on Windows, which turned \r\n into \n and stopped at 0x1A.
+          Set-Content bytes.bx -Value 'use "std/files.bx";','use "std/option.bx";','','let mutable all: [Int] = [];','let mutable i: Int = 0;','while i < 512 { let a: Int = push(all, remainder(i, 256)); i += 1; }','let w: Int = write_bytes("bytes.bin", all);','match file_read_bytes("bytes.bin") {','    Some(b) => {','        let mutable same: Bool = len(b) == 512;','        let mutable j: Int = 0;','        while same && j < 512 { if b[j] != remainder(j, 256) { same = false; } j += 1; }','        print(to_string(len(b)) + " " + to_string(same));','    }','    None => { print("refused"); }','}'
+          $said = (burxt run bytes.bx) -join ","
+          if ($LASTEXITCODE -ne 0 -or "$said" -ne "512 true") { throw "a byte round trip printed '$said' (exit $LASTEXITCODE)" }
+          $raw = [IO.File]::ReadAllBytes("$PWD\bytes.bin")
+          if ($raw.Length -ne 512 -or $raw[13] -ne 13 -or $raw[26] -ne 26) { throw "bytes.bin on disk is $($raw.Length) bytes" }
           Set-Location $env:GITHUB_WORKSPACE
           # `burxt update` and `burxt uninstall` write the installer step to a script and open it in a
           # new window; here the step is taken from --dry-run and run in this one, with this tree's

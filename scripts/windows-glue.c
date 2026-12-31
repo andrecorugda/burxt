@@ -65,4 +65,10 @@ __attribute__((constructor)) static void burxt_windows_start(void) {
     /* Bytes out exactly as written, as on every other platform: no \n to \r\n. */
     _setmode(1, _O_BINARY);
     _setmode(2, _O_BINARY);
+    /* And every file this process opens, unless its mode says "t". The runtime's `read_file` and
+       std/files.bx open with "r", which on Windows is TEXT mode: \r\n became \n and a 0x1A byte
+       ended the read. Black Hole's tool then refused its own packed files, and a file of noise came
+       back different (found 2026-12-31). A Burxt program reads the bytes the file holds, on every
+       platform; both compilers already read a source's \r\n as whitespace. */
+    _set_fmode(_O_BINARY);
 }
