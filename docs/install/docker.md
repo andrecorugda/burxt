@@ -91,11 +91,11 @@ Compile in one image and ship the binary on the other. This is
 server:
 
 ```dockerfile
-FROM ghcr.io/andrecorugda/burxt:1.14.2 AS build
+FROM ghcr.io/andrecorugda/burxt:1.14.3 AS build
 COPY server.bx /work/server.bx
 RUN burxt build server.bx -o server
 
-FROM ghcr.io/andrecorugda/burxt-runtime:1.14.2
+FROM ghcr.io/andrecorugda/burxt-runtime:1.14.3
 COPY --from=build /work/server /app/server
 EXPOSE 8080
 ENTRYPOINT ["/app/server"]
@@ -112,7 +112,7 @@ curl http://127.0.0.1:8080/total      # 59.97
 To build both images yourself, from a clone of the repository:
 
 ```sh
-docker build --build-arg BURXT_VERSION=1.14.2 -t burxt docker/burxt
+docker build --build-arg BURXT_VERSION=1.14.3 -t burxt docker/burxt
 docker build -t burxt-runtime docker/runtime
 docker build --build-arg BUILD_IMAGE=burxt --build-arg RUNTIME_IMAGE=burxt-runtime \
   -t shop docker/example
@@ -151,7 +151,7 @@ A tag names the Burxt release inside the image:
 
 | Tag | What it is |
 |---|---|
-| `1.14.2` | that release |
+| `1.14.3` | that release |
 | `1.11` | the newest patch of 1.11 |
 | `latest` | the newest release |
 
