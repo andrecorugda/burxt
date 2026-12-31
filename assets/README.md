@@ -95,4 +95,4 @@ The thing that makes the opaque variants unusable on a tinted surface is a **whi
 of the canvas, not the presence of the tag. A guard that greps for `<rect` refuses a good asset the
 day somebody draws a glyph with one; BMX wrote exactly that guard first and it failed the correct
 file.
-
+| `burxt-trailer.jpg` | `README.md` — the trailer's last frame, linking to the video attached to the v1.14.3 release. |

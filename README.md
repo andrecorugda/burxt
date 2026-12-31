@@ -27,6 +27,12 @@ Plain enough that you can see that it didn't.*
 install: write a program, run it, and the compiler checks as you type. The playground is itself
 Burxt, its page built with [star-burxt](https://github.com/andrecorugda/star-burxt).
 
+[![The Burxt trailer: Ember, the mascot, beside "Correct first. Fast anyway."](assets/burxt-trailer.jpg)](https://github.com/andrecorugda/burxt/releases/download/v1.14.3/burxt-trailer-hero.mp4)
+
+**[Watch the trailer](https://github.com/andrecorugda/burxt/releases/download/v1.14.3/burxt-trailer-hero.mp4)** (99 s) ·
+[15-second cut](https://github.com/andrecorugda/burxt/releases/download/v1.14.3/burxt-trailer-hero-15s.mp4).
+Every number in it is on [the benchmarks page](https://burxt-lang.org/benchmarks.html) or in this repository.
+
 </div>
 
 ---
