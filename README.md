@@ -83,6 +83,14 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
+## Status — 1.14.4
+
+**Released.** 1.14.4 fixes two things the first game written on Burxt ran into. `==` on two
+growable arrays (`[Int] == [Int]`) was accepted by the compiler Windows ships and compared the
+arrays' storage, so two arrays holding the same numbers compared unequal; Linux refused it with a
+reason that was false. Both compilers now refuse it and say how to compare the elements. And an
+unpacked release archive finds the library beside it: `./burxt` no longer says there is none.
+
 ## Status — 1.14.3
 
 **Released.** 1.14.3 makes Windows read files as the bytes they hold. `read_file` and `std/files.bx`
@@ -469,7 +477,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.14.3
+V=1.14.4
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 
