@@ -114,8 +114,10 @@ These fail `cargo test` and surprise people:
 ## Standard library and `std/` resolution
 
 `lib/` is the standard library, written in Burxt from the same builtins any program has. `use
-"std/x.bx"` resolves against **exactly two roots**: `BURXT_LIB`, then `$PREFIX/lib/burxt` beside the
-running binary. There is deliberately no `/usr/local/lib/burxt` fallback — it was removed because a
+"std/x.bx"` resolves against **exactly three roots**: `BURXT_LIB`, then `$PREFIX/lib/burxt` beside the
+running binary, then `lib/` beside the binary **only when its `README.md` opens with the library's own
+title** (the release archive unpacked and not installed, 1.14.4). Never a `lib/` found by proximity to
+the program, and never one without that title. There is deliberately no `/usr/local/lib/burxt` fallback — it was removed because a
 compiler built in this repository silently compiled against the *installed* library.
 
 A build never touches the network. `burxt fetch` is the only place, and only when asked; with a

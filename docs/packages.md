@@ -63,7 +63,7 @@ Then `use "star/<file>.bx";` from anywhere in your program. [The repository](htt
 
 ## What you get for free, without any of this
 
-The standard library is **not** a package. `lib/` ships beside the compiler and `use "std/string.bx";` reaches it with nothing declared and nothing fetched — which is why it resolves against exactly two roots, `BURXT_LIB` and the `lib/burxt` next to the running binary, and no others. A dependency you did not ask for is a dependency you cannot review.
+The standard library is **not** a package. `lib/` ships beside the compiler and `use "std/string.bx";` reaches it with nothing declared and nothing fetched — which is why it resolves against exactly three roots, `BURXT_LIB`, the `lib/burxt` of the installation the running binary belongs to, and the `lib/` of an unpacked release archive beside it, and no others. A dependency you did not ask for is a dependency you cannot review.
 
 ## Publishing one
 

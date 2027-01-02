@@ -1779,6 +1779,36 @@ fn both_compilers_say_the_same_thing_about_the_standard_library() {
              compilers — otherwise a partial BURXT_LIB makes them disagree about which programs \
              exist:\n--- stage-0 ---\n{}\n--- stage-1 ---\n{}", zero, one);
 
+    // 4. **The release archive, unpacked and not installed**: the binary beside `lib/`, BURXT_LIB
+    //    unset. Both compilers must find that library — it shipped with them — and it used to be
+    //    found by neither, so `./burxt` in an unpacked archive said there was no standard library.
+    //    The same directory WITHOUT the library's README is somebody's `lib/` beside a copied
+    //    binary, and must not be adopted: the reverse direction, run every time.
+    let archive = scratch.join("archive");
+    fs::create_dir_all(archive.join("lib")).unwrap();
+    for entry in fs::read_dir(root.join("lib")).unwrap() {
+        let from = entry.unwrap().path();
+        if from.extension().is_some_and(|e| e == "bx") {
+            fs::copy(&from, archive.join("lib").join(from.file_name().unwrap())).unwrap();
+        }
+    }
+    let unpacked = |exe: &Path, name: &str| -> String {
+        let out = place_and_run(exe, &archive.join(name),
+                                &["check".as_ref(), program.as_os_str()], &scratch, None);
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let zero = unpacked(Path::new(env!("CARGO_BIN_EXE_burxt")), "burxt0");
+    let one = unpacked(&stage1, "burxt1");
+    assert!(zero.contains("no standard library found") && one.contains("no standard library found"),
+            "a `lib/` beside the binary without the library's README is not the library, and \
+             must not be adopted:\n--- stage-0 ---\n{}\n--- stage-1 ---\n{}", zero, one);
+    fs::copy(root.join("lib/README.md"), archive.join("lib/README.md")).unwrap();
+    let zero = unpacked(Path::new(env!("CARGO_BIN_EXE_burxt")), "burxt0");
+    let one = unpacked(&stage1, "burxt1");
+    assert!(zero.contains("no errors") && one.contains("no errors"),
+            "the unpacked release archive must find its own `lib/`, in BOTH compilers:\n\
+             --- stage-0 ---\n{}\n--- stage-1 ---\n{}", zero, one);
+
     let _ = fs::remove_dir_all(&scratch);
 }
 

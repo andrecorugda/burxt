@@ -73,9 +73,10 @@ Pass them after `sh -s --`, for example
 
 ## Installing by hand, without the script
 
-Download the file for your machine from [the releases page](https://github.com/andrecorugda/burxt/releases),
-then copy **both** the binary and the library. The library has to sit at `../lib/burxt` from the
-binary:
+Download the file for your machine from [the releases page](https://github.com/andrecorugda/burxt/releases).
+Unpacked, it works where it is (since 1.14.4): `./burxt-{{ site.burxt_version }}-linux-x86_64/burxt`
+finds the `lib/` beside it. To install it, copy **both** the binary and the library; the library has to
+sit at `../lib/burxt` from the binary:
 
 ```sh
 tar xzf burxt-{{ site.burxt_version }}-linux-x86_64.tar.gz

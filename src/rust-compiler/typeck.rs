@@ -10432,6 +10432,18 @@ impl TypeChecker {
                     (None, _) => Err(unbounded_compare(a, op)),
                 }
             }
+            // Two growable arrays of the same type. This fell to the catch-all below, which said
+            // "the types must match exactly" about two types that did match: a reason that was false,
+            // so a reader went looking for a type mismatch that was not there (found writing the Burxt
+            // Game Engine, 2027-01-02). Stage-1 meanwhile ACCEPTED it and compiled identity: two
+            // arrays holding [1, 2] compared unequal. The question is the one a class field holding
+            // an array already refuses on — same contents, or same storage — so it is refused here in
+            // the same words, with the loop that asks the first question.
+            (Slice(_), Slice(_)) if lhs == rhs => Err(array_compare(lhs, op)),
+            _ if lhs == rhs => Err(format!(
+                "type error: `{}` does not apply to two values of {}",
+                op, lhs
+            )),
             _ => Err(format!(
                 "type error: cannot compare {} and {} — the types must match exactly",
                 lhs, rhs
@@ -11285,6 +11297,16 @@ fn unbounded(param: &str, what: &str) -> String {
          passed and returned — not {}, which needs to know what the value IS. Say so in \
          the signature with a bound on `{}`.",
         param, what, param
+    )
+}
+
+/// `==` (or an ordering) on two growable arrays of one type. Stage-1 says the same, in `check.bx`.
+fn array_compare(t: &Type, op: CmpOp) -> String {
+    format!(
+        "`{}` on two `{}` is refused: a growable array has no comparison yet, because `==` on one \
+         is a separate question — same contents, or same storage — that nothing here answers. To ask \
+         whether two arrays hold the same elements, compare their lengths, then each element in a loop.",
+        op, t
     )
 }
 

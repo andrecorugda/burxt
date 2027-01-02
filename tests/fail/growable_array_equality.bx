@@ -1,0 +1,5 @@
+// Two growable arrays with the same elements. Stage-1 accepted this and compiled identity, so it
+// printed "different"; stage-0 refused it saying the types did not match, which they do.
+let a: [Int] = [1, 2];
+let b: [Int] = [1, 2];
+if a == b { print("same"); } else { print("different"); }

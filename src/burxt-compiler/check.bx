@@ -3159,6 +3159,20 @@ function (mutable self: Unit) type_of_inner(src: String, node: Int, expected: Ty
             let complained: Int = self.complain_at(src, n.token,
                         "cannot compare " + self.show_type(src, left) + " with " + self.show_type(src, right)
                     + ": one equality, no coercion");
+        } else {
+            // Two growable arrays of one type were accepted here, and compiled as identity: two
+            // arrays holding [1, 2] compared unequal, a wrong answer that looks like a working
+            // program. Stage-0 refused them. Refused now in stage-0's words, which are the ones a
+            // class field holding an array is refused in (found 2027-01-02, Burxt Game Engine).
+            let shallow: Type = self.resolve_shallow(src, left);
+            if shallow.kind == 47 {
+                let complained: Int = self.complain_at(src, n.token,
+                            "`" + comparison_spelling(n.value) + "` on two `" + self.show_type(src, left)
+                            + "` is refused: a growable array has no comparison yet, because `==` on one "
+                            + "is a separate question — same contents, or same storage — that nothing here "
+                        + "answers. To ask whether two arrays hold the same elements, compare their "
+                        + "lengths, then each element in a loop.");
+            }
         }
         // A Bool is not ORDERED. `true < false` has to pick which of the two is smaller, and there is
         // no answer that is not a convention — so `==` and `!=` apply and the four ordering operators
@@ -8759,4 +8773,15 @@ function (self: Unit) count_of(kind: Int) -> Int {
         }
     }
     return found;
+}
+
+// How a comparison token is written, for messages. (`review.bx` has its own, `review_compare_op`:
+// check.bx is compiled without it by the tools that check one module.)
+pure function comparison_spelling(op: Int) -> String {
+    if op == 12 { return "=="; }
+    if op == 13 { return "!="; }
+    if op == 14 { return "<="; }
+    if op == 15 { return ">="; }
+    if op == 35 { return "<"; }
+    return ">";
 }

@@ -124,6 +124,7 @@ external function getenv(name: String) -> CPointer touches input;
 //
 //   1. BURXT_LIB
 //   2. `../lib/burxt` beside THIS BINARY, from `argument(0)`
+//   3. `lib/` beside this binary, only when it is the release archive's own library
 //
 // **This function used to test `manifest_readable("lib")`, and that was worse than a miss.** A
 // relative path means `./lib`, so any directory named `lib` beside the user became the standard
@@ -177,6 +178,14 @@ function std_roots() -> String touches input, files {
                 if len(roots) > 0 { roots = roots + "\n"; }
                 roots = roots + prefix + "/lib/burxt";
             }
+            // The release archive unpacked and not installed: `lib/` beside the binary, when its
+            // README opens with the library's own title. The same rule, and the same reasons, as
+            // `is_release_library` in `main.rs`.
+            let beside: String = bin + "/lib";
+            if is_release_library(beside) {
+                if len(roots) > 0 { roots = roots + "\n"; }
+                roots = roots + beside;
+            }
         }
     }
     // `/usr/local/lib/burxt` WAS a third root and has been removed, because it is redundant when
@@ -188,6 +197,20 @@ function std_roots() -> String touches input, files {
     // It was live: a compiler built in the repository has no `target/lib/burxt`, so on any machine
     // with Burxt installed it fell through and compiled against the INSTALLED library.
     return roots;
+}
+
+// The first line of `lib/README.md`, which marks a `lib/` beside the binary as the library that
+// shipped with it. Stage-0 holds the same line, `RELEASE_LIBRARY_TITLE` in `main.rs`.
+function is_release_library(dir: String) -> Bool touches files {
+    let readme: String = dir + "/README.md";
+    if access(readme, 0) != 0 { return false; }
+    let text: String = read_file(readme);
+    let title: String = "# The Burxt standard library";
+    let n: Int = len(title);
+    if len(text) < n || substring(text, 0, n) != title { return false; }
+    if len(text) == n { return true; }
+    let next: Int = byte_at(text, n);
+    return next == 10 || next == 13;
 }
 
 // The index of the last `/`, or -1. Written here rather than imported: the compiler modules do not

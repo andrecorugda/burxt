@@ -801,7 +801,10 @@ pub fn load_program_from(
 ///
 ///   1. `BURXT_LIB`, said explicitly
 ///   2. `../lib/burxt` **relative to this binary** — the install that owns this compiler
-///   3. `/usr/local/lib/burxt` — the default prefix, for a binary invoked through `PATH`
+///   3. `lib/` **beside this binary**, only when it is the release archive's own library (its
+///      README opens with the library's title) — the archive unpacked and not installed
+///
+/// (`/usr/local/lib/burxt` was once a root and was removed; see the note in the body.)
 ///
 /// **THE STANDARD LIBRARY IS IDENTIFIED BY THE COMPILER'S INSTALLATION, NEVER BY PROXIMITY TO THE
 /// PROGRAM.** A `lib/` beside a user's program is the user's directory; it is never evidence about
@@ -835,6 +838,17 @@ pub fn load_program_from(
 /// `BURXT_LIB` unset will not resolve `std/`, because it walks to `target/lib/burxt`, which does not
 /// exist. That is correct rather than merely tolerable — a build directory has no installed library,
 /// and saying so is honest.
+/// The first line of `lib/README.md`: what marks a `lib/` beside the binary as the library that
+/// shipped with it (see `stdlib_roots`). Stage-1 holds the same line, in `std_roots`.
+const RELEASE_LIBRARY_TITLE: &str = "# The Burxt standard library";
+
+fn is_release_library(dir: &std::path::Path) -> bool {
+    match std::fs::read_to_string(dir.join("README.md")) {
+        Ok(text) => text.lines().next().map(|l| l.trim_end_matches('\r')) == Some(RELEASE_LIBRARY_TITLE),
+        Err(_) => false,
+    }
+}
+
 fn stdlib_roots() -> Vec<std::path::PathBuf> {
     let mut roots = Vec::new();
 
@@ -852,6 +866,26 @@ fn stdlib_roots() -> Vec<std::path::PathBuf> {
         if let Some(bin) = exe.parent() {
             if let Some(prefix) = bin.parent() {
                 roots.push(prefix.join("lib").join("burxt"));
+            }
+        }
+    }
+
+    // The release archive, unpacked and not installed: `burxt-X/burxt` beside `burxt-X/lib/`. That
+    // directory is this compiler's own library, shipped in the same archive, so it is identified by
+    // the installation as the rule above requires; it was never found, and a user who unpacked the
+    // archive and ran `./burxt` was told there was no standard library, though it sat beside the
+    // binary (found by the Burxt Game Engine's CI, 2027-01-02). The Windows zip never had this
+    // problem: it is laid out `bin/` and `lib/burxt/` already.
+    //
+    // It counts only when its README opens with the library's own first line. A directory merely
+    // named `lib` beside a copied binary is somebody's project, and adopting one is the bug this
+    // function's history is about. A filename is not a signature (`option.bx` was tried and
+    // failed); the library's own title, the first line of the file that explains it, is.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(bin) = exe.parent() {
+            let beside = bin.join("lib");
+            if is_release_library(&beside) {
+                roots.push(beside);
             }
         }
     }

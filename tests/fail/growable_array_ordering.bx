@@ -1,0 +1,4 @@
+// `<` on two growable arrays: no order has been decided either.
+let a: [Int] = [1, 2];
+let b: [Int] = [1, 3];
+print(a < b);

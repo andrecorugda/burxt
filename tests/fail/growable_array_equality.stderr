@@ -1,0 +1,1 @@
+`==` on two `[Int]` is refused: a growable array has no comparison yet, because `==` on one is a separate question — same contents, or same storage — that nothing here answers. To ask whether two arrays hold the same elements, compare their lengths, then each element in a loop.
