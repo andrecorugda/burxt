@@ -78,7 +78,7 @@ pure function dns_words(line: String) -> [String] allocates {
 }
 
 // The IPv4 addresses `/etc/hosts`-shaped `text` gives `name`, four octets each, in file order.
-function dns_hosts_lookup(text: String, name: String) -> [Int] allocates {
+pure function dns_hosts_lookup(text: String, name: String) -> [Int] allocates {
     let mutable out: [Int] = [];
     let lines: [String] = string_lines(text);
     let wanted: String = string_to_lower_ascii(name);
@@ -107,7 +107,7 @@ function dns_hosts_lookup(text: String, name: String) -> [Int] allocates {
 
 // The IPv4 nameservers `/etc/resolv.conf`-shaped `text` names, four octets each, in file order.
 // IPv6 nameservers are skipped: `net.bx` cannot reach them.
-function dns_nameservers(text: String) -> [Int] allocates {
+pure function dns_nameservers(text: String) -> [Int] allocates {
     let mutable out: [Int] = [];
     let lines: [String] = string_lines(text);
     let mutable i: Int = 0;
@@ -146,7 +146,7 @@ pure function dns_name_ok(name: String) -> Bool {
 
 // The query for `name`'s A records with transaction `id`, as it goes on a TCP connection: a
 // two-byte length first (RFC 1035 §4.2.2), then the message.
-function dns_query(id: Int, name: String) -> String allocates
+pure function dns_query(id: Int, name: String) -> String allocates
         requires id >= 0 && id <= 65535
         {
     // Header: id, flags with RD (recursion desired) set, one question, no other records.
@@ -186,7 +186,7 @@ pure function dns_skip_name(m: String, start: Int) -> Int {
 
 // The IPv4 addresses in DNS message `m` (without the TCP length) answering transaction `id`, four
 // octets each: every A record of the answer section, CNAMEs followed by the nameserver already.
-function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates {
+pure function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates {
     if len(m) < 12 { return Result.Error("the nameserver's answer is shorter than a DNS header"); }
     if dns_at16(m, 0) != id { return Result.Error("the nameserver answered another question (transaction id)"); }
     let flags: Int = dns_at16(m, 2);

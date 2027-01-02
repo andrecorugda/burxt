@@ -4883,14 +4883,14 @@
   "name": "dns_hosts_lookup",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-hosts-lookup",
-  "where": "function dns_hosts_lookup(text: String, name: String) -> [Int] allocates"
+  "where": "pure function dns_hosts_lookup(text: String, name: String) -> [Int] allocates"
  },
  {
   "kind": "function",
   "name": "dns_nameservers",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-nameservers",
-  "where": "function dns_nameservers(text: String) -> [Int] allocates"
+  "where": "pure function dns_nameservers(text: String) -> [Int] allocates"
  },
  {
   "kind": "function",
@@ -4911,7 +4911,7 @@
   "name": "dns_query",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-query",
-  "where": "function dns_query(id: Int, name: String) -> String allocates"
+  "where": "pure function dns_query(id: Int, name: String) -> String allocates"
  },
  {
   "kind": "function",
@@ -4932,7 +4932,7 @@
   "name": "dns_answer",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-answer",
-  "where": "function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates"
+  "where": "pure function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates"
  },
  {
   "kind": "function",

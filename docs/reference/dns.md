@@ -87,7 +87,7 @@ The words of a line of a system file, with a `#` comment taken off.
 {: #dns-hosts-lookup}
 
 ```burxt
-function dns_hosts_lookup(text: String, name: String) -> [Int] allocates
+pure function dns_hosts_lookup(text: String, name: String) -> [Int] allocates
 ```
 
 The IPv4 addresses `/etc/hosts`-shaped `text` gives `name`, four octets each, in file order.
@@ -98,7 +98,7 @@ The IPv4 addresses `/etc/hosts`-shaped `text` gives `name`, four octets each, in
 {: #dns-nameservers}
 
 ```burxt
-function dns_nameservers(text: String) -> [Int] allocates
+pure function dns_nameservers(text: String) -> [Int] allocates
 ```
 
 The IPv4 nameservers `/etc/resolv.conf`-shaped `text` names, four octets each, in file order. IPv6 nameservers are skipped: `net.bx` cannot reach them.
@@ -129,7 +129,7 @@ pure function dns_name_ok(name: String) -> Bool
 {: #dns-query}
 
 ```burxt
-function dns_query(id: Int, name: String) -> String allocates
+pure function dns_query(id: Int, name: String) -> String allocates
 ```
 
 The query for `name`'s A records with transaction `id`, as it goes on a TCP connection: a two-byte length first (RFC 1035 §4.2.2), then the message.
@@ -160,7 +160,7 @@ The index just past the name starting at `at`, or -1 when it runs off the end. A
 {: #dns-answer}
 
 ```burxt
-function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates
+pure function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates
 ```
 
 The IPv4 addresses in DNS message `m` (without the TCP length) answering transaction `id`, four octets each: every A record of the answer section, CNAMEs followed by the nameserver already.
