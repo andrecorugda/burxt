@@ -84,7 +84,7 @@ Stated as plainly as the rest, because a comparison that only lists strengths is
 | threads | **none** — processes via `os_fork` | all of them |
 | TCP sockets | **yes**, server and client | all of them |
 | TLS | **no library — bound, and that works today** | all of them |
-| HTTP, DNS | **none** | all of them |
+| HTTP, DNS | **yes** — `lib/http.bx`, and `lib/dns.bx` speaks DNS over TCP (IPv4 only) | all of them |
 | closures | **declined** — `dynamic Trait` instead | all of them |
 | inheritance | **declined** — composition only | most |
 | generics | yes | yes |

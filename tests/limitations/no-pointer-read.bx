@@ -1,0 +1,13 @@
+// CLAIM: C interoperation is limited on purpose
+// HOLDS: refused
+// REFUSED-BECAUSE: unknown function: c_pointer_at
+// WHY: there is no way to read a POINTER back out of C memory, so a C struct that holds pointers
+//      (`getaddrinfo`'s `addrinfo` chain) cannot be walked. This probe was the "No DNS" claim until
+//      1.14.5, when `lib/dns.bx` reached DNS over TCP instead; the wall itself still stands. When
+//      this compiles, the page's "a pointer cannot be read back" paragraph is stale.
+external function calloc(count: Int, size: Int) -> CPointer;
+region main {
+    let out: CPointer = calloc(1, 8);
+    let first: CPointer = c_pointer_at(out, 0);
+    print("{c_is_null(first)}");
+}

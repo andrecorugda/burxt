@@ -1,0 +1,22 @@
+// A response sent with `Transfer-Encoding: chunked` is read as the body it carries, never with the
+// chunk sizes left in it; a chunked body that is malformed or cut short, and any other transfer
+// encoding, is refused by name.
+use "../../lib/http.bx";
+
+function show(r: Result<HttpResponse, String>) -> String {
+    match r {
+        Ok(response) => { return to_string(response.status) + " [" + response.body + "]"; }
+        Error(why) => { return "refused: " + why; }
+    }
+}
+
+let head: String = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n";
+print(show(http_parse_response(head + "7\r\n\{\"a\":1,\r\n6;ext=1\r\n\"b\":2\}\r\n0\r\nX-Trailer: yes\r\n\r\n")));
+print(show(http_parse_response(head + "1A\r\nabcdefghijklmnopqrstuvwxyz\r\n0\r\n\r\n")));
+print(show(http_parse_response(head + "0\r\n\r\n")));
+print(show(http_parse_response(head + "5\r\nabc")));
+print(show(http_parse_response(head + "zz\r\nabc\r\n0\r\n\r\n")));
+print(show(http_parse_response(head + "3\r\nabcXY0\r\n\r\n")));
+print(show(http_parse_response(head + "3\r\nabc\r\n")));
+print(show(http_parse_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")));
+print(show(http_parse_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nplain")));

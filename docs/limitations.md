@@ -180,7 +180,7 @@ For work that is not a pure calculation, `os_fork` and `os_wait_for_child` in `l
 separate processes, and a pre-forked server is written with them today. Two workers share no
 memory, so there is nothing to corrupt.
 
-### TCP, HTTP and TLS, yes. No DNS
+### TCP, HTTP, TLS and DNS, yes
 
 `lib/net.bx` opens, binds, accepts, reads and writes TCP sockets, both as a server and as a client.
 A Burxt program answers HTTP requests. What is missing above it:
@@ -211,18 +211,22 @@ A Burxt program answers HTTP requests. What is missing above it:
 - ~~**No HTTP**~~ — **`lib/http.bx` ships it**, both halves, over the sockets that already existed.
   A request is parsed into an `HttpRequest` (method, path, decoded query, headers, body), a
   `Handler` interface is what a server takes since Burxt has no function values, and a client
-  answers an `HttpResponse`. What is still absent inside it, named rather than discovered: **no
-  chunked transfer encoding** (a body is read by `Content-Length` or REFUSED, never truncated),
-  and no DNS, so a client takes four octets. A server keeps connections open for the next request
-  (keep-alive); the client half does not, and asks once per connection.
-- **No DNS**, and this one is a single missing builtin rather than a design problem. An address is
-  four octets today — `net_connect_ipv4(93, 184, 216, 34, 80)`.
+  answers an `HttpResponse`. What is still absent inside it, named rather than discovered: **a
+  server reads no chunked request** (a request body is read by `Content-Length` or REFUSED, never
+  truncated); a chunked *response* is decoded since 1.14.5. A server keeps connections open for
+  the next request (keep-alive); the client half does not, and asks once per connection.
+- ~~**No DNS**~~ — **`lib/dns.bx` ships it (1.14.5)**, and without the compiler change this bullet
+  said it needed. The bullet said DNS was "a single missing builtin", because `getaddrinfo` answers a
+  chain of C structs and Burxt cannot read a pointer back out of C's memory. That is still true,
+  and it turned out not to matter: **DNS is a protocol, and every resolver must answer it over TCP**
+  (RFC 7766). `dns_resolve_ipv4` reads `/etc/hosts`, then asks each nameserver `/etc/resolv.conf`
+  names, over the TCP that `net.bx` already had. `https_request_host` in `lib/tls.bx` does the
+  lookup and the request in one call. Measured 2027-01-02: `openrouter.ai` resolves to the same
+  address `getent ahostsv4` gives, on WSL and on an Ubuntu server behind `systemd-resolved`.
 
-  Measured 2026-08-18: **`getaddrinfo` itself already succeeds from a Burxt program**, returning `0`
-  for a real hostname, and `c_bytes_at` reads back the eight bytes it wrote — a genuine heap address.
-  What cannot be done is turn those eight bytes into a `CPointer` again, so the `addrinfo` chain
-  cannot be walked. `c_string_at`, `c_bytes_at` and `c_bytes_to` all cross the wall; the mirror that
-  reads a POINTER field out of a C struct does not exist yet.
+  What it does not do, named: **IPv4 only** (A records, since `net.bx` connects to IPv4 only), no
+  UDP, no cache, no `search` domains, no DNSSEC. **Windows has no `/etc/resolv.conf`**, so there a
+  program names its nameserver with `dns_resolve_ipv4_via`.
 - **Blocking, with no timeouts.** `net_accept` waits.
 
 This section said *"It cannot open a network connection"* until it was measured. It could: every
@@ -233,6 +237,11 @@ call but `bind` worked with no compiler change, and `bind` needed one builtin.
 You can call C functions that take and return scalars, strings and opaque pointers. **C cannot call
 back into Burxt**, which is what stops `sqlite3_exec` and most iteration APIs. The prepare/step/column
 path works; the callback path does not.
+
+**A pointer cannot be read back out of C's memory.** `c_string_at`, `c_bytes_at` and `c_bytes_to`
+cross the wall with bytes; nothing turns eight bytes back into a `CPointer`, so a C API that answers
+a struct holding pointers (`getaddrinfo`'s `addrinfo` chain is the classic one) cannot be walked.
+DNS was the reason to want it, and DNS no longer needs it: `lib/dns.bx` speaks the protocol instead.
 
 ### Cryptography: some built, most deliberately not
 

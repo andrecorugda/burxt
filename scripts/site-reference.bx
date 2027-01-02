@@ -1249,6 +1249,8 @@ function library_modules() -> [String] {
     push(out, "path");
     push(out, "os");
     push(out, "net");
+    // Added 2027-01-02 (1.14.5): DNS over TCP, beside the sockets it uses.
+    push(out, "dns");
     push(out, "http");
     push(out, "tls");
     push(out, "time");

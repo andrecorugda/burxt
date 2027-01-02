@@ -4865,6 +4865,90 @@
   "where": "function net_port_of(fd: Int) -> Option<Int> touches network"
  },
  {
+  "kind": "function",
+  "name": "dns_dotted_quad",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-dotted-quad",
+  "where": "function dns_dotted_quad(s: String) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_words",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-words",
+  "where": "function dns_words(line: String) -> [String] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_hosts_lookup",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-hosts-lookup",
+  "where": "function dns_hosts_lookup(text: String, name: String) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_nameservers",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-nameservers",
+  "where": "function dns_nameservers(text: String) -> [Int] allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_u16",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-u16",
+  "where": "function dns_u16(n: Int) -> String allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_name_ok",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-name-ok",
+  "where": "function dns_name_ok(name: String) -> Bool"
+ },
+ {
+  "kind": "function",
+  "name": "dns_query",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-query",
+  "where": "function dns_query(id: Int, name: String) -> String allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_at16",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-at16",
+  "where": "function dns_at16(m: String, at: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "dns_skip_name",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-skip-name",
+  "where": "function dns_skip_name(m: String, start: Int) -> Int"
+ },
+ {
+  "kind": "function",
+  "name": "dns_answer",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-answer",
+  "where": "function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates"
+ },
+ {
+  "kind": "function",
+  "name": "dns_resolve_ipv4_via",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-resolve-ipv4-via",
+  "where": "function dns_resolve_ipv4_via(name: String, a: Int, b: Int, c: Int, d: Int) -> Result<[Int], String>"
+ },
+ {
+  "kind": "function",
+  "name": "dns_resolve_ipv4",
+  "text": "lib/dns.bx",
+  "url": "/reference/dns.html#dns-resolve-ipv4",
+  "where": "function dns_resolve_ipv4(name: String) -> Result<[Int], String> allocates touches network, input, files"
+ },
+ {
   "kind": "class",
   "name": "HttpHeader",
   "text": "lib/http.bx",
@@ -5069,6 +5153,13 @@
  },
  {
   "kind": "function",
+  "name": "http_dechunk",
+  "text": "lib/http.bx",
+  "url": "/reference/http.html#http-dechunk",
+  "where": "pure function http_dechunk(text: String) -> Result<String, String> allocates"
+ },
+ {
+  "kind": "function",
   "name": "http_response_header",
   "text": "lib/http.bx",
   "url": "/reference/http.html#http-response-header",
@@ -5234,6 +5325,13 @@
   "text": "lib/tls.bx",
   "url": "/reference/tls.html#https-post",
   "where": "function https_post(a: Int, b: Int, c: Int, d: Int, host: String, path: String,"
+ },
+ {
+  "kind": "function",
+  "name": "https_request_host",
+  "text": "lib/tls.bx",
+  "url": "/reference/tls.html#https-request-host",
+  "where": "function https_request_host(host: String, method: String, path: String, extra: [HttpHeader], body: String)"
  },
  {
   "kind": "class",

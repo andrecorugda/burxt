@@ -1,0 +1,65 @@
+// lib/dns.bx without a network: the question it writes, the answers it reads (a CNAME followed by
+// two A records, with name compression), the system files it reads, and every way an answer can be
+// refused.
+use "../../lib/dns.bx";
+
+function bytes(s: String) -> String {
+    let mutable out: String = "";
+    let mutable i: Int = 0;
+    while i < len(s) {
+        if i > 0 { out = out + " "; }
+        out = out + to_string(byte_at(s, i));
+        i += 1;
+    }
+    return out;
+}
+
+function quads(found: [Int]) -> String {
+    let mutable out: String = "";
+    let mutable i: Int = 0;
+    while i < len(found) {
+        if i > 0 { out = out + ", "; }
+        out = out + to_string(found[i]) + "." + to_string(found[i + 1]) + "." + to_string(found[i + 2]) + "." + to_string(found[i + 3]);
+        i += 4;
+    }
+    return out;
+}
+
+function show(r: Result<[Int], String>) -> String {
+    match r {
+        Ok(found) => { return "ok " + quads(found); }
+        Error(why) => { return "refused: " + why; }
+    }
+}
+
+function b(n: Int) -> String {
+    return byte_as_string(n);
+}
+
+print(bytes(dns_query(4660, "a.io")));
+
+// An answer to transaction 4660 for "www.a.io": the question, then a CNAME to "a.io" and two A
+// records for it, every later name a pointer back into the message (0xC0 0x0C is offset 12).
+let header: String = b(18) + b(52) + b(129) + b(128) + b(0) + b(1) + b(0) + b(3) + b(0) + b(0) + b(0) + b(0);
+let question: String = b(3) + "www" + b(1) + "a" + b(2) + "io" + b(0) + b(0) + b(1) + b(0) + b(1);
+let cname: String = b(192) + b(12) + b(0) + b(5) + b(0) + b(1) + b(0) + b(0) + b(1) + b(44) + b(0) + b(2) + b(192) + b(16);
+let first: String = b(192) + b(16) + b(0) + b(1) + b(0) + b(1) + b(0) + b(0) + b(0) + b(60) + b(0) + b(4) + b(104) + b(18) + b(2) + b(115);
+let second: String = b(192) + b(16) + b(0) + b(1) + b(0) + b(1) + b(0) + b(0) + b(0) + b(60) + b(0) + b(4) + b(104) + b(18) + b(3) + b(115);
+let answer: String = header + question + cname + first + second;
+print(show(dns_answer(answer, 4660)));
+print(show(dns_answer(answer, 4661)));
+print(show(dns_answer(substring(answer, 0, len(answer) - 3), 4660)));
+print(show(dns_answer(b(18) + b(52) + b(129) + b(131) + b(0) + b(1) + b(0) + b(0) + b(0) + b(0) + b(0) + b(0) + question, 4660)));
+print(show(dns_answer(b(18) + b(52) + b(129) + b(128) + b(0) + b(1) + b(0) + b(1) + b(0) + b(0) + b(0) + b(0) + question + cname, 4660)));
+print(show(dns_answer(b(18) + b(52) + b(1) + b(0) + b(0) + b(0) + b(0) + b(0) + b(0) + b(0) + b(0) + b(0), 4660)));
+print(show(dns_answer("short", 4660)));
+
+let hosts: String = "127.0.0.1\tlocalhost\n# 10.0.0.9 commented\n::1 localhost ip6-localhost\n10.0.0.5   db.internal  DB  # the database\n10.0.0.6 db\n";
+print(quads(dns_hosts_lookup(hosts, "localhost")));
+print(quads(dns_hosts_lookup(hosts, "db")));
+print("[" + quads(dns_hosts_lookup(hosts, "commented")) + "]");
+print(quads(dns_nameservers("# resolv.conf\nsearch example.internal\nnameserver 10.255.255.254\nnameserver fe80::1\nnameserver 1.1.1.1 # cloudflare\noptions ndots:5\n")));
+
+print(quads(dns_dotted_quad("93.184.216.34")));
+print(to_string(len(dns_dotted_quad("256.1.1.1"))) + " " + to_string(len(dns_dotted_quad("1.2.3"))) + " " + to_string(len(dns_dotted_quad("1.2.3.x"))) + " " + to_string(len(dns_dotted_quad("1..3.4"))));
+print(to_string(dns_name_ok("openrouter.ai")) + " " + to_string(dns_name_ok("openrouter.ai.")) + " " + to_string(dns_name_ok("a..b")) + " " + to_string(dns_name_ok("")));

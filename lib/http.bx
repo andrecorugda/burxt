@@ -16,12 +16,13 @@
 //
 // ---- what this slice does NOT do, named rather than discovered ---------------------------------
 //
-//   * **No chunked transfer encoding.** A body is read by `Content-Length` or not at all. A request
-//     with `Transfer-Encoding: chunked` is REFUSED by name rather than half-read, because a body
-//     silently truncated is the wrong answer this language exists to avoid.
-//   * **No DNS**, so a client takes four octets. `getaddrinfo` already returns 0 from a Burxt
-//     program; what is missing is one builtin to read a pointer back out of C memory. See
-//     `docs/limitations.md`.
+//   * **A server reads no chunked request.** A request body is read by `Content-Length` or not at
+//     all; a request with `Transfer-Encoding: chunked` is REFUSED by name rather than half-read,
+//     because a body silently truncated is the wrong answer this language exists to avoid. A
+//     RESPONSE is different: `http_parse_response` decodes a chunked one (1.14.5), because real APIs
+//     send them and a client cannot ask them not to.
+//   * **No DNS here**: a client takes four octets. `lib/dns.bx` turns a name into them over DNS's
+//     TCP transport, and `https_request_host` in `lib/tls.bx` does both.
 //   * **No TLS here.** `lib/tls.bx` wraps that, and an https client goes through it.
 //
 // ---- persistent connections (keep-alive) ------------------------------------------------------
@@ -497,7 +498,71 @@ pure function http_parse_response(text: String) -> Result<HttpResponse, String> 
         }
         i += 1;
     }
-    return Result.Ok(HttpResponse { status: code, headers: headers, body: body });
+    // A chunked body is decoded; any other transfer encoding is refused rather than handed back as
+    // if it were the body. Handing back the chunk sizes inside the body was the old behaviour, and
+    // it was silent: a JSON reply from a real API started with `4ae` and parsed as nothing.
+    let mutable decoded: String = body;
+    let mutable k: Int = 0;
+    while k < len(headers) {
+        if string_equals_ignore_case(headers[k].name, "transfer-encoding") {
+            let coding: String = string_to_lower_ascii(string_trim(headers[k].value));
+            if coding != "chunked" {
+                return Result.Error("the response uses `Transfer-Encoding: " + headers[k].value
+                        + "`, which is not read; only `chunked` is, so the body cannot be known");
+            }
+            match http_dechunk(body) {
+                Ok(joined) => { decoded = joined; }
+                Error(why) => { return Result.Error(why); }
+            }
+        }
+        k += 1;
+    }
+    return Result.Ok(HttpResponse { status: code, headers: headers, body: decoded });
+}
+
+// The body a `Transfer-Encoding: chunked` message carries (RFC 9112 §7.1): hexadecimal sizes, each
+// chunk followed by CRLF, ended by a chunk of size 0. Extensions after `;` and trailers are passed
+// over. Anything cut short or malformed is refused, never guessed at.
+pure function http_dechunk(text: String) -> Result<String, String> allocates {
+    let mutable parts: [String] = [];
+    let mutable at: Int = 0;
+    while true {
+        let end: Int = string_find_from(text, "\r\n", at);
+        if end < 0 { return Result.Error("a chunked body ends before its last chunk: no size line"); }
+        let mutable size_text: String = substring(text, at, end - at);
+        let semicolon: Int = string_find(size_text, ";");
+        if semicolon >= 0 { size_text = substring(size_text, 0, semicolon); }
+        size_text = string_trim(size_text);
+        let mutable size: Int = 0;
+        if len(size_text) == 0 || len(size_text) > 15 {
+            return Result.Error("a chunk size is hexadecimal digits, and this is: `" + size_text + "`");
+        }
+        let mutable i: Int = 0;
+        while i < len(size_text) {
+            let c: Int = byte_at(size_text, i);
+            let mutable digit: Int = 0 - 1;
+            if c >= 48 && c <= 57 { digit = c - 48; }
+            if c >= 97 && c <= 102 { digit = c - 87; }
+            if c >= 65 && c <= 70 { digit = c - 55; }
+            if digit < 0 {
+                return Result.Error("a chunk size is hexadecimal digits, and this is: `" + size_text + "`");
+            }
+            size = size * 16 + digit;
+            i += 1;
+        }
+        at = end + 2;
+        if size == 0 { return Result.Ok(string_join(parts, "")); }
+        if at + size > len(text) {
+            return Result.Error("a chunked body is cut short: a chunk of " + to_string(size) + " bytes has "
+                    + to_string(len(text) - at));
+        }
+        let pushed: Int = push(parts, substring(text, at, size));
+        if at + size + 2 > len(text) || substring(text, at + size, 2) != "\r\n" {
+            return Result.Error("a chunk of " + to_string(size) + " bytes is not followed by CRLF");
+        }
+        at += size + 2;
+    }
+    return Result.Error("unreachable");
 }
 
 pure function http_response_header(response: HttpResponse, name: String) -> Option<String> {
@@ -778,11 +843,9 @@ function http_serve_on_keeping(server: Int, handler: dynamic Handler, limit: Int
 
 // One request to a server at a known address, and the response.
 //
-// **Four octets rather than a hostname, and that is a language gap rather than a design choice.**
-// `getaddrinfo` already returns 0 from a Burxt program; what is missing is one builtin to read a
-// pointer back out of C memory, so the `addrinfo` chain cannot be walked. `docs/limitations.md`
-// carries the measurement. When that builtin lands this grows a `http_get_host` beside it and this
-// function does not change.
+// **Four octets rather than a hostname.** `dns_resolve_ipv4` in `lib/dns.bx` gives them for a name.
+// This module does not import it, so a program that speaks HTTP to a fixed address reads no system
+// file and asks no nameserver.
 //
 // `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by
 // it — so the name travels even when the address does not come from it.

@@ -31,8 +31,9 @@
 //
 // ---- what this does not do -----------------------------------------------------------------
 //
-//   * **No DNS**, so a caller passes four octets and the hostname separately. The hostname is not
-//     decoration: it is the SNI sent and the name verified, so passing the wrong one is refused.
+//   * **`https_send_request` takes four octets and the hostname separately**; `https_request_host`
+//     takes only the name and looks it up with `lib/dns.bx`. The hostname is not decoration: it is
+//     the SNI sent and the name verified, so passing the wrong one is refused.
 //   * **No client certificates**, no session resumption on the client, no ALPN — so no HTTP/2.
 //     ALPN on the server needs `SSL_CTX_set_alpn_select_cb`, a C callback into Burxt, which the
 //     language cannot be (`docs/limitations.md`, C interoperation). A client offering `h2` and
@@ -73,6 +74,7 @@ use "net.bx";
 use "os.bx";
 use "http.bx";
 use "files.bx";
+use "dns.bx";
 
 external function TLS_client_method() -> CPointer;
 external function SSL_CTX_new(method: CPointer) -> CPointer touches network;
@@ -292,6 +294,18 @@ function https_post(a: Int, b: Int, c: Int, d: Int, host: String, path: String,
     let mutable extra: [HttpHeader] = [];
     let typed: Int = push(extra, HttpHeader { name: "Content-Type", value: content_type });
     return https_send_request(a, b, c, d, 443, host, "POST", path, extra, body);
+}
+
+// One request to `host` by NAME: looked up with `dns.bx`, then sent to its first IPv4 address on
+// port 443, with the certificate checked against the name. Only the first address is tried: a
+// request that failed after it was sent must not be sent twice, and nothing here can tell those
+// failures apart from a refused connection.
+function https_request_host(host: String, method: String, path: String, extra: [HttpHeader], body: String)
+        -> Result<HttpResponse, String> allocates touches network, files, input {
+    match dns_resolve_ipv4(host) {
+        Error(why) => { return Result.Error("looking up " + host + ": " + why); }
+        Ok(a) => { return https_send_request(a[0], a[1], a[2], a[3], 443, host, method, path, extra, body); }
+    }
 }
 
 // ---- serving HTTPS -----------------------------------------------------------------------------

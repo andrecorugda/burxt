@@ -1,4 +1,4 @@
-// CLAIM: TCP, HTTP and TLS, yes. No DNS
+// CLAIM: TCP, HTTP, TLS and DNS, yes
 // HOLDS: accepted
 // WHY: the INVERSE guard, and the reason this file exists. This page said flatly "No TLS" for
 //      two weeks after v1.0.0 shipped, while six `external function` declarations and

@@ -1,0 +1,19 @@
+// CLAIM: TCP, HTTP, TLS and DNS, yes
+// HOLDS: accepted
+// WHY: the inverse guard for DNS. This page said "No DNS" and named a missing builtin as the reason,
+//      while DNS over TCP needed nothing the language lacked. If `lib/dns.bx` stops compiling, or
+//      the name-taking HTTPS call goes, this goes red before the page can be wrong in the other
+//      direction.
+use "std/dns.bx";
+use "std/tls.bx";
+region main {
+    let none: [HttpHeader] = [];
+    match dns_resolve_ipv4("localhost") {
+        Ok(octets) => { print("{len(octets)}"); }
+        Error(why) => { print(why); }
+    }
+    match https_request_host("localhost", "GET", "/", none, "") {
+        Ok(r) => { print("{r.status}"); }
+        Error(why) => { print(why); }
+    }
+}

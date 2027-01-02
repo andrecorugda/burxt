@@ -1,0 +1,15 @@
+0 22 18 52 1 0 0 1 0 0 0 0 0 0 1 97 2 105 111 0 0 1 0 1
+ok 104.18.2.115, 104.18.3.115
+refused: the nameserver answered another question (transaction id)
+refused: the nameserver's answer is cut short (record data)
+refused: no such name (NXDOMAIN)
+refused: the name has no IPv4 address
+refused: the nameserver sent a question, not an answer
+refused: the nameserver's answer is shorter than a DNS header
+127.0.0.1
+10.0.0.5, 10.0.0.6
+[]
+10.255.255.254, 1.1.1.1
+93.184.216.34
+0 0 0 0
+true true false false

@@ -83,6 +83,16 @@ The same principle generalizes. Burxt's identity is: **the compiler refuses to l
 - **Composition-first OOP** — small interfaces, explicit `implement Trait for Type` conformance, static dispatch by default and runtime dispatch only where you write `dynamic`.
 - **Native, cross-platform by design** — one LLVM backend, many targets: desktop, mobile, and web (WebAssembly). The front end knows nothing about any platform, so reach is a configuration problem rather than a rewrite.
 
+## Status — 1.14.5
+
+**Released.** 1.14.5 lets a Burxt program reach a server by its name. `std/dns.bx` turns a
+hostname into its IPv4 addresses: it reads `/etc/hosts`, then asks the nameservers
+`/etc/resolv.conf` names, over TCP. DNS was listed as a missing compiler feature. It needed none:
+every DNS server must answer over TCP, and `std/net.bx` already had TCP. `https_request_host` in
+`std/tls.bx` looks the name up and sends the request in one call. And `http_parse_response` now
+decodes a chunked response: before, the chunk sizes were left inside the body, so a JSON reply
+from a real API parsed as nothing.
+
 ## Status — 1.14.4
 
 **Released.** 1.14.4 fixes two things the first game written on Burxt ran into. `==` on two
@@ -477,7 +487,7 @@ it, and adds what that package needs; `burxt.lock` pins every commit. It manages
 it. A particular release from the start:
 
 ```sh
-V=1.14.4
+V=1.14.5
 curl -fsSL https://burxt-lang.org/install.sh | sh -s -- --version $V
 ```
 

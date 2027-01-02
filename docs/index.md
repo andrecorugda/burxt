@@ -1333,15 +1333,15 @@ There is only one copy of the rule, so the schema cannot drift from the code.
       <p class="kicker">Where it stands</p>
       <h2>Ready for real programs, honest about the gaps</h2>
       <ul class="facts">
-        <li><strong>Version 1.14.4.</strong> The compiler is written in Burxt and compiles itself to a byte-identical copy.</li>
+        <li><strong>Version 1.14.5.</strong> The compiler is written in Burxt and compiles itself to a byte-identical copy.</li>
         <li><strong>Linux, macOS and Windows.</strong> A native <code>burxt.exe</code>, one install command on each, and <code>burxt update</code> to move to a new release or stay on one.</li>
         <li><strong>Its own package manager.</strong> <code>burxt add star</code> brings star and what it needs, pinned in a lockfile; <code>burxt update star</code> moves it later.</li>
         <li><strong>Small, native binaries.</strong> About 16 KB, linking nothing but libc. No runtime, no VM, no garbage collector.</li>
         <li><strong>Checked when it runs, not proved.</strong> A broken rule stops the program at that line. Burxt does not prove code correct ahead of time.</li>
         <li><strong>Every core, the same answer.</strong> <code>parallel</code> runs a pure function on all of them, bit-identical to the plain loop.</li>
-        <li><strong>Not there yet:</strong> DNS, and threads beyond <code>parallel</code>. <a href="{{ site.baseurl }}/limitations.html">Every gap is named, with its reason →</a></li>
+        <li><strong>Not there yet:</strong> threads beyond <code>parallel</code>. <a href="{{ site.baseurl }}/limitations.html">Every gap is named, with its reason →</a></li>
       </ul>
-      <p class="fine">Latest: <a href="https://github.com/andrecorugda/burxt/releases/tag/v1.14.4">1.14.4 release notes</a> ·
+      <p class="fine">Latest: <a href="https://github.com/andrecorugda/burxt/releases/tag/v1.14.5">1.14.5 release notes</a> ·
       <a href="{{ site.baseurl }}/comparison.html">How it compares</a> ·
       <a href="{{ site.baseurl }}/compatibility.html">What it promises between versions</a></p>
     </div>

@@ -238,9 +238,9 @@ nothing.
 **Burxt {{ site.burxt_version }} is released**, and what that means here is narrow and checkable: you can write a
 program, test it, debug it with a real debugger, depend on other people's code with a lockfile that
 pins commits (`burxt add star`, and `burxt update star` later), and ship it to a machine with neither Rust nor LLVM installed. The standard library is
-**31 modules**.
+**33 modules**.
 
-What is still missing is named rather than implied: no threads, and no DNS.
+What is still missing is named rather than implied: no threads beyond `parallel`.
 [Every gap, with its reason]({{ site.baseurl }}/limitations.html).
 
 **The editor extension has one trap**, and it cost a full afternoon: it runs whichever `burxt` binary

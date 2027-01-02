@@ -1,0 +1,9 @@
+200 [{"a":1,"b":2}]
+200 [abcdefghijklmnopqrstuvwxyz]
+200 []
+refused: a chunked body is cut short: a chunk of 5 bytes has 3
+refused: a chunk size is hexadecimal digits, and this is: `zz`
+refused: a chunk of 3 bytes is not followed by CRLF
+refused: a chunked body ends before its last chunk: no size line
+refused: the response uses `Transfer-Encoding: gzip, chunked`, which is not read; only `chunked` is, so the body cannot be known
+200 [plain]

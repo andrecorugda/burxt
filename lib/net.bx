@@ -24,10 +24,10 @@
 //
 // **What is here is TCP and nothing above it.**
 //
-// - **No DNS.** `getaddrinfo` answers a *chain of structs* and hands back a pointer INSIDE one of
-//   them, and reading a pointer out of C's memory is a different door from writing bytes into it.
-//   So an address is four octets, and `net_connect_ipv4` says so in its name rather than promising
-//   a hostname it cannot resolve — the same bargain `string_to_upper_ascii` makes.
+// - **No DNS here.** An address is four octets, and `net_connect_ipv4` says so in its name rather
+//   than promising a hostname — the same bargain `string_to_upper_ascii` makes. `lib/dns.bx` turns
+//   a name into four octets by speaking DNS over the TCP in this file, so the `addrinfo` chain that
+//   `getaddrinfo` answers, which Burxt cannot walk, is never needed.
 // - **No TLS.** Binding one is the recorded decision (§E5): there is no control over instruction
 //   timing here, and a hand-rolled handshake that *looks* fine is the exact failure this language
 //   exists to refuse. `lib/tls.bx` binds OpenSSL for both ends, over the sockets made here.
@@ -271,10 +271,8 @@ function net_never_signal_on_write(fd: Int) -> Bool touches network {
 
 // Connects to an IPv4 address given as four octets. **No hostname**, and the name says so.
 //
-// `net_connect_ipv4(93, 184, 216, 34, 80)` is `93.184.216.34:80`. Resolving a name needs
-// `getaddrinfo`, which answers a chain of structs and hands back a pointer buried in one of them;
-// reading a pointer out of C's memory is a door that is still shut, and a function called
-// `net_connect` that only worked for addresses would be a promise this cannot keep.
+// `net_connect_ipv4(93, 184, 216, 34, 80)` is `93.184.216.34:80`. A name is resolved first, by
+// `dns_resolve_ipv4` in `lib/dns.bx`, and its four octets passed here.
 function net_connect_ipv4(a: Int, b: Int, c: Int, d: Int, port: Int) -> Option<Int> touches network, input
         requires port >= 1
         requires port <= 65535

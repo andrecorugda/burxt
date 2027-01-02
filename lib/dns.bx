@@ -1,0 +1,304 @@
+// lib/dns.bx — a hostname to its IPv4 addresses, in Burxt, over DNS's TCP transport.
+//
+// `docs/limitations.md` said "No DNS" because `getaddrinfo` answers a chain of C structs and
+// reading a pointer back out of C's memory is a door Burxt keeps shut. That door is still shut, and
+// this module does not need it: **DNS is a protocol, and it runs over TCP** (RFC 1035 §4.2.2, and
+// RFC 7766 makes TCP support a requirement of every resolver). So this asks the system's own
+// nameserver directly, the one `/etc/resolv.conf` names, with the TCP that `net.bx` already has.
+// No compiler change, no C struct walked; the wall was a caption, not a wall.
+//
+//     use "std/dns.bx";
+//     match dns_resolve_ipv4("openrouter.ai") {
+//         Ok(octets) => { ... octets[0], octets[1], octets[2], octets[3] is the first address ... }
+//         Error(why) => { print_error(why); }
+//     }
+//
+// What it does, in order: a dotted quad is its own answer; `/etc/hosts` is read next, as every
+// resolver does, so `localhost` needs no network; then each `nameserver` line of `/etc/resolv.conf`
+// is asked in turn, with a 5 second limit each, and the first answer holding an address wins.
+//
+// **What it does not do**, each named so it is not mistaken for an absence nobody noticed:
+//   * **IPv4 only** — A records. `net.bx` connects to IPv4 only, so an AAAA answer could not be used.
+//   * **No UDP.** Every resolver must answer over TCP, and it is one connection a lookup.
+//   * **No cache and no search domains.** A name is asked as written; `ndots` and `search` lines are
+//     ignored, so a bare `db` is not expanded to `db.example.internal`.
+//   * **Windows has no `/etc/resolv.conf`.** `dns_resolve_ipv4_via` takes a nameserver's address.
+//   * **No DNSSEC.** The answer is trusted as the nameserver gave it, which is what `getaddrinfo`
+//     does too. TLS checks the certificate against the NAME, so a wrong address fails the handshake
+//     rather than reaching an impostor.
+
+use "option.bx";
+use "result.bx";
+use "string.bx";
+use "net.bx";
+use "files.bx";
+
+const DNS_PORT: Int = 53;
+const DNS_TYPE_A: Int = 1;
+const DNS_CLASS_IN: Int = 1;
+const DNS_TIMEOUT_SECONDS: Int = 5;
+
+// ---- reading what the system says
+
+// `s` as four octets when it is a dotted quad ("93.184.216.34"), otherwise an empty array.
+pure function dns_dotted_quad(s: String) -> [Int] allocates {
+    let parts: [String] = string_split(s, ".");
+    if len(parts) != 4 { return []; }
+    let mutable out: [Int] = [];
+    let mutable i: Int = 0;
+    while i < 4 {
+        if len(parts[i]) < 1 || len(parts[i]) > 3 || !all_digits(parts[i]) { return []; }
+        let v: Int = string_to_int(parts[i], 256);
+        if v > 255 { return []; }
+        push(out, v);
+        i += 1;
+    }
+    return out;
+}
+
+// The words of a line of a system file, with a `#` comment taken off.
+pure function dns_words(line: String) -> [String] allocates {
+    let mutable text: String = line;
+    let hash: Int = string_find(text, "#");
+    if hash >= 0 { text = substring(text, 0, hash); }
+    let mutable out: [String] = [];
+    let mutable word: String = "";
+    let mutable i: Int = 0;
+    while i < len(text) {
+        let c: Int = byte_at(text, i);
+        if c == 32 || c == 9 || c == 13 {
+            if len(word) > 0 { push(out, word); word = ""; }
+        } else {
+            word = word + byte_as_string(c);
+        }
+        i += 1;
+    }
+    if len(word) > 0 { push(out, word); }
+    return out;
+}
+
+// The IPv4 addresses `/etc/hosts`-shaped `text` gives `name`, four octets each, in file order.
+function dns_hosts_lookup(text: String, name: String) -> [Int] allocates {
+    let mutable out: [Int] = [];
+    let lines: [String] = string_lines(text);
+    let wanted: String = string_to_lower_ascii(name);
+    let mutable i: Int = 0;
+    while i < len(lines) {
+        let w: [String] = dns_words(lines[i]);
+        if len(w) >= 2 {
+            let quad: [Int] = dns_dotted_quad(w[0]);
+            if len(quad) == 4 {
+                let mutable k: Int = 1;
+                let mutable named: Bool = false;
+                while k < len(w) {
+                    if string_to_lower_ascii(w[k]) == wanted { named = true; }
+                    k += 1;
+                }
+                if named {
+                    let mutable q: Int = 0;
+                    while q < 4 { push(out, quad[q]); q += 1; }
+                }
+            }
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// The IPv4 nameservers `/etc/resolv.conf`-shaped `text` names, four octets each, in file order.
+// IPv6 nameservers are skipped: `net.bx` cannot reach them.
+function dns_nameservers(text: String) -> [Int] allocates {
+    let mutable out: [Int] = [];
+    let lines: [String] = string_lines(text);
+    let mutable i: Int = 0;
+    while i < len(lines) {
+        let w: [String] = dns_words(lines[i]);
+        if len(w) >= 2 && w[0] == "nameserver" {
+            let quad: [Int] = dns_dotted_quad(w[1]);
+            let mutable q: Int = 0;
+            while q < len(quad) { push(out, quad[q]); q += 1; }
+        }
+        i += 1;
+    }
+    return out;
+}
+
+// ---- the protocol
+
+pure function dns_u16(n: Int) -> String allocates {
+    return byte_as_string(bit_and(shift_right_zeros(n, 8), 255)) + byte_as_string(bit_and(n, 255));
+}
+
+// `name` is a name DNS can carry: labels of 1 to 63 bytes, 253 in all, no empty label.
+pure function dns_name_ok(name: String) -> Bool {
+    if len(name) < 1 || len(name) > 253 { return false; }
+    let labels: [String] = string_split(name, ".");
+    let mutable i: Int = 0;
+    while i < len(labels) {
+        let n: Int = len(labels[i]);
+        // A final dot ("example.com.") leaves one empty label at the end, which is allowed.
+        if n == 0 && i != len(labels) - 1 { return false; }
+        if n > 63 { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+// The query for `name`'s A records with transaction `id`, as it goes on a TCP connection: a
+// two-byte length first (RFC 1035 §4.2.2), then the message.
+function dns_query(id: Int, name: String) -> String allocates
+        requires id >= 0 && id <= 65535
+        {
+    // Header: id, flags with RD (recursion desired) set, one question, no other records.
+    let mutable m: String = dns_u16(id) + dns_u16(256) + dns_u16(1) + dns_u16(0) + dns_u16(0) + dns_u16(0);
+    let labels: [String] = string_split(name, ".");
+    let mutable i: Int = 0;
+    while i < len(labels) {
+        if len(labels[i]) > 0 { m = m + byte_as_string(len(labels[i])) + labels[i]; }
+        i += 1;
+    }
+    m = m + byte_as_string(0) + dns_u16(DNS_TYPE_A) + dns_u16(DNS_CLASS_IN);
+    return dns_u16(len(m)) + m;
+}
+
+pure function dns_at16(m: String, at: Int) -> Int {
+    return shift_left(byte_at(m, at), 8) + byte_at(m, at + 1);
+}
+
+// The index just past the name starting at `at`, or -1 when it runs off the end. A compressed name
+// ends at its two-byte pointer; the pointer is not followed, because only the end is wanted.
+pure function dns_skip_name(m: String, start: Int) -> Int {
+    let mutable at: Int = start;
+    let mutable steps: Int = 0;
+    while at < len(m) && steps < 128 {
+        let n: Int = byte_at(m, at);
+        if n == 0 { return at + 1; }
+        if bit_and(n, 192) == 192 {
+            if at + 2 > len(m) { return 0 - 1; }
+            return at + 2;
+        }
+        if bit_and(n, 192) != 0 { return 0 - 1; }
+        at += 1 + n;
+        steps += 1;
+    }
+    return 0 - 1;
+}
+
+// The IPv4 addresses in DNS message `m` (without the TCP length) answering transaction `id`, four
+// octets each: every A record of the answer section, CNAMEs followed by the nameserver already.
+function dns_answer(m: String, id: Int) -> Result<[Int], String> allocates {
+    if len(m) < 12 { return Result.Error("the nameserver's answer is shorter than a DNS header"); }
+    if dns_at16(m, 0) != id { return Result.Error("the nameserver answered another question (transaction id)"); }
+    let flags: Int = dns_at16(m, 2);
+    if bit_and(flags, 32768) == 0 { return Result.Error("the nameserver sent a question, not an answer"); }
+    let code: Int = bit_and(flags, 15);
+    if code == 3 { return Result.Error("no such name (NXDOMAIN)"); }
+    if code == 2 { return Result.Error("the nameserver failed to answer (SERVFAIL)"); }
+    if code == 5 { return Result.Error("the nameserver refused to answer (REFUSED)"); }
+    if code != 0 { return Result.Error("the nameserver answered with error code " + to_string(code)); }
+    let questions: Int = dns_at16(m, 4);
+    let answers: Int = dns_at16(m, 6);
+    let mutable at: Int = 12;
+    let mutable q: Int = 0;
+    while q < questions {
+        at = dns_skip_name(m, at);
+        if at < 0 || at + 4 > len(m) { return Result.Error("the nameserver's answer is cut short (question)"); }
+        at += 4;
+        q += 1;
+    }
+    let mutable out: [Int] = [];
+    let mutable k: Int = 0;
+    while k < answers {
+        at = dns_skip_name(m, at);
+        if at < 0 || at + 10 > len(m) { return Result.Error("the nameserver's answer is cut short (record)"); }
+        let kind: Int = dns_at16(m, at);
+        let record_class: Int = dns_at16(m, at + 2);
+        let size: Int = dns_at16(m, at + 8);
+        at += 10;
+        if at + size > len(m) { return Result.Error("the nameserver's answer is cut short (record data)"); }
+        if kind == DNS_TYPE_A && record_class == DNS_CLASS_IN && size == 4 {
+            let mutable b: Int = 0;
+            while b < 4 { push(out, byte_at(m, at + b)); b += 1; }
+        }
+        at += size;
+        k += 1;
+    }
+    if len(out) == 0 { return Result.Error("the name has no IPv4 address"); }
+    return Result.Ok(out);
+}
+
+// ---- asking
+
+// Asks the nameserver at a.b.c.d for `name`'s IPv4 addresses.
+function dns_resolve_ipv4_via(name: String, a: Int, b: Int, c: Int, d: Int) -> Result<[Int], String>
+        allocates touches network, input {
+    if !dns_name_ok(name) { return Result.Error("`" + name + "` is not a name DNS can carry"); }
+    let id: Int = 16962;
+    let server: String = to_string(a) + "." + to_string(b) + "." + to_string(c) + "." + to_string(d);
+    match net_connect_ipv4(a, b, c, d, DNS_PORT) {
+        None => { return Result.Error("could not reach the nameserver " + server + " on TCP port 53"); }
+        Some(fd) => {
+            let _t: Bool = net_set_timeouts(fd, DNS_TIMEOUT_SECONDS);
+            match net_write(fd, dns_query(id, name)) {
+                None => {
+                    let _c: Bool = net_close(fd);
+                    return Result.Error("could not send the question to " + server);
+                }
+                Some(_n) => {}
+            }
+            let mutable got: String = "";
+            let mutable need: Int = 0 - 1;
+            let mutable open: Bool = true;
+            while open && (need < 0 || len(got) < need) {
+                match net_read(fd, 4096) {
+                    None => { open = false; }
+                    Some(part) => {
+                        if len(part) == 0 { open = false; } else { got = got + part; }
+                    }
+                }
+                if need < 0 && len(got) >= 2 { need = 2 + dns_at16(got, 0); }
+            }
+            let _d: Bool = net_close(fd);
+            if need < 0 || len(got) < need {
+                return Result.Error("the nameserver " + server + " closed before answering in full");
+            }
+            return dns_answer(substring(got, 2, need - 2), id);
+        }
+    }
+}
+
+// `name`'s IPv4 addresses, four octets each: a dotted quad as itself, then `/etc/hosts`, then each
+// nameserver of `/etc/resolv.conf` in turn. The error names every nameserver tried and why each
+// failed, because "could not resolve" alone sends a reader to check the wrong thing.
+function dns_resolve_ipv4(name: String) -> Result<[Int], String> allocates touches network, input, files {
+    let quad: [Int] = dns_dotted_quad(name);
+    if len(quad) == 4 { return Result.Ok(quad); }
+    match file_read_maybe("/etc/hosts") {
+        Some(text) => {
+            let local: [Int] = dns_hosts_lookup(text, name);
+            if len(local) > 0 { return Result.Ok(local); }
+        }
+        None => {}
+    }
+    let mutable servers: [Int] = [];
+    match file_read_maybe("/etc/resolv.conf") {
+        Some(text) => { servers = dns_nameservers(text); }
+        None => {}
+    }
+    if len(servers) == 0 {
+        return Result.Error("no IPv4 nameserver is named in /etc/resolv.conf; ask one directly with dns_resolve_ipv4_via");
+    }
+    let mutable why: String = "";
+    let mutable i: Int = 0;
+    while i < len(servers) {
+        match dns_resolve_ipv4_via(name, servers[i], servers[i + 1], servers[i + 2], servers[i + 3]) {
+            Ok(found) => { return Result.Ok(found); }
+            Error(reason) => {
+                if len(why) > 0 { why = why + "; "; }
+                why = why + reason;
+            }
+        }
+        i += 4;
+    }
+    return Result.Error("could not resolve `" + name + "`: " + why);
+}
