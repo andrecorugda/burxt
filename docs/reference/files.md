@@ -76,7 +76,7 @@ The same shape governs everything since: `file_size`, `file_read_bytes`, `file_w
 | [`file_read_bytes`](#file-read-bytes) | function | Every byte of a file, as numbers 0..255, or a stated absence. |
 | [`file_size`](#file-size) | function | How many bytes a file holds, or a stated absence. |
 | [`file_write`](#file-write) | function | Replaces the file. Answers the number of bytes written. |
-| [`file_append`](#file-append) | function | Adds to the end, leaving what was there. Read-modify-write, because the builtin replaces rather than appends — fine for  |
+| [`file_append`](#file-append) | function | Adds to the end, leaving what was there, and creates the file if there is none — the first line of a log and the first t |
 | [`file_exists`](#file-exists) | function | — |
 | [`file_is_directory`](#file-is-directory) | function | Whether the path is a directory. |
 | [`file_is_file`](#file-is-file) | function | Whether the path exists and is not a directory. |
@@ -113,7 +113,7 @@ Everything a path holds, as one String.
 
 Use this one only when the file is known to be there — a fixture, a path just written, a file whose absence really should stop everything. Otherwise use `file_read_maybe`.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L121)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L123)
 
 ### `file_read_maybe`
 {: #file-read-maybe}
@@ -128,7 +128,7 @@ Everything a path holds, or a stated absence. **This is roadmap §B1's fix.**
 
 The existence question is answered by `fopen` rather than by `test -e`, so it is the same open that would do the reading: a path that exists but cannot be opened is not a readable file, and `test -e` would have said it was. There are two opens here, not one — `fopen` to ask, `read_file` to read — so a file deleted between them takes the program down the way `file_read` always does. Closing that window means reading through the handle already open, which is `file_read_bytes`, at the cost of building the answer a byte at a time.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L138)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L140)
 
 ### `file_read_bytes`
 {: #file-read-bytes}
@@ -143,7 +143,7 @@ Every byte of a file, as numbers 0..255, or a stated absence.
 
 The chain is §A1's: `fread` fills a buffer this function owns, `c_bytes_at` copies the filled part into Burxt, and the pointer is freed here. The buffer is reused across chunks, so a large file costs one 64 KB allocation, not one per read.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L162)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L164)
 
 ### `file_size`
 {: #file-size}
@@ -158,7 +158,7 @@ How many bytes a file holds, or a stated absence.
 
 For anything that is not a regular file the number is whatever the stream reports, and for an unseekable stream that is nothing useful — `file_read_bytes` is the way to ask how big a device is, by reading it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L200)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L202)
 
 ### `file_write`
 {: #file-write}
@@ -169,7 +169,7 @@ function file_write(path: String, text: String) -> Int touches files
 
 Replaces the file. Answers the number of bytes written.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L221)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L223)
 
 ### `file_append`
 {: #file-append}
@@ -178,9 +178,15 @@ Replaces the file. Answers the number of bytes written.
 function file_append(path: String, text: String) -> Int touches files
 ```
 
-Adds to the end, leaving what was there. Read-modify-write, because the builtin replaces rather than appends — fine for a log line, wrong for a gigabyte, and that is worth knowing before you use it.
+Adds to the end, leaving what was there, and creates the file if there is none — the first line of a log and the first tick of a counter are appends too. Answers the number of bytes of `text` written, or **-1** if the file could not be opened (no such directory, no permission, a directory) or the bytes did not reach it (a full disk). After a -1 for the second reason some of `text` may already be in the file.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L228)
+A true append, not a read followed by a write. That version ended the program on a path that did not exist yet, because `read_file` does, and two processes doing it at once each wrote back what they had read, so one line vanished. In append mode the system puts every write at the end of the file as it stands at that moment, so nothing another process appended is overwritten.
+
+**Not a promise that a long text stays in one piece.** The stream is buffered, and text larger than its buffer (typically 4 KB) leaves in several writes, between which another process's can land. A short line goes out in one, at `fclose`.
+
+`fputc` a byte at a time because `fputs` and `fwrite` are the runtime's own symbols and cannot be declared here. `"ab"` and not `"a"`, so that Windows writes the bytes it was given, as `write_file` does.
+
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L245)
 
 ### `file_exists`
 {: #file-exists}
@@ -189,7 +195,7 @@ Adds to the end, leaving what was there. Read-modify-write, because the builtin 
 function file_exists(path: String) -> Bool touches commands
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L233)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L268)
 
 ### `file_is_directory`
 {: #file-is-directory}
@@ -204,7 +210,7 @@ Whether the path is a directory.
 
 Symlinks are FOLLOWED, because `opendir` follows them: a link to a directory answers true. That is the right answer for a caller about to read it and the wrong one for a caller avoiding a loop, which is why `file_walk` does not recurse in Burxt at all.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L249)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L284)
 
 ### `file_is_file`
 {: #file-is-file}
@@ -217,7 +223,7 @@ Whether the path exists and is not a directory.
 
 **Deliberately not `test -f`, which asks about a REGULAR file.** A device, a socket and a FIFO all answer true here and false to `test -f`, and the question a caller is really asking before `file_read_bytes` is "is there something here that is not a directory". Stated rather than implied, because the two readings differ and only one of them is in the name.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L264)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L299)
 
 ### `file_delete`
 {: #file-delete}
@@ -226,7 +232,7 @@ Whether the path exists and is not a directory.
 function file_delete(path: String) -> Bool touches files
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L268)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L303)
 
 ### `file_move`
 {: #file-move}
@@ -235,7 +241,7 @@ function file_delete(path: String) -> Bool touches files
 function file_move(from: String, to: String) -> Bool touches files
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L272)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L307)
 
 ### `file_copy`
 {: #file-copy}
@@ -250,7 +256,7 @@ Copies a file's contents and mode. **Not a directory** — `cp` without `-R` ref
 
 `--` before the paths, because quoting does not stop option parsing: a file honestly named `-r` is a file, not a flag.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L284)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L319)
 
 ### `file_make_directory`
 {: #file-make-directory}
@@ -261,7 +267,7 @@ function file_make_directory(path: String) -> Bool touches commands
 
 0755: readable and executable by everyone, writable by its owner.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L289)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L324)
 
 ### `file_remove_directory`
 {: #file-remove-directory}
@@ -274,7 +280,7 @@ Removes an **empty** directory.
 
 There is no recursive delete in this file, and that is a decision rather than an omission. `rm -rf` on a path a program computed is the single most expensive mistake a standard library can hand somebody: one empty variable and it is `rm -rf /`. What replaces it is three lines the caller writes in the open, where a reviewer sees the tree being named before it is removed — `file_walk`, then `file_delete` over the answer in reverse, then this. `tests/pass/files_library.bx` ends by doing exactly that, and is the worked example.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L301)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L336)
 
 ### `file_list_directory`
 {: #file-list-directory}
@@ -293,7 +299,7 @@ The shell does the reading because `readdir` answers a struct whose field offset
 
 The status of `ls` is what is CHECKED — not the emptiness of its output, which is the mistake that was here. A missing directory and an empty one produce the same empty text and different exit codes, and only one of those two facts can tell them apart.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L327)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L362)
 
 ### `file_walk`
 {: #file-walk}
@@ -331,7 +337,7 @@ The root itself is not in the answer; an empty directory answers `Some([])`, whi
 
 **A newline inside a filename breaks this**, because the answer travels as lines. So does `file_list_directory`, and so does every `find | while read` in every shell script ever written. Said out loud rather than discovered.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L370)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L405)
 
 ### `file_temp_directory`
 {: #file-temp-directory}
@@ -346,7 +352,7 @@ The pid is in the name so that two processes do not spend the loop below collidi
 
 `prefix` must be a plain name: a `/` in it would put the directory somewhere the caller did not mean, so it is refused rather than sanitised.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L413)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L448)
 
 ### `file_temp_path`
 {: #file-temp-path}
@@ -361,7 +367,7 @@ A path for a temporary file, inside a fresh private directory. Roadmap §D1m's `
 
 Two calls never answer the same path, in the same process or in two. `file_temp_release` is how it goes away, and it takes the directory with it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L441)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L476)
 
 ### `file_temp_release`
 {: #file-temp-release}
@@ -374,7 +380,7 @@ Deletes a path from `file_temp_path` **and the private directory holding it**.
 
 Answers whether the directory went away; the file itself may already be gone, which is not a failure. A path this did not hand out is not released — the parent has to look like one of ours, or a caller who passed `/etc/hosts` would have `/etc` attempted.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L451)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L486)
 
 ### `file_temp_base`
 {: #file-temp-base}
@@ -387,7 +393,7 @@ function file_temp_base() -> String touches input
 
 A relative `TMPDIR` is ignored rather than honoured: it would put scratch files in whatever directory the program happened to be in, which is the one place a caller has other files.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L469)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L504)
 
 ### `file_quote`
 {: #file-quote}
@@ -402,7 +408,7 @@ Quoting does not stop OPTION parsing: `file_quote("-r")` is a correctly quoted `
 
 **The refusal goes to `print_error` and not `print`, and it used to go to `print`.** A library writing a diagnostic to stdout corrupts the output of every program that is piped: a caller doing `file_read` of what a Burxt program printed would find this sentence in the middle of their data. `lib/log.bx` makes the same argument at length and calls it *"not a preference"* — this was the one place in the library still disagreeing with it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L497)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L532)
 
 ### `file_split_lines`
 {: #file-split-lines}
@@ -413,7 +419,7 @@ pure function file_split_lines(text: String) -> [String]
 
 Split on newlines, dropping the empty piece a trailing newline leaves. Local rather than borrowed from lib/string.bx, so `use "lib/files.bx"` pulls in files and nothing else.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L515)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L550)
 
 ### `file_last_slash`
 {: #file-last-slash}
@@ -424,7 +430,7 @@ pure function file_last_slash(path: String) -> Int
 
 The last `/`, or -1. Local for the same reason `file_split_lines` is: `lib/path.bx` has `path_dirname`, and this file does not depend on it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L534)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L569)
 
 ### `file_starts_with`
 {: #file-starts-with}
@@ -433,7 +439,7 @@ The last `/`, or -1. Local for the same reason `file_split_lines` is: `lib/path.
 pure function file_starts_with(text: String, prefix: String) -> Bool
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L547)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L582)
 
 ### `file_is_plain_name`
 {: #file-is-plain-name}
@@ -444,7 +450,7 @@ pure function file_is_plain_name(name: String) -> Bool
 
 A name with no `/` and no NUL, and not `.` or `..` — what a single directory entry may be called.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L556)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/files.bx#L591)
 
 
 {% endraw %}

@@ -87,9 +87,9 @@ from a blanket rule.
   `Option`; `string_to_int("abc")` still answers 0 and `string_parse_int` is its honest twin.
   `file_list_directory` answers `[]` for a directory that is not there, which is the one place
   the old shape survives, and it is named in the file rather than left to be discovered.
-- **`file_append` reads the whole file and writes it back**, because the builtin replaces
-  rather than appends. Fine for a log line, wrong for a gigabyte, and worth knowing which
-  you have.
+- **`file_append` is a true append, not an atomic record.** It creates the file, and answers
+  -1 when it cannot write. No writer overwrites another, but a text larger than the stream's
+  buffer (typically 4 KB) goes out in pieces that another process's can land between.
 - **`file_quote` refuses a path containing a single quote** rather than mishandling it. Shell
   quoting has exactly one hole and that is it.
 - **Building a large String means chunks**, never an append per byte or per line — this

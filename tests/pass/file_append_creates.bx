@@ -1,0 +1,61 @@
+// `file_append` to a path that does not exist yet creates it. It was `read_file` then `write_file`,
+// and `read_file` ENDS THE PROGRAM on a missing file — so the first line of a log, which is the
+// ordinary use of an append, killed its program.
+
+use "../../lib/files.bx";
+use "../../lib/string.bx";
+
+function run(root: String) -> Int touches files {
+    let log: String = root + "/new.log";
+    print(option_is_none(file_read_maybe(log)));
+    // The answer is the bytes this call added, not the size of the file afterwards.
+    print(file_append(log, "first\n"));
+    print(file_append(log, "second\n"));
+    print(file_append(log, ""));
+    match file_read_maybe(log) {
+        None => {
+            print("no file");
+        }
+        Some(text) => {
+            print(text);
+        }
+    }
+
+    // Longer than the stream's buffer, so it leaves in more than one write.
+    let mutable parts: [String] = [];
+    let mutable i: Int = 0;
+    while i < 2000 {
+        let added: Int = push(parts, "é123456\n");
+        i += 1;
+    }
+    let long: String = string_join(parts, "");
+    let big: String = root + "/big.log";
+    print(file_append(big, long));
+    match file_read_maybe(big) {
+        None => {
+            print("no file");
+        }
+        Some(text) => {
+            print(text == long);
+        }
+    }
+
+    // Failure is an answer, not the end of the program: a directory, and a directory that is not
+    // there.
+    print(file_append(root, "x"));
+    print(file_append(root + "/no-such/file", "x"));
+
+    let gone_log: Bool = file_delete(log);
+    let gone_big: Bool = file_delete(big);
+    return 0;
+}
+
+match file_temp_directory("burxt-append") {
+    None => {
+        print("no temporary directory");
+    }
+    Some(root) => {
+        let ran: Int = run(root);
+        let released: Bool = file_temp_release(root);
+    }
+}

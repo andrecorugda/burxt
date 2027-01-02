@@ -94,6 +94,8 @@ external function fread(buffer: CPointer, size: Int, count: Int, stream: CPointe
 external function fseek(stream: CPointer, offset: Int, whence: i32) -> CInt touches files;
 external function ftell(stream: CPointer) -> Int touches files;
 external function fclose(stream: CPointer) -> CInt touches files;
+// `c` is C's `int`, so `i32` for the reason `fseek`'s `whence` is.
+external function fputc(c: i32, stream: CPointer) -> CInt touches files;
 external function malloc(size: Int) -> CPointer;
 external function free(p: CPointer) -> Int;
 
@@ -222,12 +224,45 @@ function file_write(path: String, text: String) -> Int touches files {
     return write_file(path, text);
 }
 
-// Adds to the end, leaving what was there. Read-modify-write, because the
-// builtin replaces rather than appends — fine for a log line, wrong for a
-// gigabyte, and that is worth knowing before you use it.
+// Adds to the end, leaving what was there, and creates the file if there is none — the first line
+// of a log and the first tick of a counter are appends too. Answers the number of bytes of `text`
+// written, or **-1** if the file could not be opened (no such directory, no permission, a
+// directory) or the bytes did not reach it (a full disk). After a -1 for the second reason some of
+// `text` may already be in the file.
+//
+// A true append, not a read followed by a write. That version ended the program on a path that did
+// not exist yet, because `read_file` does, and two processes doing it at once each wrote back what
+// they had read, so one line vanished. In append mode the system puts every write at the end of the
+// file as it stands at that moment, so nothing another process appended is overwritten.
+//
+// **Not a promise that a long text stays in one piece.** The stream is buffered, and text larger
+// than its buffer (typically 4 KB) leaves in several writes, between which another process's can
+// land. A short line goes out in one, at `fclose`.
+//
+// `fputc` a byte at a time because `fputs` and `fwrite` are the runtime's own symbols and cannot be
+// declared here. `"ab"` and not `"a"`, so that Windows writes the bytes it was given, as
+// `write_file` does.
 function file_append(path: String, text: String) -> Int touches files {
-    let existing: String = read_file(path);
-    return write_file(path, existing + text);
+    let handle: CPointer = fopen(path, "ab");
+    if c_is_null(handle) {
+        return -1;
+    }
+    let size: Int = len(text);
+    let mutable i: Int = 0;
+    while i < size {
+        // A byte is 0..255 and `fputc` answers it back, so a negative answer is `EOF`.
+        if fputc(byte_at(text, i), handle) < 0 {
+            let shut_early: Int = fclose(handle);
+            return -1;
+        }
+        i += 1;
+    }
+    // Checked, because a buffered byte is only written here: on a full disk every `fputc` above
+    // succeeds and `fclose` is the one call that says otherwise.
+    if fclose(handle) != 0 {
+        return -1;
+    }
+    return size;
 }
 
 function file_exists(path: String) -> Bool touches commands {
@@ -570,9 +605,6 @@ pure function file_is_plain_name(name: String) -> Bool {
 }
 
 // ---- what this file still does not hide -----------------------------------------------------
-//
-// **`file_append` reads the whole file and writes it back**, because the builtin replaces rather
-// than appends. Fine for a log line, wrong for a gigabyte.
 //
 // **A newline in a filename breaks `file_list_directory` and `file_walk`**, which both carry names
 // as lines.
