@@ -65,7 +65,7 @@ What it does, in order: a dotted quad is its own answer; `/etc/hosts` is read ne
 {: #dns-dotted-quad}
 
 ```burxt
-function dns_dotted_quad(s: String) -> [Int] allocates
+pure function dns_dotted_quad(s: String) -> [Int] allocates
 ```
 
 `s` as four octets when it is a dotted quad ("93.184.216.34"), otherwise an empty array.
@@ -76,7 +76,7 @@ function dns_dotted_quad(s: String) -> [Int] allocates
 {: #dns-words}
 
 ```burxt
-function dns_words(line: String) -> [String] allocates
+pure function dns_words(line: String) -> [String] allocates
 ```
 
 The words of a line of a system file, with a `#` comment taken off.
@@ -109,7 +109,7 @@ The IPv4 nameservers `/etc/resolv.conf`-shaped `text` names, four octets each, i
 {: #dns-u16}
 
 ```burxt
-function dns_u16(n: Int) -> String allocates
+pure function dns_u16(n: Int) -> String allocates
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/dns.bx#L128)
@@ -118,7 +118,7 @@ function dns_u16(n: Int) -> String allocates
 {: #dns-name-ok}
 
 ```burxt
-function dns_name_ok(name: String) -> Bool
+pure function dns_name_ok(name: String) -> Bool
 ```
 
 `name` is a name DNS can carry: labels of 1 to 63 bytes, 253 in all, no empty label.
@@ -140,7 +140,7 @@ The query for `name`'s A records with transaction `id`, as it goes on a TCP conn
 {: #dns-at16}
 
 ```burxt
-function dns_at16(m: String, at: Int) -> Int
+pure function dns_at16(m: String, at: Int) -> Int
 ```
 
 [Source](https://github.com/andrecorugda/burxt/blob/main/lib/dns.bx#L164)
@@ -149,7 +149,7 @@ function dns_at16(m: String, at: Int) -> Int
 {: #dns-skip-name}
 
 ```burxt
-function dns_skip_name(m: String, start: Int) -> Int
+pure function dns_skip_name(m: String, start: Int) -> Int
 ```
 
 The index just past the name starting at `at`, or -1 when it runs off the end. A compressed name ends at its two-byte pointer; the pointer is not followed, because only the end is wanted.

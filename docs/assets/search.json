@@ -4869,14 +4869,14 @@
   "name": "dns_dotted_quad",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-dotted-quad",
-  "where": "function dns_dotted_quad(s: String) -> [Int] allocates"
+  "where": "pure function dns_dotted_quad(s: String) -> [Int] allocates"
  },
  {
   "kind": "function",
   "name": "dns_words",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-words",
-  "where": "function dns_words(line: String) -> [String] allocates"
+  "where": "pure function dns_words(line: String) -> [String] allocates"
  },
  {
   "kind": "function",
@@ -4897,14 +4897,14 @@
   "name": "dns_u16",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-u16",
-  "where": "function dns_u16(n: Int) -> String allocates"
+  "where": "pure function dns_u16(n: Int) -> String allocates"
  },
  {
   "kind": "function",
   "name": "dns_name_ok",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-name-ok",
-  "where": "function dns_name_ok(name: String) -> Bool"
+  "where": "pure function dns_name_ok(name: String) -> Bool"
  },
  {
   "kind": "function",
@@ -4918,14 +4918,14 @@
   "name": "dns_at16",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-at16",
-  "where": "function dns_at16(m: String, at: Int) -> Int"
+  "where": "pure function dns_at16(m: String, at: Int) -> Int"
  },
  {
   "kind": "function",
   "name": "dns_skip_name",
   "text": "lib/dns.bx",
   "url": "/reference/dns.html#dns-skip-name",
-  "where": "function dns_skip_name(m: String, start: Int) -> Int"
+  "where": "pure function dns_skip_name(m: String, start: Int) -> Int"
  },
  {
   "kind": "function",

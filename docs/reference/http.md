@@ -190,7 +190,7 @@ What a server does with a request. The interface IS the handler, because Burxt h
 
 A caller binds its handler to a variable before passing it: an interface object borrows the storage it refers to, so a literal has nowhere to be borrowed from, and the compiler says so.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L589)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L588)
 
 ## Functions
 {: #functions}
@@ -458,7 +458,7 @@ pure function http_dechunk(text: String) -> Result<String, String> allocates
 
 The body a `Transfer-Encoding: chunked` message carries (RFC 9112 §7.1): hexadecimal sizes, each chunk followed by CRLF, ended by a chunk of size 0. Extensions after `;` and trailers are passed over. Anything cut short or malformed is refused, never guessed at.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L527)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L526)
 
 ### `http_response_header`
 {: #http-response-header}
@@ -467,7 +467,7 @@ The body a `Transfer-Encoding: chunked` message carries (RFC 9112 §7.1): hexade
 pure function http_response_header(response: HttpResponse, name: String) -> Option<String>
 ```
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L569)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L568)
 
 ### `http_request_wanted`
 {: #http-request-wanted}
@@ -486,7 +486,7 @@ How many more bytes a request read so far is waiting for — the framing decisio
 
 * `n`  — the head is in and says `Content-Length`; `n` more body bytes are owed.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L603)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L602)
 
 ### `http_request_from`
 {: #http-request-from}
@@ -497,7 +497,7 @@ pure function http_request_from(text: String) -> Result<HttpRequest, String> all
 
 The request in `text`, once a transport has stopped reading — or the refusal that says which part was missing. A body shorter than its `Content-Length` is refused rather than handed on short.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L623)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L622)
 
 ### `http_read_request`
 {: #http-read-request}
@@ -510,7 +510,7 @@ Read one request off an accepted connection.
 
 **Reading continues past the head, and that is what makes a body arrive.** `net_read` answers what one `recv` gave, which for a request with a body is usually the head and some of it. So: read until the blank line is in hand, then keep reading until `Content-Length` bytes of body have arrived. A server that read once and parsed would work on every hand-typed request and truncate every real POST — the class of bug that passes a demo and fails a form. `http_request_wanted` is the decision and `tls_read_request` asks it too.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L653)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L652)
 
 ### `http_send_response`
 {: #http-send-response}
@@ -521,7 +521,7 @@ function http_send_response(fd: Int, response: HttpResponse) -> Bool allocates t
 
 One response, on a connection the caller is about to close: it says `Connection: close` unless the response already says something about the connection.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L675)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L674)
 
 ### `http_serve_one`
 {: #http-serve-one}
@@ -534,7 +534,7 @@ Serve one connection: accept, then answer its requests until it closes (see "per
 
 **A malformed request is answered with 400 rather than dropped.** A client that gets nothing back cannot tell a rejection from a hang, and "the server closed on me" is the least actionable thing a server can say.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L689)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L688)
 
 ### `http_answer`
 {: #http-answer}
@@ -545,7 +545,7 @@ function http_answer(fd: Int, handler: dynamic Handler, limit: Int) -> Bool
 
 Answer ONE request on an accepted connection and close it. Whether a response was written.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L708)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L707)
 
 ### `http_converse`
 {: #http-converse}
@@ -556,7 +556,7 @@ function http_converse(fd: Int, listener: Int, handler: dynamic Handler, limit: 
 
 Answer the requests of an accepted connection, one after another, then close it. Whether at least one response was written. `listener` is the socket new visitors arrive on, watched while the connection is quiet so they are not kept waiting; -1 when there is none to watch.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L717)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L716)
 
 ### `http_serve`
 {: #http-serve}
@@ -571,7 +571,7 @@ Listen, then serve until the listening socket itself fails. `None` when the port
 
 **No fork here on purpose.** `os_fork` exists and a pre-forked server is written with it, but how many workers and how they are supervised is an application's decision, not a protocol's. This serves one connection at a time and says so; `http_serve_one` is what a forking loop calls.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L794)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L793)
 
 ### `http_serve_on`
 {: #http-serve-on}
@@ -582,7 +582,7 @@ function http_serve_on(server: Int, handler: dynamic Handler, limit: Int) -> Int
 
 `http_serve` on a socket the caller already listens on — one from `net_listen_any_port`, or one shared by forked workers. Serves until the listener itself is broken (`HTTP_ACCEPT_FAILURES_MAX` failures in a row) and answers how many connections got a response. **A timeout on the listener does not end it** — one timed-out `accept` is one failure, and the next succeeds — so a caller bounds it from its handler or with `os_die_after`. The listener stays open: it is the caller's.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L819)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L818)
 
 ### `http_serve_on_keeping`
 {: #http-serve-on-keeping}
@@ -593,7 +593,7 @@ function http_serve_on_keeping(server: Int, handler: dynamic Handler, limit: Int
 
 `http_serve_on` with the persistent-connection bounds chosen by the caller.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L825)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L824)
 
 ### `http_send_request`
 {: #http-send-request}
@@ -608,7 +608,7 @@ One request to a server at a known address, and the response.
 
 `host` is still needed because HTTP/1.1 requires a `Host:` header and a virtual host answers by it — so the name travels even when the address does not come from it.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L853)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L852)
 
 ### `http_get`
 {: #http-get}
@@ -619,7 +619,7 @@ function http_get(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path:
 
 The common case.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L903)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L902)
 
 ### `http_post`
 {: #http-post}
@@ -630,7 +630,7 @@ function http_post(a: Int, b: Int, c: Int, d: Int, port: Int, host: String, path
 
 A POST with a body and a content type.
 
-[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L910)
+[Source](https://github.com/andrecorugda/burxt/blob/main/lib/http.bx#L909)
 
 
 {% endraw %}
